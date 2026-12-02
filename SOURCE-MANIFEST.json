@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "project": "Streaming Radio independent source candidate",
-  "gitHead": "712fe10720979f8e0ec0695c22184e5473afb446",
+  "gitHead": "dc0a85dd383799d7b83007ae6577b2e035a0c28b",
   "workingTree": "clean",
   "hashAlgorithm": "SHA-256",
   "selfHashExcluded": true,
@@ -292,13 +292,13 @@
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/data/RadioStation.kt",
-      "size": 9406,
-      "sha256": "87dbe79ceeda68bcbda35672f2531fcf3d719a2e420515a7f49d1241a8bff8bc"
+      "size": 8530,
+      "sha256": "ad9288d23d9fd656c8657adb273fd6ecfe74e5f6e355c4c523b2fd7098727af5"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/data/StationCatalog.kt",
-      "size": 61996,
-      "sha256": "269ff97065d00d86e26dfd97e0e774b9ffd56a82b336b0cd328f2c17f31eee9b"
+      "size": 63844,
+      "sha256": "aed2396aefe609ae41c9aae165fe4f3d1101324d0545fed2c30be994042b015f"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/data/StationText.kt",
