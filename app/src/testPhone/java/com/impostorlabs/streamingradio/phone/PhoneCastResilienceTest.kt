@@ -1565,9 +1565,9 @@ class PhoneCastResilienceTest {
         val session = rig.session(client)
         val load = rig.loadResult(client)
         `when`(session.castDevice).thenReturn(null)
-        `when`(rig.manager.currentCastSession).thenReturn(session)
 
         rig.start()
+        `when`(rig.manager.currentCastSession).thenReturn(session)
         rig.listener().onSessionStarted(session, "selected")
         val groupDevice = castDevice("group-1")
         `when`(session.castDevice).thenReturn(groupDevice)
