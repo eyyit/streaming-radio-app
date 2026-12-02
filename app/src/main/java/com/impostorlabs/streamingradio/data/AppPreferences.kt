@@ -1,0 +1,388 @@
+/*
+ * Copyright Impostor Labs
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.impostorlabs.streamingradio.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+
+data class StreamBufferTier(
+    val title: String,
+    val floorMs: Int,
+    val ceilingMs: Int,
+    val initialPlayMs: Int,
+    val rebufferPlayMs: Int
+) {
+    companion object {
+        const val DEFAULT_TIER: Int = 1
+
+        val TIERS: List<StreamBufferTier> = listOf(
+            StreamBufferTier(
+                title = "Fast start (1.2 s start, 12 s buffer)",
+                floorMs = 12_000,
+                ceilingMs = 24_000,
+                initialPlayMs = 1_200,
+                rebufferPlayMs = 3_000
+            ),
+            StreamBufferTier(
+                title = "Balanced (2.2 s start, 32 s buffer)",
+                floorMs = 32_000,
+                ceilingMs = 64_000,
+                initialPlayMs = 2_200,
+                rebufferPlayMs = 4_500
+            ),
+            StreamBufferTier(
+                title = "Commute (3.5 s start, 75 s buffer)",
+                floorMs = 75_000,
+                ceilingMs = 130_000,
+                initialPlayMs = 3_500,
+                rebufferPlayMs = 7_500
+            ),
+            StreamBufferTier(
+                title = "Extended (5.0 s start, 150 s buffer)",
+                floorMs = 150_000,
+                ceilingMs = 240_000,
+                initialPlayMs = 5_000,
+                rebufferPlayMs = 10_000
+            )
+        )
+    }
+}
+
+val AppearanceTheme.MIDNIGHT: AppearanceTheme
+    get() = this
+
+class AppPreferences(context: Context) {
+    private val preferences: SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    init {
+        synchronized(operationLock) {
+            mutableStarredFlow.value = starredIds
+        }
+    }
+
+    var onlineArtworkEnabled: Boolean
+        get() = readBoolean(KEY_ONLINE_ARTWORK, true)
+        set(value) {
+            writeBoolean(KEY_ONLINE_ARTWORK, value)
+        }
+
+    var artworkTransitionsEnabled: Boolean
+        get() = readBoolean(KEY_ARTWORK_TRANSITIONS, true)
+        set(value) {
+            writeBoolean(KEY_ARTWORK_TRANSITIONS, value)
+        }
+
+    var showReleaseYear: Boolean
+        get() = readBoolean(KEY_SHOW_RELEASE_YEAR, true)
+        set(value) {
+            writeBoolean(KEY_SHOW_RELEASE_YEAR, value)
+        }
+
+    var bufferTierIndex: Int
+        get() {
+            val stored = readOrDefault(StreamBufferTier.DEFAULT_TIER) {
+                preferences.getInt(KEY_BUFFER_TIER, StreamBufferTier.DEFAULT_TIER)
+            }
+            return stored.coerceIn(0, StreamBufferTier.TIERS.lastIndex)
+        }
+        set(value) {
+            preferences.edit()
+                .putInt(KEY_BUFFER_TIER, value.coerceIn(0, StreamBufferTier.TIERS.lastIndex))
+                .apply()
+        }
+
+    var remotePlaylistLinks: List<String>
+        get() {
+            val stored = readString(KEY_REMOTE_PLAYLISTS) ?: return emptyList()
+            val decoded = decodeStringArray(stored)
+            val values = when {
+                decoded != null -> decoded
+                stored.trimStart().startsWith("[") -> return emptyList()
+                else -> stored.lineSequence().toList()
+            }
+            return normalizeRemoteLinks(values)
+        }
+        set(value) {
+            writeStringArray(KEY_REMOTE_PLAYLISTS, normalizeRemoteLinks(value))
+        }
+
+    var starredIds: Set<String>
+        get() {
+            val stored = readOrDefault<Set<String>?>(null) {
+                preferences.getStringSet(KEY_STARRED, null)
+            }
+            return stored.orEmpty().toSet()
+        }
+        set(value) {
+            synchronized(operationLock) {
+                persistStarred(value)
+            }
+        }
+
+    var historyIds: List<String>
+        get() = normalizeHistory(readStringArray(KEY_HISTORY))
+        set(value) {
+            writeStringArray(KEY_HISTORY, normalizeHistory(value))
+        }
+
+    var mostListenedModeEnabled: Boolean
+        get() = readBoolean(KEY_MOST_LISTENED_ENABLED, false)
+        set(value) {
+            synchronized(operationLock) {
+                val editor = preferences.edit()
+                    .putBoolean(KEY_MOST_LISTENED_ENABLED, value)
+
+                if (!value && storedPlayMode() == QueuePlayMode.MOST_LISTENED) {
+                    editor.putString(KEY_PLAY_MODE, QueuePlayMode.SAVED_ORDER.storageKey)
+                }
+
+                editor.apply()
+            }
+        }
+
+    var playMode: QueuePlayMode
+        get() {
+            val stored = storedPlayMode() ?: QueuePlayMode.SAVED_ORDER
+            return stored.effective(mostListenedModeEnabled)
+        }
+        set(value) {
+            synchronized(operationLock) {
+                val effective = value.effective(mostListenedModeEnabled)
+                writeString(KEY_PLAY_MODE, effective.storageKey)
+            }
+        }
+
+    var randomStationOrder: Boolean
+        get() = playMode == QueuePlayMode.SHUFFLE
+        set(value) {
+            playMode = if (value) QueuePlayMode.SHUFFLE else QueuePlayMode.SAVED_ORDER
+        }
+
+    var presetOrder: List<String>
+        get() = readStringArray(KEY_PRESET_ORDER)
+        set(value) {
+            writeStringArray(KEY_PRESET_ORDER, value)
+        }
+
+    var activeBrowseParent: String
+        get() = readString(KEY_ACTIVE_BROWSE).orEmpty()
+        set(value) {
+            writeString(KEY_ACTIVE_BROWSE, value)
+        }
+
+    var catalogSortMode: LibrarySortOrder
+        get() {
+            val stored = readString(KEY_CATALOG_SORT)
+            return LibrarySortOrder.entries.firstOrNull { it.name == stored }
+                ?: LibrarySortOrder.DEFAULT
+        }
+        set(value) {
+            writeString(KEY_CATALOG_SORT, value.name)
+        }
+
+    var appearanceTheme: AppearanceTheme
+        get() = AppearanceTheme.MIDNIGHT
+        set(value) {
+            require(value === AppearanceTheme.MIDNIGHT)
+            writeString(KEY_APPEARANCE_THEME, "MIDNIGHT")
+        }
+
+    fun toggleStar(channelId: String): Boolean = synchronized(operationLock) {
+        val updated = starredIds.toMutableSet()
+        val nowStarred = if (updated.remove(channelId)) {
+            false
+        } else {
+            updated.add(channelId)
+            true
+        }
+
+        persistStarred(updated)
+        nowStarred
+    }
+
+    fun recordVisit(channelId: String) {
+        if (channelId.isBlank()) return
+
+        synchronized(operationLock) {
+            historyIds = listOf(channelId) + historyIds
+        }
+    }
+
+    fun cyclePlayMode(): QueuePlayMode = synchronized(operationLock) {
+        val nextMode = playMode.next(mostListenedModeEnabled)
+        playMode = nextMode
+        nextMode
+    }
+
+    fun customArtworkPath(channelId: String): String? =
+        readString(customArtworkKey(channelId))?.takeUnless { it.isBlank() }
+
+    fun saveCustomArtworkPath(channelId: String, path: String?) {
+        customArtworkEditor(channelId, path).apply()
+    }
+
+    fun saveCustomArtworkPathSync(channelId: String, path: String?): Boolean =
+        customArtworkEditor(channelId, path).commit()
+
+    fun listeningTimeMs(channelId: String): Long {
+        val stored = readOrDefault(0L) {
+            preferences.getLong(listeningTimeKey(channelId), 0L)
+        }
+        return stored.coerceAtLeast(0L)
+    }
+
+    fun addListeningTimeMs(channelId: String, deltaMs: Long) {
+        if (deltaMs <= 0L) return
+
+        synchronized(operationLock) {
+            val current = listeningTimeMs(channelId)
+            val updated = if (deltaMs > Long.MAX_VALUE - current) {
+                Long.MAX_VALUE
+            } else {
+                current + deltaMs
+            }
+
+            preferences.edit()
+                .putLong(listeningTimeKey(channelId), updated)
+                .apply()
+        }
+    }
+
+    fun observeChanges(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+    }
+
+    fun stopObservingChanges(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        preferences.unregisterOnSharedPreferenceChangeListener(listener)
+    }
+
+    private inline fun <T> readOrDefault(defaultValue: T, read: () -> T): T =
+        try {
+            read()
+        } catch (_: ClassCastException) {
+            defaultValue
+        }
+
+    private fun readBoolean(key: String, defaultValue: Boolean): Boolean =
+        readOrDefault(defaultValue) {
+            preferences.getBoolean(key, defaultValue)
+        }
+
+    private fun readString(key: String): String? =
+        readOrDefault<String?>(null) {
+            preferences.getString(key, null)
+        }
+
+    private fun writeBoolean(key: String, value: Boolean) {
+        preferences.edit().putBoolean(key, value).apply()
+    }
+
+    private fun writeString(key: String, value: String) {
+        preferences.edit().putString(key, value).apply()
+    }
+
+    private fun readStringArray(key: String): List<String> {
+        val stored = readString(key) ?: return emptyList()
+        return decodeStringArray(stored).orEmpty()
+    }
+
+    private fun decodeStringArray(encoded: String): List<String>? =
+        try {
+            val array = JSONArray(encoded)
+            buildList {
+                for (index in 0 until array.length()) {
+                    val element = array.opt(index)
+                    if (element is String) {
+                        add(element)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+
+    private fun writeStringArray(key: String, values: List<String>) {
+        val array = JSONArray()
+        for (value in values) {
+            array.put(value)
+        }
+        writeString(key, array.toString())
+    }
+
+    private fun normalizeRemoteLinks(values: List<String>): List<String> =
+        values.map { it.trim() }.filter { it.isNotEmpty() }
+
+    private fun normalizeHistory(values: List<String>): List<String> =
+        values.distinct().take(MAX_HISTORY)
+
+    // Callers hold operationLock through both persistence and publication.
+    private fun persistStarred(values: Set<String>) {
+        val snapshot = values.toSet()
+        preferences.edit().putStringSet(KEY_STARRED, snapshot.toSet()).apply()
+        mutableStarredFlow.value = snapshot
+    }
+
+    private fun storedPlayMode(): QueuePlayMode? =
+        QueuePlayMode.fromStorage(readString(KEY_PLAY_MODE))
+
+    private fun customArtworkKey(channelId: String): String = "custom_art_$channelId"
+
+    private fun listeningTimeKey(channelId: String): String = "listen_ms_$channelId"
+
+    private fun customArtworkEditor(
+        channelId: String,
+        path: String?
+    ): SharedPreferences.Editor {
+        val editor = preferences.edit()
+        val key = customArtworkKey(channelId)
+        if (path.isNullOrBlank()) {
+            editor.remove(key)
+        } else {
+            editor.putString(key, path)
+        }
+        return editor
+    }
+
+    companion object {
+        const val PREFS_NAME: String = "streaming_radio_prefs"
+        const val MAX_HISTORY: Int = 25
+
+        const val KEY_ONLINE_ARTWORK: String = "online_artwork_enabled"
+        const val KEY_ARTWORK_TRANSITIONS: String = "artwork_transitions_enabled"
+        const val KEY_SHOW_RELEASE_YEAR: String = "show_release_year"
+        const val KEY_BUFFER_TIER: String = "stream_buffer_tier"
+        const val KEY_REMOTE_PLAYLISTS: String = "remote_playlist_urls"
+        const val KEY_STARRED: String = "starred_station_ids"
+        const val KEY_HISTORY: String = "recent_station_ids"
+        const val KEY_PLAY_MODE = "play_mode"
+        const val KEY_MOST_LISTENED_ENABLED = "most_listened_mode_enabled"
+        const val KEY_PRESET_ORDER: String = "preset_order"
+        const val KEY_ACTIVE_BROWSE: String = "active_browse_parent"
+        const val KEY_CATALOG_SORT: String = "catalog_sort_mode"
+        const val KEY_APPEARANCE_THEME: String = "appearance_theme"
+
+        private val operationLock = Any()
+        private val mutableStarredFlow = MutableStateFlow<Set<String>>(emptySet())
+
+        val starredFlow: StateFlow<Set<String>> = mutableStarredFlow.asStateFlow()
+    }
+}

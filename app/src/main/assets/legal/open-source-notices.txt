@@ -1,0 +1,413 @@
+Streaming Radio - Impostor Labs
+Copyright (C) 2026 Elliott Friedman / Impostor Labs
+
+Streaming Radio is an independent Impostor Labs application licensed under the
+Apache License, Version 2.0. See legal/apache-2.0.txt in the application assets
+and LICENSE in the source distribution.
+
+Distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+either express or implied.
+
+Dependencies and adapted assets retain their own licenses and attribution.
+Station streams, recordings, station logos, broadcaster names, album artwork,
+and other supplied media retain their respective owners' rights. The software
+license does not grant rights to those streams, trademarks, or images.
+
+These notices are presented by the existing Settings > Open-source licenses
+viewer on phone and automotive. No About screen is introduced.
+
+---
+
+ORIGINAL IMPOSTOR LABS ASSETS
+
+Original application artwork and geometry are covered by Apache License 2.0
+and the Impostor Labs application attribution.
+
+The following phone drawables contain freshly authored original Impostor Labs
+geometry:
+
+- app/src/phone/res/drawable/phone_ic_volume.xml:
+  outlined speaker with two distinct concentric circular sound-wave arcs.
+- app/src/phone/res/drawable/phone_ic_close.xml:
+  two round-capped diagonal strokes forming an X.
+
+These replacement paths do not incorporate the former Material volume-up or
+filled close paths. Both retain their resource names, 24dp intrinsic size,
+and 24-by-24 viewport.
+
+Shared launcher and identity artwork in app/src/main/res/drawable/:
+- ic_launcher_background.xml
+- ic_launcher_foreground.xml
+- ic_radio.xml
+- station_artwork_fallback.xml
+
+Adaptive launcher composition:
+- app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+
+Shared geometric transport controls in app/src/main/res/drawable/:
+- ic_transport_play.xml
+- ic_transport_pause.xml
+- ic_transport_previous.xml
+- ic_transport_next.xml
+
+Project play-mode and shuffle compositions in app/src/main/res/drawable/:
+- ic_control_shuffle.xml
+- ic_shuffle_off_aa.xml
+- ic_shuffle_on_aa.xml
+- ic_play_mode_ordered_aa.xml
+- ic_play_mode_shuffle_aa.xml
+- ic_play_mode_most_listened_aa.xml
+
+Project play-mode compositions in app/src/phone/res/drawable/:
+- ic_play_mode_ordered_phone.xml
+- ic_play_mode_shuffle_phone.xml
+- ic_play_mode_most_listened_phone.xml
+
+Application XML wrappers, animation resources, and project changes retain
+the application license. Incorporated upstream geometry retains its
+upstream attribution. All phone play-mode controls and session_icons.xml
+shuffle icon aliases use the original Impostor Labs vector drawables listed
+above; no unattributed shuffle rasters are shipped.
+
+---
+
+LUCIDE ICONS (ISC) AND FEATHER-DERIVED PORTIONS (MIT)
+
+Copyright (c) 2026 Lucide Icons and Contributors
+Copyright (c) 2013-present Cole Bemis
+
+The application includes adapted outline controls in the Lucide/Feather icon
+family, with Android path conversion, sizing, stroke, color, and composition
+changes.
+
+Shared controls in app/src/main/res/drawable/:
+- ic_check.xml
+- ic_expand_more.xml
+- ic_control_chevron.xml
+- ic_control_grid.xml
+- ic_control_list.xml
+- ic_control_menu.xml
+
+Refresh and loading resources:
+- app/src/main/res/drawable/ic_artwork_refresh.xml
+- app/src/main/res/drawable/ic_artwork_loading.xml
+- app/src/main/res/drawable/avd_artwork_loading.xml
+- app/src/main/res/animator/artwork_loading_rotation.xml
+- app/src/automotive/res/drawable/ic_artwork_refresh.xml
+- app/src/phone/res/drawable/phone_ic_artwork_refresh.xml
+
+Native loading implementations animate the adapted refresh geometry.
+
+Automotive controls in app/src/automotive/res/drawable/:
+- ic_move_up.xml
+- ic_move_down.xml
+- ic_settings_gear.xml
+- ic_station_image.xml
+- ic_track_art_hide.xml
+- ic_view_expand.xml
+- ic_view_restore.xml
+
+Phone controls in app/src/phone/res/drawable/:
+- phone_cast.xml
+- phone_ic_delete.xml
+- phone_ic_settings_gear.xml
+- phone_ic_track_art_hide.xml
+- phone_ic_view_expand.xml
+- phone_ic_view_restore.xml
+
+The phone artwork-hide resource explicitly identifies Lucide eye-off.
+The automotive artwork-hide resource explicitly identifies Lucide image-off.
+The bundled license identifies the upstream icons retaining Feather MIT
+attribution. No upstream release number is recorded for these adaptations.
+
+Full ISC and Feather MIT texts, including copyright notices, permission
+notices, and warranty disclaimers: legal/lucide-isc.txt.
+Source-tree location: app/src/main/assets/legal/lucide-isc.txt.
+Recorded upstream reference:
+https://raw.githubusercontent.com/lucide-icons/lucide/main/LICENSE
+
+Preserve both the Lucide and Feather notices.
+
+---
+
+REMAINING GOOGLE MATERIAL ICON GEOMETRY (APACHE-2.0)
+
+Google Material Icons - Google, Inc.
+
+Replacing the volume and close resources does not change other legacy icon
+geometry. The inspected resources below retain Google Material icon geometry
+and are attributed separately under Apache License 2.0.
+
+Favorite-heart resources in app/src/main/res/drawable/:
+- ic_star_filled.xml
+- ic_star_filled_aa.xml
+- ic_star_outline.xml
+- ic_star_outline_aa.xml
+
+Their historical resource names remain for caller compatibility.
+
+Device resources in app/src/phone/res/drawable/:
+- phone_ic_phone_device.xml
+- phone_ic_speaker.xml
+- phone_ic_speaker_group.xml
+- phone_ic_tv_display.xml
+
+These resources must not be described as original Impostor Labs geometry
+while those paths remain. This attribution is separate from the Material
+Components runtime dependency.
+
+License text: legal/apache-2.0.txt.
+
+---
+
+OPENAI APPS SDK UI LOADINGINDICATOR (MIT)
+
+Copyright 2025 OpenAI
+
+PhoneGradientLoadingView.kt is a native Android adaptation of the OpenAI Apps
+SDK UI LoadingIndicator.
+
+Source-tree location:
+app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneGradientLoadingView.kt
+
+This attribution concerns the phone gradient loading indicator. It does not
+reclassify the separate shared and automotive refresh/loading resources as
+OpenAI assets.
+
+Full MIT text, including copyright, permission notice, and warranty
+disclaimer: legal/openai-loading-indicator-MIT.txt.
+Source-tree location:
+app/src/main/assets/legal/openai-loading-indicator-MIT.txt.
+
+Recorded references:
+https://github.com/openai/apps-sdk-ui/blob/main/src/components/Indicator/LoadingIndicator.module.css
+https://raw.githubusercontent.com/openai/apps-sdk-ui/main/LICENSE
+
+---
+
+DIRECT ANDROID RUNTIME DEPENDENCIES
+
+The following versions are requested by app/build.gradle.kts for both phone
+and automotive. They are documented under Apache License 2.0. Dependency
+resolution may select different versions.
+
+- androidx.media3:media3-exoplayer:1.11.0
+- androidx.media3:media3-exoplayer-hls:1.11.0
+- androidx.media3:media3-session:1.11.0
+- androidx.media3:media3-datasource:1.11.0
+- androidx.media:media:1.7.0
+- androidx.core:core-ktx:1.17.0
+- androidx.appcompat:appcompat:1.7.1
+- androidx.recyclerview:recyclerview:1.4.0
+- androidx.constraintlayout:constraintlayout:2.2.1
+- com.google.android.material:material:1.13.0
+- org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2
+- com.google.guava:guava:33.7.2-android
+- com.google.zxing:core:3.5.4
+
+ZXing Core encodes local pairing QR codes. The declaration does not select
+the separate Java SE image integration module. Generated pairing QR images
+are application output, not bundled third-party icon artwork.
+
+The verified dual-release runtime record also identifies
+org.jetbrains.kotlin:kotlin-stdlib:2.2.21 under Apache License 2.0, matching
+the configured Kotlin plugin version.
+
+Direct dependency summary: legal/dependency-notices.txt.
+Verified dual-release component notices and complete embedded license texts:
+legal/runtime-dependency-notices.txt.
+Application Apache license text: legal/apache-2.0.txt.
+
+---
+
+PHONE GOOGLE CAST SENDER SDK
+
+Phone additionally requests:
+com.google.android.gms:play-services-cast-framework:22.3.1
+
+This dependency supports Cast discovery, sender sessions, playback handoff,
+and receiver controls. Automotive does not declare this dependency.
+
+Google's SDK terms apply separately from Streaming Radio's Apache-2.0
+license:
+https://developer.android.com/studio/terms.html
+https://developers.google.com/cast/docs/terms
+
+The Cast terms incorporate Google's API terms. Do not assign a blanket
+Apache-2.0 license to Google Play Services.
+
+The verified phone release inventory includes these six Google Play
+Services / Cast SDK components under the Android SDK License and applicable
+Google Cast SDK Additional Developer Terms:
+
+- com.google.android.gms:play-services-base:18.7.2
+- com.google.android.gms:play-services-basement:18.9.0
+- com.google.android.gms:play-services-cast-framework:22.3.1
+- com.google.android.gms:play-services-cast:22.3.1
+- com.google.android.gms:play-services-flags:18.1.0
+- com.google.android.gms:play-services-tasks:18.3.2
+
+Their POM license mappings and embedded third-party notices are retained in
+legal/runtime-dependency-notices.txt. Resources supplied by the Cast SDK
+retain their applicable upstream notices and terms.
+
+The complete verbatim notices across play-services-base-18.7.2.aar and
+play-services-cast-framework-22.3.1.aar for the following eight embedded
+components are included in that runtime notice file:
+
+- Animal Sniffer: MIT (play-services-base-18.7.2.aar).
+  Copyright (c) 2008 Kohsuke Kawaguchi and codehaus.org.
+- Checker Framework Annotations: MIT (play-services-base-18.7.2.aar).
+  Includes the supplied annotation-scope explanation and complete
+  permission and disclaimer text.
+- JSR 305: BSD-3-Clause (play-services-base-18.7.2.aar).
+  Copyright (c) 2007-2009, JSR305 expert group.
+  All rights reserved.
+- Protocol Buffers: BSD-3-Clause (play-services-cast-framework-22.3.1.aar).
+  Copyright 2008, Google Inc. All rights reserved. Includes the
+  generated-code explanation and the rust/utf8.rs MIT exception.
+- Protocol Buffers for Go v2: BSD-3-Clause (play-services-cast-framework-22.3.1.aar).
+  Copyright (c) 2018 The Go Authors. All rights reserved.
+- Protocol Buffers for Java: BSD-3-Clause (play-services-cast-framework-22.3.1.aar).
+  Copyright 2008 Google Inc. All rights reserved. Includes the
+  generated-code and support-library explanation.
+- cast: Chromium Authors BSD-3-Clause (play-services-cast-framework-22.3.1.aar).
+  Copyright 2018 The Chromium Authors. Preserves the supplied
+  comment-prefixed text and Google LLC non-endorsement condition.
+- kotlin: BSD-3-Clause (play-services-cast-framework-22.3.1.aar).
+  Supplied embedded notice text (Copyright 2008 Google Inc.), reproduced
+  separately under its exact lowercase entry name.
+
+Preserve the complete copyright notices, permission or redistribution
+conditions, and disclaimers. These embedded licenses do not relicense
+Google Play Services as a whole. Embedded notice entries are not additional
+resolved Maven components.
+
+---
+
+DUAL RELEASE INVENTORIES AND RUNTIME NOTICES
+
+legal/runtime-dependency-notices.txt records all resolved runtime components
+verified on 1 December 2026 across both release configurations (0 OSV advisory
+matches on both inventories). Advisory counts describe those inventories
+on that date.
+
+- :app:writeAutomotiveReleaseInventory
+  Configuration: automotiveReleaseRuntimeClasspath
+  Output: app/build/reports/release/runtime-components.json
+  Resolved count: 81 components (80 baseline AndroidX/Media3/Guava/Kotlin
+  components plus com.google.zxing:core:3.5.4, all Apache License 2.0).
+
+- :app:writePhoneReleaseInventory
+  Configuration: phoneReleaseRuntimeClasspath
+  Output: app/build/reports/release/phone-runtime-components.json
+  Resolved count: 100 components (all 81 shared components plus 13 phone-only
+  Apache-2.0 AndroidX/MediaRouter/Datatransport/Firebase-Encoders/javax.inject
+  components and 6 phone-only Google Play Services / Cast SDK components under
+  the Android SDK License and Google Cast SDK Additional Developer Terms).
+
+Both tasks are defined in app/build.gradle.kts and write separate files so
+neither flavor overwrites the other's evidence. Complete coordinates, POM
+licenses, extracted Apache license texts, and Play Services embedded
+third_party_licenses.txt attributions are preserved in
+legal/runtime-dependency-notices.txt. That file includes all eight complete
+embedded notices (Animal Sniffer, Checker Framework Annotations, JSR 305,
+Protocol Buffers, Protocol Buffers for Go v2, Protocol Buffers for Java,
+cast, and kotlin) across play-services-base-18.7.2.aar and
+play-services-cast-framework-22.3.1.aar. THIRD-PARTY-NOTICES.md provides the matching
+component inventory, provenance records, and links to the bundled legal text.
+
+Reconcile resolved components, POM licenses, embedded AAR notices, and packaged
+legal assets against each release candidate APK/AAB digest.
+
+Neither Android runtime inventory covers build/test tool dependencies or the
+remotely loaded Cast receiver JavaScript (CAF v3 CDN).
+
+---
+
+BUILD AND TEST DEPENDENCIES
+
+Build versions:
+- Android Gradle Plugin, com.android.application: 8.13.2; Apache-2.0.
+- Kotlin Gradle Plugin, org.jetbrains.kotlin.android: 2.2.21; Apache-2.0.
+- Gradle distribution selected by the wrapper: 8.14.3; Gradle, Inc.;
+  Apache-2.0, with bundled third-party notices.
+
+The source distribution includes gradle/wrapper/gradle-wrapper.jar,
+gradlew, and gradlew.bat. The Gradle Wrapper is distributed under Apache
+License 2.0. Preserve the scripts' original-author copyright headers and
+the wrapper/distribution's applicable license and notice files.
+
+Declared test dependencies:
+- junit:junit:4.13.2
+- org.robolectric:robolectric:4.17
+- org.mockito:mockito-core:5.24.0
+- org.json:json:20240303
+
+These are testImplementation dependencies, not application runtime
+declarations. Their upstream licenses remain applicable; they are not
+relicensed by the application license.
+
+Build and test tool transitive dependencies are not inventoried by the
+Android release-runtime tasks. The Kotlin standard library and generated
+view-binding runtime are separately represented in the verified dual-release
+runtime record.
+
+---
+
+EXTERNAL SERVICES AND CAST CAF CDN
+
+Optional network integrations:
+- radio-browser.info for station-logo discovery.
+- MusicBrainz and Cover Art Archive for recording information and cover art.
+- Firebase Authentication, Hosting, and Realtime Database for configured
+  playlist transfer through HTTPS interfaces.
+
+These HTTPS integrations do not themselves establish that the corresponding
+Firebase Android SDKs or the services' server software are bundled in the
+application. The phone runtime inventory separately records these three
+Firebase Encoders components:
+
+- com.google.firebase:firebase-encoders-json:18.0.0
+- com.google.firebase:firebase-encoders-proto:16.0.0
+- com.google.firebase:firebase-encoders:17.0.0
+
+The standalone docs/cast-receiver.html page loads Google's Cast Application
+Framework receiver SDK from:
+https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js
+
+CAF is a runtime CDN dependency of the receiver page, separate from the
+phone's Maven Cast Sender SDK dependency. The URL selects the CAF v3 channel,
+not an immutable resolved patch version.
+
+Google Cast SDK Additional Developer Terms apply:
+https://developers.google.com/cast/docs/terms
+
+Streaming Radio's Apache-2.0 license does not relicense CAF. Android runtime
+inventory tasks do not inventory this remotely loaded JavaScript.
+
+Station logos, album artwork, and other downloaded or user-supplied media
+retain their owners' rights. Generated initials, QR codes, and
+application-drawn UI do not grant redistribution rights to underlying media
+or station identities. Android framework and dependency-supplied UI resources
+retain their supplying components' licenses and terms.
+
+---
+
+BUNDLED LEGAL TEXT
+
+The explanatory inventories do not replace these distributed legal assets:
+
+- legal/apache-2.0.txt
+- legal/open-source-notices.txt
+- legal/dependency-notices.txt
+- legal/runtime-dependency-notices.txt
+- legal/lucide-isc.txt
+- legal/openai-loading-indicator-MIT.txt
+
+All are located under app/src/main/assets/ in the source distribution.
+Preserve applicable copyright, permission, and disclaimer text, including
+Lucide Contributors, Cole Bemis/Feather, Copyright 2025 OpenAI, the extracted
+Apache license texts from ConstraintLayout Core and Guava failureaccess, and
+the complete Animal Sniffer, Checker Framework Annotations, and JSR 305
+notices from play-services-base-18.7.2.aar.

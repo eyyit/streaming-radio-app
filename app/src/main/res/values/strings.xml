@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Shared identity and privacy entry. -->
+    <string name="shared_application_label">Streaming Radio</string>
+    <string name="shared_privacy_policy_label">Privacy policy</string>
+
+    <!-- Collection destinations available across application variants. -->
+    <string name="shared_browse_all_stations_label">All stations</string>
+    <string name="shared_browse_favorites_label">Favorites</string>
+    <string name="shared_browse_recent_label">Recent</string>
+    <string name="shared_browse_genres_label">Genres</string>
+    <string name="shared_browse_playlists_label">Playlists</string>
+
+    <!-- Favorite actions and completion feedback. -->
+    <string name="shared_station_add_favorite_action">Add to Favorites</string>
+    <string name="shared_station_remove_favorite_action">Remove from Favorites</string>
+    <string name="shared_station_added_favorite_message">Added to Favorites</string>
+    <string name="shared_station_removed_favorite_message">Removed from Favorites</string>
+
+    <!-- Purpose-based icon aliases; existing drawable IDs remain available. -->
+    <item name="shared_favorite_unselected_icon" type="drawable">@drawable/ic_star_outline</item>
+    <item name="automotive_favorite_unselected_icon" type="drawable">@drawable/ic_star_outline_aa</item>
+
+    <!-- Stable entry points for existing callers and variant overrides. -->
+    <string name="app_name">@string/shared_application_label</string>
+    <string name="privacy_policy">@string/shared_privacy_policy_label</string>
+    <string name="node_all">@string/shared_browse_all_stations_label</string>
+    <string name="node_favorites">@string/shared_browse_favorites_label</string>
+    <string name="node_recent">@string/shared_browse_recent_label</string>
+    <string name="node_genres">@string/shared_browse_genres_label</string>
+    <string name="node_playlists">@string/shared_browse_playlists_label</string>
+    <string name="action_add_favorite">@string/shared_station_add_favorite_action</string>
+    <string name="action_remove_favorite">@string/shared_station_remove_favorite_action</string>
+    <string name="toast_added_favorite">@string/shared_station_added_favorite_message</string>
+    <string name="toast_removed_favorite">@string/shared_station_removed_favorite_message</string>
+</resources>

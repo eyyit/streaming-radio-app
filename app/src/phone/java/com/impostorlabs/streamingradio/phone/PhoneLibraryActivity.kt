@@ -1,0 +1,767 @@
+package com.impostorlabs.streamingradio.phone
+
+import android.Manifest
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Typeface
+import android.os.Build
+import android.os.Bundle
+import android.os.Parcelable
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.widget.*
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.AccessibilityDelegateCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
+import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.util.UnstableApi
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.impostorlabs.streamingradio.R as LibraryResources
+import com.impostorlabs.streamingradio.data.AppearanceTheme
+import com.impostorlabs.streamingradio.data.QueuePlayMode
+import com.impostorlabs.streamingradio.playback.LivePlaybackHub
+import com.impostorlabs.streamingradio.playback.StreamingRadioService
+import kotlinx.coroutines.launch
+
+@androidx.annotation.OptIn(UnstableApi::class)
+class PhoneLibraryActivity : PhonePlaybackActivity() {
+    companion object {
+        internal fun usesLandscapeSplit(config: Configuration): Boolean =
+            config.orientation == Configuration.ORIENTATION_LANDSCAPE && config.screenWidthDp >= 560
+    }
+
+    override val showMiniPlayer = false
+
+    private val libraryUsesSplit get() = usesLandscapeSplit(resources.configuration)
+    private var libraryBrowseId = "all"
+    private var collectionPickerOpen = false
+    private var pendingLibraryPosition: Parcelable? = null
+    private val libraryPositions = mutableMapOf<String, Parcelable?>()
+
+    private lateinit var libraryUtilities: View
+    private lateinit var libraryArtwork: PhoneCarouselArtwork
+    private lateinit var libraryTrackTitle: TextView
+    private lateinit var libraryTrackArtist: TextView
+    private lateinit var libraryStationTitle: TextView
+    private var libraryQualityLabel: TextView? = null
+    private lateinit var libraryCollectionLabel: TextView
+    private lateinit var libraryCollectionSelector: View
+    private lateinit var libraryBrowseHeading: View
+    private lateinit var libraryBrowseTabs: LinearLayout
+    private lateinit var libraryCollectionPicker: LinearLayout
+    private lateinit var libraryStationArea: LinearLayout
+    private lateinit var libraryStationList: RecyclerView
+    private lateinit var libraryEmptyLabel: TextView
+    private lateinit var libraryStationAdapter: PhoneStationAdapter
+
+    private val libraryStationFollow = PhoneStationFollow()
+    private var libraryPickerRevision = ""
+    private var libraryArtworkReady = false
+    private var libraryArtworkPreparing = false
+    private val libraryNotificationPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private val libraryPickerBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            showChooser(false)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        libraryBrowseId =
+            savedInstanceState?.getString("browse")?.takeIf { it == "favorites" } ?: "all"
+        collectionPickerOpen = savedInstanceState?.getBoolean("picking") ?: false
+        pendingLibraryPosition = savedInstanceState?.getParcelable("list_position")
+
+        super.onCreate(savedInstanceState)
+        onBackPressedDispatcher.addCallback(this, libraryPickerBack)
+        libraryPickerBack.isEnabled = collectionPickerOpen
+
+        if (Build.VERSION.SDK_INT >= 33) {
+            libraryNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    override fun onStop() {
+        libraryStationFollow.reset()
+        super.onStop()
+    }
+
+    override fun stationAreaReady() =
+        libraryArtworkReady && !libraryStationFollow.isCentering
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        consumeLibraryIntent(intent)
+    }
+
+    private fun consumeLibraryIntent(intent: Intent) {
+        setIntent(intent)
+        showChooser(false)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("browse", libraryBrowseId)
+        outState.putBoolean("picking", collectionPickerOpen)
+        outState.putParcelable(
+            "list_position",
+            libraryStationList.layoutManager?.onSaveInstanceState()
+        )
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun buildBody(): View {
+        if (!libraryUsesSplit) return buildLibraryPane()
+
+        return PhoneUi.column(this).apply {
+            libraryUtilities = buildPlayerHeader(split = true)
+            addView(libraryUtilities)
+            addView(PhoneUi.divider(this@PhoneLibraryActivity))
+
+            val libraryPanes = PhoneUi.row(this@PhoneLibraryActivity).apply {
+                gravity = Gravity.TOP
+                setPadding(0, dp(8), 0, 0)
+                addView(buildLibraryPane(), LinearLayout.LayoutParams(0, -1, 55f))
+                addView(
+                    View(this@PhoneLibraryActivity).apply {
+                        setBackgroundColor(PhoneUi.CONTROL)
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    },
+                    LinearLayout.LayoutParams(dp(1), -1).apply {
+                        marginStart = dp(12)
+                        marginEnd = dp(12)
+                    }
+                )
+                addView(buildLandscapePlayer(), LinearLayout.LayoutParams(0, -1, 45f))
+            }
+            addView(libraryPanes, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+    }
+
+    private fun buildLibraryPane(): View = LibraryBody(this).apply {
+        if (!libraryUsesSplit) {
+            libraryUtilities = buildPlayerHeader()
+            headerContent.addView(libraryUtilities)
+            headerContent.addView(
+                buildPortraitSummary(),
+                LinearLayout.LayoutParams(-1, -2).apply {
+                    bottomMargin = dp(12)
+                }
+            )
+        }
+
+        val collectionSelector = PhoneUi.row(this@PhoneLibraryActivity).apply {
+            minimumHeight = dp(48)
+            background = PhoneUi.shape(context, PhoneUi.CONTROL)
+            setPadding(dp(12), 0, dp(8), 0)
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Choose playback collection"
+            ViewCompat.setAccessibilityDelegate(this, object : AccessibilityDelegateCompat() {
+                override fun onInitializeAccessibilityNodeInfo(
+                    host: View,
+                    info: AccessibilityNodeInfoCompat
+                ) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = Button::class.java.name
+                    info.contentDescription =
+                        "Choose playback collection. Playing from: ${collectionLabel()}. Play mode: ${prefs.playMode.label}."
+                    info.stateDescription = if (collectionPickerOpen) "Expanded" else "Collapsed"
+                    info.addAction(
+                        if (collectionPickerOpen) AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_COLLAPSE
+                        else AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_EXPAND
+                    )
+                }
+
+                override fun performAccessibilityAction(host: View, action: Int, args: Bundle?): Boolean {
+                    return when (action) {
+                        AccessibilityNodeInfoCompat.ACTION_EXPAND -> {
+                            showChooser(true)
+                            true
+                        }
+                        AccessibilityNodeInfoCompat.ACTION_COLLAPSE -> {
+                            showChooser(false)
+                            true
+                        }
+                        else -> super.performAccessibilityAction(host, action, args)
+                    }
+                }
+            })
+            setOnClickListener { showChooser(!collectionPickerOpen) }
+        }
+        libraryCollectionSelector = collectionSelector
+        libraryCollectionLabel = PhoneUi.text(this@PhoneLibraryActivity)
+        collectionSelector.addView(
+            libraryCollectionLabel,
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
+        collectionSelector.addView(
+            PhoneUi.icon(
+                this@PhoneLibraryActivity,
+                LibraryResources.drawable.ic_expand_more,
+                ""
+            ).apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                isFocusable = false
+                setOnClickListener { showChooser(!collectionPickerOpen) }
+            }
+        )
+
+        val libraryControls = PhoneUi.column(this@PhoneLibraryActivity)
+        libraryControls.addView(collectionSelector)
+        if (!libraryUsesSplit) {
+            libraryControls.addView(PhoneUi.gap(this@PhoneLibraryActivity, 12))
+        }
+        libraryBrowseHeading =
+            PhoneUi.text(this@PhoneLibraryActivity, "Browse library", 14f, true)
+        if (!libraryUsesSplit) libraryControls.addView(libraryBrowseHeading)
+
+        libraryBrowseTabs = PhoneUi.row(this@PhoneLibraryActivity)
+        listOf("all" to "All stations", "favorites" to "Favorites").forEach { (id, caption) ->
+            val browseButton = PhoneUi.button(this@PhoneLibraryActivity, caption) {
+                changeBrowse(id)
+            }.apply {
+                tag = id
+                textSize = 14f
+                setPadding(dp(4), 0, dp(4), 0)
+            }
+            libraryBrowseTabs.addView(browseButton, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        libraryControls.addView(libraryBrowseTabs)
+        headerContent.addView(libraryControls)
+
+        libraryStationArea = PhoneUi.column(this@PhoneLibraryActivity)
+        libraryEmptyLabel = PhoneUi.text(this@PhoneLibraryActivity, size = 16f, muted = true)
+        libraryStationArea.addView(libraryEmptyLabel)
+        libraryStationList = RecyclerView(this@PhoneLibraryActivity).apply {
+            layoutManager = LinearLayoutManager(context)
+            visibility = View.VISIBLE
+        }
+        libraryStationAdapter = PhoneStationAdapter(
+            this@PhoneLibraryActivity,
+            prefs,
+            repo,
+            compact = libraryUsesSplit
+        ) { selected ->
+            val playbackRoute = if (libraryBrowseId == "favorites") {
+                StreamingRadioService.ROUTE_STARRED
+            } else {
+                StreamingRadioService.ROUTE_CATALOG
+            }
+            playStation(selected, playbackRoute)
+        }
+        libraryStationList.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                if (dy == 0 || recyclerView.adapter !== libraryStationAdapter) return
+                val stationLayout = recyclerView.layoutManager as? LinearLayoutManager ?: return
+                val firstRow = stationLayout.findFirstVisibleItemPosition()
+                val lastRow = stationLayout.findLastVisibleItemPosition()
+                if (dy > 0) {
+                    libraryStationAdapter.prefetchAhead(lastRow + 1, lastRow + 32)
+                } else {
+                    libraryStationAdapter.prefetchAhead(
+                        firstRow - 32,
+                        firstRow - 1,
+                        backwards = true
+                    )
+                }
+            }
+        })
+        libraryStationArea.addView(
+            libraryStationList,
+            LinearLayout.LayoutParams(-1, 0, 1f)
+        )
+        if (!libraryUsesSplit) animateStationArea(libraryStationArea, libraryControls)
+        addView(libraryStationArea, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        libraryCollectionPicker = PhoneUi.column(this@PhoneLibraryActivity)
+        val collectionScroll = ScrollView(this@PhoneLibraryActivity).apply {
+            addView(libraryCollectionPicker)
+            tag = "phone_collection_chooser"
+        }
+        addView(collectionScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+    }
+
+    private fun buildPortraitSummary(): View {
+        val librarySummary = PhoneUi.row(this@PhoneLibraryActivity).apply {
+            minimumHeight = dp(120)
+            isFocusable = true
+            setOnClickListener { openLibrarySummary() }
+        }
+        libraryArtwork = PhoneCarouselArtwork(this@PhoneLibraryActivity).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = PhoneUi.shape(context, PhoneUi.SURFACE, 12)
+            clipToOutline = true
+            contentDescription = "Current track artwork or station image"
+        }
+        enableArtworkStationSwipe(libraryArtwork, expandOnTap = true)
+        libraryArtwork.setOnClickListener { openLibrarySummary() }
+        librarySummary.addView(
+            libraryArtwork,
+            LinearLayout.LayoutParams(dp(118), dp(118)).apply {
+                marginStart = dp(6)
+                marginEnd = dp(22)
+            }
+        )
+
+        val summaryLabels = PhoneUi.column(this@PhoneLibraryActivity)
+        libraryTrackTitle = PhoneUi.text(this@PhoneLibraryActivity, size = 22f).apply {
+            setTypeface(typeface, Typeface.BOLD)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        libraryTrackArtist = PhoneUi.text(this@PhoneLibraryActivity, size = 18f).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        libraryStationTitle =
+            PhoneUi.text(this@PhoneLibraryActivity, size = 16f, muted = true).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+        listOf(libraryTrackTitle, libraryTrackArtist, libraryStationTitle).forEach {
+            summaryLabels.addView(it)
+        }
+        libraryArtwork.attachDetails(
+            libraryTrackTitle,
+            libraryTrackArtist,
+            libraryStationTitle
+        )
+        playerTransitionViews = listOf(
+            libraryArtwork,
+            libraryTrackTitle,
+            libraryTrackArtist,
+            libraryStationTitle
+        )
+        librarySummary.addView(summaryLabels, LinearLayout.LayoutParams(0, -2, 1f))
+        return librarySummary
+    }
+
+    private fun openLibrarySummary() {
+        if (repo.all().isEmpty()) {
+            startActivity(Intent(this, PhoneImportActivity::class.java))
+        } else {
+            openExpandedPlayer()
+        }
+    }
+
+    private fun buildLandscapePlayer(): View = PhoneUi.column(this).apply {
+        splitTransportHost = this
+        val playerDetails = PhoneUi.column(this@PhoneLibraryActivity).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        libraryArtwork = PhoneCarouselArtwork(this@PhoneLibraryActivity, square = true).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = PhoneUi.shape(context, PhoneUi.SURFACE, 16)
+            clipToOutline = true
+            contentDescription = "Current track artwork or station image"
+        }
+        enableArtworkStationSwipe(libraryArtwork)
+        playerDetails.addView(libraryArtwork, LinearLayout.LayoutParams(dp(160), -2))
+
+        fun label(size: Float, muted: Boolean = false) =
+            PhoneUi.text(this@PhoneLibraryActivity, size = size, muted = muted).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                gravity = Gravity.CENTER
+            }
+
+        libraryTrackTitle = label(24f).apply {
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, dp(4), 0, 0)
+        }
+        libraryTrackArtist = label(16f)
+        libraryStationTitle = label(14f, muted = true)
+        val qualityLabel = label(12f, muted = true).also { libraryQualityLabel = it }
+        val playerLabels = listOf(
+            libraryTrackTitle,
+            libraryTrackArtist,
+            libraryStationTitle,
+            qualityLabel
+        )
+        playerLabels.forEach(playerDetails::addView)
+        libraryArtwork.attachDetails(*playerLabels.toTypedArray())
+
+        val playerScroll = object : ScrollView(this@PhoneLibraryActivity) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val labelHeight = playerLabels.sumOf { labelView ->
+                    val fontBounds = labelView.paint.fontMetricsInt
+                    fontBounds.descent - fontBounds.ascent +
+                        labelView.paddingTop + labelView.paddingBottom
+                }
+                val artworkRoom = MeasureSpec.getSize(heightMeasureSpec) - labelHeight - dp(8)
+                libraryArtwork.layoutParams.width = minOf(
+                    MeasureSpec.getSize(widthMeasureSpec),
+                    artworkRoom.coerceIn(dp(56), dp(248))
+                )
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }.apply {
+            isFillViewport = true
+            addView(playerDetails)
+        }
+        addView(playerScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+    }
+
+    private fun changeBrowse(id: String) {
+        if (libraryBrowseId == id) return
+        libraryPositions[libraryBrowseId] =
+            libraryStationList.layoutManager?.onSaveInstanceState()
+        libraryBrowseId = id
+        pendingLibraryPosition = libraryPositions[id]
+        renderContent()
+    }
+
+    private fun showChooser(value: Boolean) {
+        collectionPickerOpen = value
+        libraryPickerBack.isEnabled = value
+        renderContent()
+    }
+
+    override fun renderContent() {
+        val playbackSnapshot = LivePlaybackHub.snapshot()
+        if (!::libraryStationList.isInitialized) return
+
+        val castSnapshot = PhoneCastRouting.get(applicationContext).displaySnapshot()
+        val displayedStation = if (castSnapshot == null) {
+            shownStation()
+        } else {
+            castSnapshot.stationId?.let(repo::findById)
+        }
+        val trackLabels = trackText()
+        val libraryTheme = AppearanceTheme.current(this)
+        val metadataApplies = castSnapshot == null ||
+            (castSnapshot.stationId != null &&
+                castSnapshot.stationId == playbackSnapshot.activeChannelId)
+        val artistCaption = trackLabels.detail.takeIf { metadataApplies }.orEmpty()
+
+        loadArt(
+            libraryArtwork,
+            displayedStation,
+            metadataApplies,
+            displayedStation?.title ?: castSnapshot?.title
+        )
+        val trackCaption = if (castSnapshot != null && !metadataApplies) {
+            castSnapshot.title ?: displayedStation?.title ?: "Casting"
+        } else {
+            trackLabels.headline.ifBlank {
+                displayedStation?.title ?: castSnapshot?.title ?: "Add a playlist to start"
+            }
+        }
+        val stationCaption = (displayedStation?.title ?: castSnapshot?.title).orEmpty()
+        libraryArtwork.displayDetails {
+            libraryTrackTitle.text = trackCaption
+            libraryTrackArtist.text = artistCaption
+            libraryTrackArtist.visibility =
+                if (artistCaption.isBlank()) View.GONE else View.VISIBLE
+            libraryStationTitle.text =
+                if (libraryUsesSplit && trackCaption == stationCaption) "" else stationCaption
+            if (libraryUsesSplit) {
+                libraryStationTitle.visibility =
+                    if (libraryStationTitle.text.isEmpty()) View.GONE else View.VISIBLE
+            }
+            libraryQualityLabel?.apply {
+                text = playbackSnapshot.audioSpecs?.technicalDetail()
+                    .takeIf { metadataApplies }.orEmpty()
+                visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
+            }
+        }
+
+        val collectionRoute =
+            prefs.activeBrowseParent.ifBlank { StreamingRadioService.ROUTE_CATALOG }
+        val playModeCaption = when (prefs.playMode) {
+            QueuePlayMode.MOST_LISTENED -> {
+                if (collectionRoute == StreamingRadioService.ROUTE_CATALOG ||
+                    collectionRoute == StreamingRadioService.ROUTE_STARRED
+                ) {
+                    " · Most listened"
+                } else {
+                    ""
+                }
+            }
+            QueuePlayMode.SHUFFLE -> " · Shuffle"
+            QueuePlayMode.SAVED_ORDER -> ""
+        }
+        libraryCollectionLabel.text = "Playing from: ${collectionLabel()}$playModeCaption"
+        ViewCompat.setStateDescription(
+            libraryCollectionSelector,
+            "${libraryCollectionLabel.text}. Play mode: ${prefs.playMode.label}. " +
+                if (collectionPickerOpen) "Expanded" else "Collapsed"
+        )
+
+        val needsCentering =
+            intent.getBooleanExtra(PhonePlayerActivity.CENTER_ACTIVE_STATION, false)
+        val playbackStationId =
+            if (castSnapshot == null) playbackSnapshot.activeChannelId else castSnapshot.stationId
+        if (needsCentering && playbackStationId != null && libraryBrowseId == "favorites" &&
+            repo.starred().none { it.channelId == playbackStationId }
+        ) {
+            libraryBrowseId = "all"
+        }
+
+        val browseVisibility = if (collectionPickerOpen) View.GONE else View.VISIBLE
+        libraryUtilities.visibility =
+            if (collectionPickerOpen && !libraryUsesSplit) View.GONE else View.VISIBLE
+        libraryStationArea.visibility = browseVisibility
+        libraryBrowseTabs.visibility = browseVisibility
+        libraryBrowseHeading.visibility = browseVisibility
+        (libraryCollectionPicker.parent as View).visibility =
+            if (collectionPickerOpen) View.VISIBLE else View.GONE
+
+        for (tabIndex in 0 until libraryBrowseTabs.childCount) {
+            (libraryBrowseTabs.getChildAt(tabIndex) as Button).apply {
+                val activeTab = tag == libraryBrowseId
+                val verticalInset = dp(if (libraryUsesSplit) 4 else 8)
+                backgroundTintList = null
+                background = android.graphics.drawable.InsetDrawable(
+                    PhoneUi.shape(
+                        this@PhoneLibraryActivity,
+                        if (activeTab) libraryTheme.accent else PhoneUi.CANVAS,
+                        24
+                    ),
+                    0,
+                    verticalInset,
+                    0,
+                    verticalInset
+                )
+                setTextColor(PhoneUi.TEXT)
+                isSelected = activeTab
+            }
+        }
+
+        if (libraryStationList.adapter !== libraryStationAdapter) {
+            libraryStationList.adapter = libraryStationAdapter
+        }
+        val visibleStations =
+            if (libraryBrowseId == "favorites") repo.starred() else repo.all()
+        libraryStationAdapter.update(visibleStations)
+
+        val stationLayout = libraryStationList.layoutManager as? LinearLayoutManager
+        val firstVisibleRow =
+            stationLayout?.findFirstVisibleItemPosition() ?: RecyclerView.NO_POSITION
+        pendingLibraryPosition?.let { savedPosition ->
+            libraryStationList.layoutManager?.onRestoreInstanceState(savedPosition)
+            pendingLibraryPosition = null
+        }
+        if (!collectionPickerOpen) {
+            if (libraryArtworkReady) {
+                if (firstVisibleRow == RecyclerView.NO_POSITION) {
+                    libraryStationAdapter.prefetchAhead(0, 31)
+                } else {
+                    libraryStationAdapter.prefetchAhead(
+                        firstVisibleRow,
+                        (stationLayout?.findLastVisibleItemPosition() ?: firstVisibleRow) + 31
+                    )
+                }
+                followActiveStation(needsCentering, playbackStationId)
+            } else {
+                prepareInitialStationArt(needsCentering, playbackStationId)
+            }
+        }
+
+        libraryEmptyLabel.visibility =
+            if (visibleStations.isEmpty()) View.VISIBLE else View.GONE
+        libraryEmptyLabel.text = when (libraryBrowseId) {
+            "favorites" -> "No favorites yet. Tap a station heart to add one."
+            else -> "Your library is empty. Open Settings > Playlists to add a playlist."
+        }
+
+        val emptyLibrary = repo.all().isEmpty()
+        libraryEmptyLabel.setOnClickListener(if (emptyLibrary) View.OnClickListener {
+            startActivity(Intent(this, PhoneImportActivity::class.java))
+        } else null)
+        libraryEmptyLabel.isClickable = emptyLibrary
+        libraryEmptyLabel.isFocusable = emptyLibrary
+
+        val pickerRevision =
+            "${prefs.starredIds}${prefs.activeBrowseParent}${prefs.playMode}" +
+                "${prefs.mostListenedModeEnabled}${repo.revisions.value}"
+        if (pickerRevision != libraryPickerRevision) {
+            libraryPickerRevision = pickerRevision
+            rebuildChooser()
+        }
+    }
+
+    /** Reveal cached images or station fallbacks immediately; warm upcoming rows asynchronously. */
+    private fun prepareInitialStationArt(centerActive: Boolean, stationId: String?) {
+        if (libraryArtworkPreparing) return
+        libraryArtworkPreparing = true
+        libraryArtworkReady = true
+        libraryStationList.visibility = View.VISIBLE
+        followActiveStation(centerActive, stationId)
+
+        libraryStationList.post {
+            val stationLayout = libraryStationList.layoutManager as? LinearLayoutManager
+            val firstRow = stationLayout?.findFirstVisibleItemPosition()
+                ?.takeIf { it >= 0 } ?: 0
+            val centeredRow = if (centerActive) {
+                stationId?.let(libraryStationAdapter::positionOf) ?: -1
+            } else {
+                -1
+            }
+            val rangeStart =
+                (if (centeredRow >= 0) centeredRow - 32 else firstRow).coerceAtLeast(0)
+            val rangeEnd = if (centeredRow >= 0) centeredRow + 32 else rangeStart + 31
+
+            lifecycleScope.launch {
+                libraryStationAdapter.prepareInitialArtwork(
+                    rangeStart,
+                    rangeEnd,
+                    if (centeredRow >= 0) centeredRow else firstRow
+                )
+                if (isFinishing || isDestroyed) return@launch
+
+                libraryStationAdapter.refreshRange(rangeStart, rangeEnd)
+                val nextRangeStart =
+                    if (centeredRow >= 0) (centeredRow - 16).coerceAtLeast(0) else rangeStart
+                libraryStationAdapter.prefetchAhead(nextRangeStart, nextRangeStart + 31)
+                libraryArtworkPreparing = false
+            }
+        }
+    }
+
+    private fun followActiveStation(centerActive: Boolean, stationId: String?) {
+        if (!centerActive) {
+            libraryStationFollow.reveal(
+                libraryStationList,
+                libraryStationAdapter,
+                libraryBrowseId,
+                stationId
+            )
+            return
+        }
+
+        intent.removeExtra(PhonePlayerActivity.CENTER_ACTIVE_STATION)
+        libraryStationFollow.centerBeforeDraw(
+            libraryStationList,
+            libraryStationAdapter,
+            libraryBrowseId,
+            stationId
+        )
+    }
+
+    private fun librarySelectionMark(): View =
+        PhoneUi.icon(this, LibraryResources.drawable.ic_check, "").apply {
+            imageTintList = android.content.res.ColorStateList.valueOf(
+                AppearanceTheme.current(this@PhoneLibraryActivity).accent
+            )
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            isFocusable = false
+        }
+
+    private fun rebuildChooser() {
+        libraryCollectionPicker.removeAllViews()
+        libraryCollectionPicker.setPadding(dp(12), dp(12), dp(12), dp(12))
+        libraryCollectionPicker.background = PhoneUi.shape(this, PhoneUi.SURFACE, 18)
+
+        val pickerHeading = PhoneUi.row(this)
+        pickerHeading.addView(
+            PhoneUi.heading(this, "Playback collection"),
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
+        pickerHeading.addView(PhoneUi.button(this, "Cancel") { showChooser(false) })
+        libraryCollectionPicker.addView(pickerHeading)
+        libraryCollectionPicker.addView(
+            PhoneUi.text(this, "Choose what plays next", 14f, true)
+        )
+
+        val collectionEntries = listOf(
+            StreamingRadioService.ROUTE_CATALOG to "${repo.all().size} stations",
+            StreamingRadioService.ROUTE_STARRED to "${repo.starred().size} stations"
+        )
+        collectionEntries.forEach { (parent, detail) ->
+            val collectionSelected = parent == prefs.activeBrowseParent ||
+                (parent == StreamingRadioService.ROUTE_CATALOG &&
+                    prefs.activeBrowseParent.isBlank())
+            val collectionRow = PhoneUi.row(this).apply {
+                minimumHeight = dp(72)
+                isClickable = true
+                isFocusable = true
+                contentDescription =
+                    "${collectionLabel(parent)}, $detail${if (collectionSelected) ", selected" else ""}"
+                setOnClickListener {
+                    if (chooseCollection(parent)) showChooser(false)
+                }
+            }
+            val collectionLabels = PhoneUi.column(this)
+            collectionLabels.addView(PhoneUi.text(this, collectionLabel(parent), 18f))
+            collectionLabels.addView(PhoneUi.text(this, detail, 14f, true))
+            collectionRow.addView(collectionLabels, LinearLayout.LayoutParams(0, -2, 1f))
+            if (collectionSelected) collectionRow.addView(librarySelectionMark())
+            libraryCollectionPicker.addView(collectionRow)
+            libraryCollectionPicker.addView(PhoneUi.divider(this))
+        }
+
+        libraryCollectionPicker.addView(PhoneUi.gap(this, 12))
+        libraryCollectionPicker.addView(
+            PhoneUi.text(this, "Play mode", 16f).apply {
+                setTypeface(typeface, Typeface.BOLD)
+            }
+        )
+        QueuePlayMode.available(prefs.mostListenedModeEnabled).forEach { mode ->
+            val modeSelected = prefs.playMode == mode
+            val modeDescription = when (mode) {
+                QueuePlayMode.SAVED_ORDER -> "Plays in your saved station order"
+                QueuePlayMode.MOST_LISTENED ->
+                    "Ranked by listening time (All stations and Favorites)"
+                QueuePlayMode.SHUFFLE -> "Shuffles stations without repeats"
+            }
+            val modeRow = PhoneUi.row(this).apply {
+                minimumHeight = dp(64)
+                isClickable = true
+                isFocusable = true
+                contentDescription =
+                    "Play mode: ${mode.label}${if (modeSelected) ", selected" else ""}"
+                setOnClickListener {
+                    prefs.playMode = mode
+                    renderContent()
+                    refreshPlaybackUi()
+                }
+            }
+            val modeLabels = PhoneUi.column(this)
+            modeLabels.addView(PhoneUi.text(this, mode.label, 16f))
+            modeLabels.addView(PhoneUi.text(this, modeDescription, 13f, true))
+            modeRow.addView(modeLabels, LinearLayout.LayoutParams(0, -2, 1f))
+            if (modeSelected) modeRow.addView(librarySelectionMark())
+            libraryCollectionPicker.addView(modeRow)
+            libraryCollectionPicker.addView(PhoneUi.divider(this))
+        }
+        libraryCollectionPicker.addView(
+            PhoneUi.text(
+                this,
+                "Your current station stays when it is in the collection.",
+                14f,
+                true
+            )
+        )
+    }
+
+    /** Cap the scrolling header so the station list retains room on short displays. */
+    private class LibraryBody(context: android.content.Context) : LinearLayout(context) {
+        val headerContent = PhoneUi.column(context)
+        private val libraryHeaderScroll = ScrollView(context).apply {
+            addView(headerContent)
+        }
+
+        init {
+            orientation = VERTICAL
+            addView(libraryHeaderScroll, LayoutParams(-1, -2))
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            headerContent.measure(
+                widthMeasureSpec,
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+            val bodyHeight = View.MeasureSpec.getSize(heightMeasureSpec)
+            val maximumHeaderHeight =
+                (bodyHeight - PhoneUi.dp(context, 96)).coerceAtLeast(0)
+            libraryHeaderScroll.layoutParams.height =
+                minOf(headerContent.measuredHeight, maximumHeaderHeight)
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+    }
+}

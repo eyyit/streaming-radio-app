@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.StreamingRadioBase" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">#FF121212</item>
+        <item name="android:statusBarColor">#FF121212</item>
+        <item name="android:navigationBarColor">#FF121212</item>
+    </style>
+
+    <style name="Theme.StreamingRadioProjectedCar" parent="Theme.Material3.Dark">
+        <item name="colorPrimary">#FF121212</item>
+        <item name="colorAccent">#FFFF6B4A</item>
+    </style>
+</resources>

@@ -1,0 +1,8 @@
+Streaming Radio
+Copyright 2026 Impostor Labs
+
+This product includes software developed by Impostor Labs under Apache License 2.0.
+Third-party software, adapted visual assets (Lucide Icons ISC / Feather MIT, OpenAI
+Apps SDK UI LoadingIndicator MIT), and build-tool notices (including Gradle Wrapper
+under Apache License 2.0) are documented in THIRD-PARTY-NOTICES.md and bundled
+under app/src/main/assets/legal/.

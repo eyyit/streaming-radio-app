@@ -1,0 +1,1070 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Streaming Radio Cast Receiver</title>
+  <style>
+    :root {
+      --bg: #0b0f14;
+      --surface: rgba(18, 24, 34, 0.72);
+      --text: #f5f7fa;
+      --muted: rgba(235, 241, 248, 0.74);
+      --subtle: rgba(235, 241, 248, 0.52);
+      --accent: #4f9cf9;
+      --live: #34d399;
+      --warn: #fbbf24;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* CAF owns audio decoding and native controls beneath the receiver display. */
+    cast-media-player {
+      position: fixed;
+      inset: 0;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .backdrop {
+      position: fixed;
+      inset: -12%;
+      background:
+        radial-gradient(circle at 22% 28%, rgba(79, 156, 249, 0.28), transparent 55%),
+        radial-gradient(circle at 80% 78%, rgba(52, 211, 153, 0.16), transparent 50%),
+        #0b0f14;
+      background-size: cover;
+      background-position: center;
+      filter: blur(48px) saturate(1.35) brightness(0.42);
+      transform: scale(1.08);
+      transition: background-image 600ms ease, opacity 600ms ease;
+    }
+
+    .scrim {
+      position: fixed;
+      inset: 0;
+      background: linear-gradient(135deg, rgba(11, 15, 20, 0.62) 0%, rgba(11, 15, 20, 0.84) 100%);
+    }
+
+    .stage {
+      position: relative;
+      z-index: 2;
+      width: 100%;
+      height: 100%;
+      padding: max(4.5vh, 28px) max(5vw, 36px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: clamp(24px, 4.5vw, 68px);
+    }
+
+    .art-wrap {
+      position: relative;
+      flex: 0 0 auto;
+      width: clamp(190px, 34vmin, 420px);
+      height: clamp(190px, 34vmin, 420px);
+      border-radius: clamp(18px, 2.4vmin, 28px);
+      overflow: hidden;
+      background: var(--surface);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.08);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .art-img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: none;
+    }
+
+    .art-img.visible {
+      display: block;
+    }
+
+    .art-fallback {
+      width: 44%;
+      height: 44%;
+      color: var(--accent);
+      opacity: 0.9;
+    }
+
+    .art-img.visible + .art-fallback {
+      display: none;
+    }
+
+    .info {
+      flex: 1 1 auto;
+      min-width: 0;
+      max-width: 62vw;
+      display: flex;
+      flex-direction: column;
+      gap: clamp(8px, 1.4vh, 18px);
+    }
+
+    .station-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .meta-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 2px;
+    }
+
+    .quality-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: rgba(79, 156, 249, 0.16);
+      border: 1px solid rgba(79, 156, 249, 0.32);
+      font-size: clamp(12px, 1.55vmin, 17px);
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      color: var(--muted);
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.1);
+      font-size: clamp(13px, 1.7vmin, 18px);
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--text);
+    }
+
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--live);
+      box-shadow: 0 0 10px var(--live);
+    }
+
+    .pill.buffering .dot {
+      background: var(--warn);
+      box-shadow: 0 0 10px var(--warn);
+      animation: pulse 1.2s ease-in-out infinite;
+    }
+
+    .pill.paused .dot {
+      background: var(--subtle);
+      box-shadow: none;
+    }
+
+    .pill.playing .dot {
+      animation: pulse 2.2s ease-in-out infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.82); }
+    }
+
+    .station-name {
+      font-size: clamp(18px, 2.4vmin, 28px);
+      font-weight: 700;
+      color: var(--text);
+      opacity: 0.92;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .title {
+      margin: 0;
+      font-size: clamp(28px, 4.6vmin, 62px);
+      font-weight: 750;
+      line-height: 1.12;
+      letter-spacing: -0.02em;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .artist {
+      margin: 0;
+      font-size: clamp(20px, 3vmin, 38px);
+      font-weight: 500;
+      color: var(--muted);
+      line-height: 1.25;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .subtitle {
+      margin: 0;
+      font-size: clamp(15px, 2vmin, 24px);
+      color: var(--subtle);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .controls {
+      margin-top: clamp(8px, 1.5vh, 18px);
+      display: none;
+      align-items: center;
+      gap: 16px;
+    }
+
+    /* Offer the transport button on coarse-pointer touch displays. */
+    @media (hover: none) and (pointer: coarse) {
+      .controls {
+        display: flex;
+      }
+    }
+
+    .touch-btn {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.12);
+      color: var(--text);
+      border-radius: 999px;
+      padding: 12px 26px;
+      font-size: 18px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .touch-btn:active {
+      background: rgba(255, 255, 255, 0.24);
+    }
+
+    @media (max-aspect-ratio: 4/3) {
+      .stage {
+        flex-direction: column;
+        text-align: center;
+      }
+      .info {
+        max-width: 88vw;
+        align-items: center;
+      }
+      .station-row {
+        justify-content: center;
+      }
+    }
+
+    /* Audio-only devices need no compositing or animated display layers. */
+    body.headless-audio .backdrop,
+    body.headless-audio .scrim,
+    body.headless-audio .stage {
+      display: none !important;
+      filter: none !important;
+      animation: none !important;
+    }
+  </style>
+</head>
+<body>
+  <cast-media-player></cast-media-player>
+  <div id="backdrop" class="backdrop"></div>
+  <div class="scrim"></div>
+
+  <main class="stage">
+    <div class="art-wrap">
+      <img id="artImg" class="art-img" alt="Cover artwork" referrerpolicy="no-referrer">
+      <svg class="art-fallback" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="4" y="10" width="16" height="9" rx="2.5"></rect>
+        <line x1="8" y1="10" x2="15" y2="5"></line>
+        <circle cx="9.5" cy="14.5" r="2"></circle>
+        <line x1="14" y1="13" x2="17" y2="13"></line>
+        <line x1="14" y1="16" x2="17" y2="16"></line>
+      </svg>
+    </div>
+
+    <section class="info">
+      <div class="station-row">
+        <span id="statusPill" class="pill buffering"><span class="dot"></span><span id="statusText">Connecting</span></span>
+        <span id="stationName" class="station-name">Streaming Radio</span>
+      </div>
+      <h1 id="trackTitle" class="title">Streaming Radio</h1>
+      <p id="trackArtist" class="artist"></p>
+      <p id="trackSubtitle" class="subtitle"></p>
+      <div class="meta-row">
+        <span id="streamQuality" class="quality-pill" style="display:none"></span>
+      </div>
+      <div class="controls">
+        <button id="toggleBtn" class="touch-btn" type="button">Pause</button>
+      </div>
+    </section>
+  </main>
+
+  <script src="https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
+  <script>
+    (() => {
+      "use strict";
+
+      const framework = cast.framework;
+      const messages = framework.messages;
+      const channel = "urn:x-cast:com.impostorlabs.streamingradio.nowplaying";
+      const receiver = framework.CastReceiverContext.getInstance();
+      const player = receiver.getPlayerManager();
+      const owns = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
+
+      // A short outage gets two seconds, then increasing breathing room. Seven
+      // attempts bound automatic work to 109 seconds of waiting per failure run.
+      // Fifteen uninterrupted seconds of playback earns a fresh retry budget.
+      // A ten-second suspension is old enough to reconnect to current radio.
+      // Buffering stalls (25s) and silent playhead stalls (2 x 10s checks)
+      // trigger automatic reconnect even when CAF emits no ERROR/MEDIA_FINISHED.
+      // These are transport policies, independent of track-information timing.
+      const timing = Object.freeze({
+        retryWaits: Object.freeze([2000, 4000, 8000, 15000, 20000, 30000, 30000]),
+        healthyWindow: 15000,
+        freshAudioAfter: 10000,
+        bufferingStallMs: 25000,
+        playheadCheckIntervalMs: 10000,
+        playheadStallChecks: 2
+      });
+      const phase = Object.freeze({
+        empty: "empty",
+        opening: "opening",
+        reconnecting: "reconnecting",
+        audible: "audible",
+        filling: "filling",
+        waiting: "waiting",
+        suspended: "suspended",
+        stopped: "stopped",
+        exhausted: "exhausted"
+      });
+      const session = {
+        phase: phase.empty,
+        request: null,
+        ownerSenderId: "",
+        artworkCleared: false,
+        station: "",
+        stationName: "",
+        wantsPlay: false,
+        endpoints: [],
+        endpoint: 0,
+        attempts: 0,
+        suspendedSince: null,
+        revision: 0,
+        wakeup: null,
+        probation: null,
+        bufferingWatchdog: null,
+        playheadWatchdog: null,
+        lastObservedTimeSec: null,
+        stagnantPlayheadChecks: 0
+      };
+      const issuedLoads = new WeakMap();
+      const metadataSenders = new Set();
+      const disconnectedSenders = new Set();
+      const elements = {};
+      for (const id of [
+        "backdrop", "artImg", "statusPill", "statusText", "stationName",
+        "trackTitle", "trackArtist", "trackSubtitle", "streamQuality", "toggleBtn"
+      ]) {
+        elements[id] = typeof document === "undefined" ? null : document.getElementById(id);
+      }
+      const picture = {
+        requested: "", loaded: "", failed: "", attempts: 0,
+        pending: false, retry: null, revision: 0, audioOnly: false
+      };
+      const artworkRetryWaits = Object.freeze([1000, 3000]);
+
+      function showStatus(kind, label) {
+        if (elements.statusPill) elements.statusPill.className = "pill " + kind;
+        if (elements.statusText) elements.statusText.textContent = label;
+        if (elements.toggleBtn) {
+          elements.toggleBtn.textContent = wantsPause() ? "Pause" : "Play";
+          elements.toggleBtn.disabled = !hasMedia();
+        }
+      }
+
+      function imageAddress(value) {
+        // Reject before parsing: URL() otherwise silently strips some controls
+        // and normalizes backslashes. Only public-form DNS hosts are accepted.
+        if (typeof value !== "string" ||
+            !/^https:\/\//i.test(value) ||
+            /[\s\u0000-\u001f\u007f-\u009f\\"'<>]/.test(value)) return "";
+        try {
+          const url = new URL(value);
+          const authority = value.slice(8).split(/[/?#]/, 1)[0];
+          if (!authority || url.protocol !== "https:" || url.username || url.password ||
+              authority.includes("@")) return "";
+          const host = url.hostname.toLowerCase().replace(/\.$/, "");
+          const labels = host.split(".");
+          // URL() canonicalizes integer, octal and hex IPv4 spellings too.
+          if (host.length > 253 || labels.length < 2 ||
+              /^[\d.]+$/.test(host) || /[:[\]]/.test(host) ||
+              labels.some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) ||
+              /(?:^|\.)(?:localhost|local|internal|localdomain|lan|home|intranet|private|corp|onion)$/.test(host) ||
+              /(?:^|\.)home\.arpa$/.test(host)) return "";
+          return url.href;
+        } catch (_) {
+          return "";
+        }
+      }
+
+      function discardPicture() {
+        const image = elements.artImg;
+        if (image) {
+          image.onload = null;
+          image.onerror = null;
+          image.removeAttribute("src");
+          image.classList.remove("visible");
+        }
+        if (elements.backdrop) elements.backdrop.style.backgroundImage = "";
+      }
+
+      function clearPicture() {
+        if (picture.retry !== null) clearTimeout(picture.retry);
+        picture.retry = null;
+        picture.revision += 1;
+        picture.requested = "";
+        picture.loaded = "";
+        picture.failed = "";
+        picture.attempts = 0;
+        picture.pending = false;
+        discardPicture();
+      }
+
+      function selectPicture(value) {
+        const address = imageAddress(value);
+        if (!address) {
+          clearPicture();
+          return;
+        }
+        if (picture.audioOnly) return;
+        if (address !== picture.requested) {
+          clearPicture();
+          picture.requested = address;
+        }
+        if (picture.loaded === address || picture.pending ||
+            picture.attempts >= artworkRetryWaits.length + 1) return;
+        const image = elements.artImg;
+        const backdrop = elements.backdrop;
+        if (!image || !backdrop) return;
+        if (picture.retry !== null) clearTimeout(picture.retry);
+        picture.retry = null;
+        discardPicture();
+        const revision = ++picture.revision;
+        picture.pending = true;
+        picture.attempts += 1;
+        const complete = visible => {
+          if (picture.audioOnly || revision !== picture.revision || !picture.pending) return;
+          picture.pending = false;
+          image.onload = null;
+          image.onerror = null;
+          picture.loaded = visible ? address : "";
+          picture.failed = visible ? "" : address;
+          image.classList[visible ? "add" : "remove"]("visible");
+          backdrop.style.backgroundImage = visible ? 'url("' + address + '")' : "";
+          if (!visible) {
+            image.removeAttribute("src");
+            const delay = artworkRetryWaits[picture.attempts - 1];
+            if (delay !== undefined) {
+              const handle = setTimeout(() => {
+                if (revision !== picture.revision || picture.retry !== handle ||
+                    picture.requested !== address) return;
+                picture.retry = null;
+                selectPicture(address);
+              }, delay);
+              picture.retry = handle;
+            }
+          }
+        };
+        image.onload = () => complete(true);
+        image.onerror = () => complete(false);
+        image.src = address;
+      }
+
+      function detectDisplay() {
+        try {
+          const capabilities = receiver.getDeviceCapabilities && receiver.getDeviceCapabilities();
+          const keys = framework.system && framework.system.DeviceCapabilities;
+          const displayKey = keys && keys.DISPLAY_SUPPORTED;
+          if (!capabilities || !displayKey || capabilities[displayKey] !== false) return;
+          picture.audioOnly = true;
+          clearPicture();
+          if (typeof document !== "undefined" && document.body && document.body.classList) {
+            document.body.classList.add("headless-audio");
+          }
+        } catch (_) {
+          // Missing capability information leaves the visual receiver usable.
+        }
+      }
+
+      function writeText(id, value, display) {
+        const element = elements[id];
+        if (!element) return;
+        element.textContent = value;
+        if (display !== undefined) element.style.display = value ? display : "none";
+      }
+
+      function present(data) {
+        if (!data || picture.audioOnly) return;
+        const station = data.stationName || "Streaming Radio";
+        writeText("stationName", station);
+        writeText("trackTitle", data.title || station);
+        writeText("trackArtist", data.artist || "", "");
+        writeText("trackSubtitle", data.subtitle || "", "");
+        if (owns(data, "streamQuality")) {
+          writeText("streamQuality",
+            typeof data.streamQuality === "string" ? data.streamQuality.trim() : "", "inline-flex");
+        }
+        if (owns(data, "artworkUrl")) selectPicture(data.artworkUrl);
+      }
+
+      function isRecovering() {
+        return session.phase === phase.waiting || session.phase === phase.reconnecting ||
+          session.phase === phase.opening;
+      }
+
+      function wantsPause() {
+        if (!hasMedia() || !session.wantsPlay || isSuspended() ||
+            session.phase === phase.exhausted) return false;
+        const state = player.getPlayerState && player.getPlayerState();
+        return isRecovering() || session.phase === phase.audible ||
+          session.phase === phase.filling || state === "PLAYING" || state === "BUFFERING";
+      }
+
+      function isSuspended() {
+        return session.phase === phase.suspended || session.phase === phase.stopped;
+      }
+
+      function hasMedia() {
+        return Boolean(session.request && session.request.media);
+      }
+
+      function disarm(slot) {
+        if (session[slot] === null) return;
+        clearTimeout(session[slot]);
+        session[slot] = null;
+      }
+
+      function disarmPlayhead() {
+        if (session.playheadWatchdog !== null) {
+          clearInterval(session.playheadWatchdog);
+          session.playheadWatchdog = null;
+        }
+        session.lastObservedTimeSec = null;
+        session.stagnantPlayheadChecks = 0;
+      }
+
+      function armBufferingWatchdog() {
+        disarm("bufferingWatchdog");
+        if (!hasMedia() || !session.wantsPlay || isSuspended() ||
+            (session.request && session.request.autoplay === false)) return;
+        arm("bufferingWatchdog", timing.bufferingStallMs, () => {
+          if (!hasMedia() || !session.wantsPlay || isSuspended()) return;
+          const state = player.getPlayerState && player.getPlayerState();
+          if (state === "PAUSED") return;
+          recover();
+        });
+      }
+
+      function armPlayheadWatchdog() {
+        disarmPlayhead();
+        if (!player.getCurrentTimeSec || !hasMedia() || !session.wantsPlay || isSuspended()) return;
+        const revision = session.revision;
+        const initialTime = player.getCurrentTimeSec();
+        if (typeof initialTime === "number" && isFinite(initialTime) && initialTime >= 0) {
+          session.lastObservedTimeSec = initialTime;
+        }
+        session.playheadWatchdog = setInterval(() => {
+          if (revision !== session.revision || !hasMedia() || !session.wantsPlay || isSuspended()) {
+            disarmPlayhead();
+            return;
+          }
+          const state = player.getPlayerState && player.getPlayerState();
+          if (state && state !== "PLAYING") {
+            session.lastObservedTimeSec = null;
+            session.stagnantPlayheadChecks = 0;
+            return;
+          }
+          const currentTime = player.getCurrentTimeSec();
+          if (typeof currentTime !== "number" || !isFinite(currentTime) || currentTime < 0) return;
+          if (session.lastObservedTimeSec !== null &&
+              Math.abs(currentTime - session.lastObservedTimeSec) < 0.25) {
+            session.stagnantPlayheadChecks += 1;
+            if (session.stagnantPlayheadChecks >= timing.playheadStallChecks) {
+              disarmPlayhead();
+              recover();
+            }
+          } else {
+            session.lastObservedTimeSec = currentTime;
+            session.stagnantPlayheadChecks = 0;
+          }
+        }, timing.playheadCheckIntervalMs);
+      }
+
+      function retireWork() {
+        disarm("wakeup");
+        disarm("probation");
+        disarm("bufferingWatchdog");
+        disarmPlayhead();
+        session.revision += 1;
+      }
+
+      function arm(slot, delay, action) {
+        const revision = session.revision;
+        const handle = setTimeout(() => {
+          if (revision !== session.revision || session[slot] !== handle) return;
+          session[slot] = null;
+          action();
+        }, delay);
+        session[slot] = handle;
+      }
+
+      function suspend(stopped) {
+        const alreadySuspended = isSuspended();
+        retireWork();
+        session.wantsPlay = false;
+        if (session.request) session.request.autoplay = false;
+        if (!alreadySuspended) session.suspendedSince = Date.now();
+        session.phase = stopped ? phase.stopped : phase.suspended;
+        showStatus("paused", stopped ? "Stopped" : "Paused");
+      }
+
+      function openCurrent(freshResume) {
+        if (!hasMedia() || !session.wantsPlay || isSuspended()) return;
+        const request = freshResume
+          ? { media: { ...session.request.media }, autoplay: true, currentTime: 0 }
+          : { ...session.request, media: { ...session.request.media }, currentTime: 0 };
+        const revision = ++session.revision;
+        issuedLoads.set(request, revision);
+        session.phase = freshResume ? phase.opening : phase.reconnecting;
+        const failure = () => {
+          if (revision === session.revision) recover();
+        };
+        try {
+          Promise.resolve(player.load(request)).catch(failure);
+        } catch (_) {
+          failure();
+        }
+      }
+
+      function recover() {
+        if (!hasMedia() || !session.wantsPlay || isSuspended()) return;
+        disarm("probation");
+        disarm("bufferingWatchdog");
+        disarmPlayhead();
+        if (session.wakeup !== null) return;
+        const delay = timing.retryWaits[session.attempts];
+        if (delay === undefined) {
+          session.phase = phase.exhausted;
+          showStatus("paused", "Stream unavailable");
+          return;
+        }
+        session.attempts += 1;
+        session.phase = phase.waiting;
+        showStatus("buffering", "Reconnecting...");
+        arm("wakeup", delay, () => {
+          if (isSuspended() || !hasMedia()) return;
+          if (session.attempts > 1 && session.endpoints.length > 1) {
+            session.endpoint = (session.endpoint + 1) % session.endpoints.length;
+            const address = session.endpoints[session.endpoint];
+            session.request.media.contentId = address;
+            session.request.media.contentUrl = address;
+          }
+          openCurrent(false);
+        });
+      }
+
+      function resume() {
+        // Consume PLAY after teardown without reviving CAF's old media.
+        if (!hasMedia()) return true;
+        if (session.phase === phase.exhausted) session.attempts = 0;
+        session.wantsPlay = true;
+        const elapsed = session.suspendedSince === null ? 0 : Date.now() - session.suspendedSince;
+        const transportState = player.getPlayerState && player.getPlayerState();
+        retireWork();
+        session.phase = phase.opening;
+        session.suspendedSince = null;
+        if (session.request) session.request.autoplay = true;
+        showStatus("buffering", "Connecting");
+        if (elapsed < timing.freshAudioAfter && transportState !== "IDLE") {
+          armBufferingWatchdog();
+          return false;
+        }
+        openCurrent(true);
+        return true;
+      }
+
+      function receiveLoad(request) {
+        if (!request || !request.media) return request;
+        const internal = request && issuedLoads.has(request);
+        if (internal) {
+          if (issuedLoads.get(request) !== session.revision || isSuspended()) return null;
+        } else {
+          retireWork();
+          session.attempts = 0;
+          session.suspendedSince = null;
+          session.phase = phase.opening;
+          session.wantsPlay = request.autoplay !== false;
+          // CAF's new LOAD establishes ownership; internal reloads retain it.
+          session.ownerSenderId = typeof request.senderId === "string" && request.senderId.trim()
+            ? request.senderId : "";
+          metadataSenders.clear();
+          clearPicture();
+          if (typeof request.senderId === "string" && request.senderId) {
+            disconnectedSenders.delete(request.senderId);
+            metadataSenders.add(request.senderId);
+          }
+        }
+
+        const media = request.media;
+        const custom = media.customData || {};
+        sanitizeImages(media);
+        if (!internal) {
+          if (custom.artworkExplicitlyCleared === true ||
+              (!owns(custom, "artworkExplicitlyCleared") && owns(custom, "artworkUrl") &&
+               custom.artworkUrl === "")) {
+            session.artworkCleared = true;
+          } else if (custom.artworkExplicitlyCleared === false ||
+                     (media.metadata && Array.isArray(media.metadata.images) &&
+                      media.metadata.images.length > 0)) {
+            // A new LOAD with explicit false or validated artwork (or an owner
+            // custom message with artworkExplicitlyCleared: false) lifts a clear.
+            session.artworkCleared = false;
+          }
+        }
+        // Recovery is transport work, never permission to restore artwork.
+        if (session.artworkCleared && media.metadata) media.metadata.images = [];
+        media.streamType = messages.StreamType.LIVE;
+        media.duration = -1;
+        if (messages.MediaCategory) media.mediaCategory = messages.MediaCategory.AUDIO;
+        request.currentTime = 0;
+        if (!internal) {
+          const primary = media.contentUrl || media.contentId || "";
+          const alternatives = Array.isArray(custom.fallbackUrls) ? custom.fallbackUrls : [];
+          session.endpoints = [primary, ...alternatives.filter(
+            address => typeof address === "string" && /^https?:\/\//i.test(address.trim()) && address !== primary
+          )];
+          session.endpoint = 0;
+        }
+        session.request = request;
+        session.station = typeof custom.stationId === "string" ? custom.stationId : "";
+        if (!internal) {
+          const metadata = media.metadata || {};
+          session.stationName = custom.stationName || metadata.subtitle || metadata.title || "Streaming Radio";
+        }
+        if (player.addSupportedMediaCommands) {
+          player.addSupportedMediaCommands(
+            messages.Command.PAUSE | (messages.Command.STREAM_TRANSFER || 0), true);
+        }
+        if (player.removeSupportedMediaCommands && messages.Command.SEEK) {
+          player.removeSupportedMediaCommands(messages.Command.SEEK, true);
+        }
+        const metadata = media.metadata || {};
+        const images = metadata.images;
+        present({
+          stationName: session.stationName,
+          title: metadata.title || custom.stationName || "Streaming Radio",
+          artist: metadata.artist || "",
+          subtitle: metadata.albumName || "",
+          streamQuality: custom.streamQuality || "",
+          artworkUrl: Array.isArray(images) && images.length ? images[0].url : ""
+        });
+        if (request.autoplay === false) {
+          suspend(false);
+        } else {
+          showStatus("buffering", internal ? "Reconnecting..." : "Connecting");
+          armBufferingWatchdog();
+        }
+        return request;
+      }
+
+      function heardAudio() {
+        // CAF notifications describe transport; only a command can revoke a
+        // listener's suspension. Late notifications must not restart recovery.
+        if (!hasMedia() || !session.wantsPlay || isSuspended()) return;
+        session.phase = phase.audible;
+        session.suspendedSince = null;
+        if (session.request) session.request.autoplay = true;
+        disarm("wakeup");
+        disarm("bufferingWatchdog");
+        armPlayheadWatchdog();
+        if (session.probation === null) {
+          arm("probation", timing.healthyWindow, () => {
+            if (session.phase === phase.audible &&
+                (!player.getPlayerState || player.getPlayerState() === "PLAYING")) {
+              session.attempts = 0;
+            }
+          });
+        }
+        showStatus("playing", "Live");
+      }
+
+      function sanitizeImages(info) {
+        const metadata = info && info.metadata;
+        if (!metadata || typeof metadata !== "object" || !owns(metadata, "images")) return;
+        metadata.images = Array.isArray(metadata.images) ? metadata.images.flatMap(image => {
+          const address = image && imageAddress(image.url);
+          return address ? [{ ...image, url: address }] : [];
+        }) : [];
+      }
+
+      function updateMediaCard(info, data, publish = true) {
+        if (!info) return;
+        if (!info.metadata || typeof info.metadata !== "object") info.metadata = {};
+        const metadata = info.metadata;
+        if (typeof data.title === "string") metadata.title = data.title;
+        if (typeof data.artist === "string") metadata.artist = data.artist;
+        if (typeof data.stationName === "string") metadata.subtitle = data.stationName;
+        if (owns(data, "subtitle")) {
+          metadata.albumName = typeof data.subtitle === "string" ? data.subtitle : "";
+        }
+        if (owns(data, "artworkUrl")) {
+          const address = imageAddress(data.artworkUrl);
+          metadata.images = address ? [{ url: address }] : [];
+        }
+        if (info.customData && typeof info.customData === "object") {
+          if (data.stationName) info.customData.stationName = data.stationName;
+          if (owns(data, "streamQuality")) {
+            info.customData.streamQuality = typeof data.streamQuality === "string" ? data.streamQuality : "";
+          }
+        }
+        if (publish && player.setMediaInformation) player.setMediaInformation(info, true);
+      }
+
+      function persistTrack(data) {
+        // CAF may expose a different object from the one retained for retries.
+        // Update the saved request first, even if the platform card later fails.
+        if (hasMedia()) updateMediaCard(session.request.media, data, false);
+        try {
+          const info = player.getMediaInformation && player.getMediaInformation();
+          const station = info && info.customData && info.customData.stationId;
+          if (!station || station === session.station) updateMediaCard(info, data);
+        } catch (_) {
+          // A rejected platform-card update must not undo saved privacy state.
+        }
+      }
+
+      function clearTrack() {
+        if (!hasMedia()) return;
+        const data = {
+          stationName: session.stationName || "Streaming Radio",
+          title: session.stationName || "Streaming Radio",
+          artist: "", subtitle: "", artworkUrl: ""
+        };
+        clearPicture();
+        persistTrack(data);
+        present(data);
+      }
+
+      function resetSession() {
+        // STOP/shutdown/media removal is terminal; IDLE during recovery is not.
+        const saved = session.request && session.request.media;
+        retireWork();
+        session.request = null;
+        session.ownerSenderId = "";
+        session.artworkCleared = false;
+        session.station = "";
+        session.stationName = "";
+        session.wantsPlay = false;
+        session.endpoints = [];
+        session.endpoint = 0;
+        session.attempts = 0;
+        session.suspendedSince = null;
+        session.phase = phase.empty;
+        metadataSenders.clear();
+        clearPicture();
+        const empty = {
+          stationName: "", title: "", artist: "", subtitle: "",
+          artworkUrl: "", streamQuality: ""
+        };
+        updateMediaCard(saved, empty, false);
+        try {
+          const info = player.getMediaInformation && player.getMediaInformation();
+          // Do not republish removed media to CAF.
+          updateMediaCard(info, empty, false);
+        } catch (_) {
+          // Display and saved state are already cleared.
+        }
+        for (const id of ["trackArtist", "trackSubtitle", "streamQuality"]) writeText(id, "", "");
+        writeText("stationName", "Streaming Radio");
+        writeText("trackTitle", "Streaming Radio");
+        showStatus("paused", "Stopped");
+      }
+
+      function receiveTrack(event) {
+        if (!hasMedia() || !event ||
+            disconnectedSenders.has(event.senderId)) return;
+        if (!session.ownerSenderId ||
+            typeof event.senderId !== "string" || !event.senderId.trim() ||
+            event.senderId !== session.ownerSenderId) return;
+        let data;
+        try {
+          data = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
+        } catch (_) {
+          return;
+        }
+        if (!data || typeof data !== "object" || Array.isArray(data) ||
+            !session.station || data.stationId !== session.station) return;
+        data = { ...data };
+        // Explicit clears win over conflicting re-enable flags. Legacy senders
+        // omitting the flag still engage sticky clear on empty artworkUrl, while
+        // an owner sending artworkExplicitlyCleared:false lifts sticky clear even
+        // when the current track has no artwork URL.
+        if (data.artworkExplicitlyCleared === true ||
+            (!owns(data, "artworkExplicitlyCleared") && owns(data, "artworkUrl") &&
+             data.artworkUrl === "")) {
+          session.artworkCleared = true;
+        } else if (data.artworkExplicitlyCleared === false && session.ownerSenderId) {
+          session.artworkCleared = false;
+        }
+        if (session.artworkCleared) {
+          data.artworkUrl = "";
+        } else if (owns(data, "artworkUrl")) {
+          data.artworkUrl = imageAddress(data.artworkUrl);
+        }
+        if (typeof event.senderId === "string" && event.senderId) metadataSenders.add(event.senderId);
+        if (typeof data.stationName === "string" && data.stationName) session.stationName = data.stationName;
+        persistTrack(data);
+        present(data);
+      }
+
+      function senderDisconnected(event) {
+        const id = event && event.senderId;
+        if (typeof id === "string" && id) disconnectedSenders.add(id);
+        const producedMetadata = metadataSenders.delete(id);
+        if (producedMetadata && metadataSenders.size === 0) {
+          clearTrack();
+          return;
+        }
+        // Older senders may omit IDs on custom messages. Only use the sender
+        // roster as a fallback when it proves no metadata source remains.
+        if (metadataSenders.size === 0 && receiver.getSenders) {
+          const remaining = receiver.getSenders();
+          if (Array.isArray(remaining) &&
+              remaining.every(sender => sender.senderId === id)) clearTrack();
+        }
+      }
+
+      function mediaStatusChanged(event) {
+        if (!hasMedia()) return;
+        const status = event && event.mediaStatus;
+        if (status && (status.idleReason === "CANCELLED" || status.idleReason === "STOPPED")) {
+          resetSession();
+          return;
+        }
+        if (status && (status.idleReason === "ERROR" || status.idleReason === "FINISHED")) {
+          recover();
+          return;
+        }
+        // An opening/reconnect can temporarily remove CAF's current media.
+        if (isRecovering() || session.phase === phase.filling) return;
+        const removed = status && owns(status, "media") ? status.media == null :
+          player.getMediaInformation && player.getMediaInformation() == null;
+        if (removed) resetSession();
+      }
+
+      player.setMessageInterceptor(messages.MessageType.LOAD, receiveLoad);
+      for (const [name, handler] of [
+        ["PAUSE", data => { suspend(false); return data; }],
+        ["STOP", data => { resetSession(); return data; }],
+        ["PLAY", data => resume() ? null : data]
+      ]) {
+        if (messages.MessageType[name]) player.setMessageInterceptor(messages.MessageType[name], handler);
+      }
+      if (elements.toggleBtn) {
+        elements.toggleBtn.addEventListener("click", () => {
+          if (!hasMedia()) return;
+          if (wantsPause()) {
+            suspend(false);
+            player.pause();
+          } else if (!resume()) {
+            player.play();
+          }
+        });
+      }
+
+      const events = framework.events && framework.events.EventType;
+      if (player.addEventListener && events) {
+        const handlers = {
+          PLAYING: heardAudio,
+          BUFFERING: () => {
+            disarm("probation");
+            disarmPlayhead();
+            if (!hasMedia() || !session.wantsPlay || isSuspended()) return;
+            if (session.wakeup === null) session.phase = phase.filling;
+            showStatus("buffering", "Buffering");
+            armBufferingWatchdog();
+          },
+          PAUSE: event => {
+            if (!hasMedia() || (event && event.ended) ||
+                session.phase === phase.waiting || session.phase === phase.reconnecting) return;
+            suspend(session.phase === phase.stopped);
+          },
+          MEDIA_FINISHED: event => {
+            disarm("bufferingWatchdog");
+            disarmPlayhead();
+            if (!hasMedia() || !event) return;
+            if (event.endedReason === "END_OF_STREAM" || event.endedReason === "ERROR") recover();
+            else if (event.endedReason === "CANCELLED" || event.endedReason === "STOPPED") resetSession();
+            else if (event.endedReason === "INTERRUPTED") mediaStatusChanged();
+          },
+          MEDIA_STATUS: mediaStatusChanged,
+          ERROR: () => {
+            disarm("bufferingWatchdog");
+            disarmPlayhead();
+            recover();
+          }
+        };
+        for (const [name, handler] of Object.entries(handlers)) {
+          if (events[name]) player.addEventListener(events[name], handler);
+        }
+      }
+      if (receiver.addCustomMessageListener) receiver.addCustomMessageListener(channel, receiveTrack);
+      const system = framework.system;
+      if (receiver.addEventListener && system && system.EventType) {
+        const handlers = {
+          READY: detectDisplay,
+          SENDER_CONNECTED: event => {
+            if (event) disconnectedSenders.delete(event.senderId);
+          },
+          SENDER_DISCONNECTED: senderDisconnected,
+          SHUTDOWN: resetSession
+        };
+        for (const [name, handler] of Object.entries(handlers)) {
+          if (system.EventType[name]) receiver.addEventListener(system.EventType[name], handler);
+        }
+      }
+      detectDisplay();
+
+      const configuration = new framework.CastReceiverOptions();
+      configuration.disableIdleTimeout = false;
+      configuration.touchScreenOptimizedApp = true;
+      if (system && system.MessageType) {
+        configuration.customNamespaces = { [channel]: system.MessageType.JSON };
+      }
+      configuration.supportedCommands =
+        messages.Command.PAUSE | messages.Command.STREAM_VOLUME |
+        messages.Command.STREAM_MUTE | (messages.Command.STREAM_TRANSFER || 0);
+      receiver.start(configuration);
+    })();
+  </script>
+</body>
+</html>

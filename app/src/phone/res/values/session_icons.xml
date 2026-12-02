@@ -1,0 +1,4 @@
+<resources>
+    <item name="ic_session_shuffle_on" type="drawable">@drawable/ic_play_mode_shuffle_phone</item>
+    <item name="ic_session_shuffle_off" type="drawable">@drawable/ic_play_mode_ordered_phone</item>
+</resources>

@@ -1,0 +1,33 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application android:name=".phone.PhoneApp" android:appCategory="audio" android:theme="@style/Theme.StreamingRadioPhone"
+        tools:replace="android:name,android:theme">
+        <service android:name=".phone.PhoneCastPlaybackService" android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+        <receiver android:name=".phone.PhoneCastNotificationReceiver" android:exported="false" />
+        <meta-data
+            android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
+            android:value="com.impostorlabs.streamingradio.phone.PhoneCastOptionsProvider" />
+        <!-- Android 13 system volume needs a registered remote route. -->
+        <receiver android:name="androidx.mediarouter.media.MediaTransferReceiver"
+            android:exported="true" />
+        <activity android:name=".phone.PhoneLibraryActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.APP_MUSIC" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".phone.PhonePlayerActivity" android:exported="false" />
+        <activity android:name=".phone.PhoneSettingsActivity" android:exported="false"
+            android:label="@string/phone_settings_title" />
+        <activity android:name=".phone.PhoneImportActivity" android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".phone.PhonePlaylistActivity" android:exported="false" />
+        <activity android:name=".phone.PhonePlaylistCatalogActivity" android:exported="false" />
+    </application>
+</manifest>

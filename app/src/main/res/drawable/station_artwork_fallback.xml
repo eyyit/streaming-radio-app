@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- One viewport keeps the canvas and receiver in proportion at every size. -->
+    <path
+        android:fillColor="#FF0D0E12"
+        android:pathData="M8,0H100A8,8 0,0 1,108 8V100A8,8 0,0 1,100 108H8A8,8 0,0 1,0 100V8A8,8 0,0 1,8 0Z" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#FFBDC6D0"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M36,40L68,26M32,40H76A6,6 0,0 1,82 46V72A6,6 0,0 1,76 78H32A6,6 0,0 1,26 72V46A6,6 0,0 1,32 40ZM52,59A9,9 0,1 1,34 59A9,9 0,1 1,52 59M62,52H73M62,59H73M62,66H68" />
+</vector>

@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Automotive identity and screen headings. -->
+    <string name="automotive_application_label">Streaming Radio</string>
+    <string name="automotive_browse_root_title">@string/automotive_application_label</string>
+    <string name="automotive_settings_screen_title">Radio settings</string>
+
+    <!-- Media browsing destinations and tabs. -->
+    <string name="automotive_browse_favorites_label">Favorites</string>
+    <string name="automotive_browse_all_stations_label">All stations</string>
+    <string name="automotive_browse_recent_label">Recent</string>
+    <string name="automotive_browse_sections_label">Sections</string>
+    <string name="automotive_browse_all_tab">@string/automotive_browse_all_stations_label</string>
+    <string name="automotive_browse_favorites_tab">@string/automotive_browse_favorites_label</string>
+
+    <!-- Station actions and playback connection state. -->
+    <string name="automotive_station_add_favorite_action">Add to Favorites</string>
+    <string name="automotive_station_remove_favorite_action">Remove from Favorites</string>
+    <string name="automotive_playback_connecting_status">Connecting…</string>
+    <string name="automotive_playback_buffering_status">Buffering…</string>
+
+    <!-- Online station discovery. -->
+    <string name="automotive_discovery_screen_title">Find stations online</string>
+    <string name="automotive_discovery_station_hint">Station name…</string>
+
+    <!-- Accent picker captions and spoken selection feedback. -->
+    <string name="automotive_theme_picker_title">Theme</string>
+    <string name="automotive_theme_picker_done">Done</string>
+    <string name="automotive_theme_picker_instruction">Choose an accent preset</string>
+    <string name="automotive_theme_picker_choice_description">%1$s theme</string>
+    <string name="automotive_theme_picker_selected_description">%1$s theme, selected</string>
+
+    <!-- Stable resource entry points for existing callers and shared manifests. -->
+    <string name="app_name">@string/automotive_application_label</string>
+    <string name="root_title">@string/automotive_browse_root_title</string>
+    <string name="settings_title">@string/automotive_settings_screen_title</string>
+    <string name="node_favorites">@string/automotive_browse_favorites_label</string>
+    <string name="node_all">@string/automotive_browse_all_stations_label</string>
+    <string name="node_recent">@string/automotive_browse_recent_label</string>
+    <string name="node_genres">@string/automotive_browse_sections_label</string>
+    <string name="fav_add">@string/automotive_station_add_favorite_action</string>
+    <string name="fav_remove">@string/automotive_station_remove_favorite_action</string>
+    <string name="tab_all">@string/automotive_browse_all_tab</string>
+    <string name="tab_favorites">@string/automotive_browse_favorites_tab</string>
+    <string name="status_connecting">@string/automotive_playback_connecting_status</string>
+    <string name="status_buffering">@string/automotive_playback_buffering_status</string>
+    <string name="discover_title">@string/automotive_discovery_screen_title</string>
+    <string name="discover_hint">@string/automotive_discovery_station_hint</string>
+</resources>
