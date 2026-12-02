@@ -138,6 +138,39 @@ class PhoneStationAdapterUpdateTest {
             assertEquals(Color.GREEN, (holder.logo.drawable as BitmapDrawable).bitmap.getPixel(16, 16))
         }
 
+    @Test fun attachedVisibleRowRefreshesImmediatelyOnStationArtworkPayload() =
+        withLogoRow("attached", Color.BLUE) { adapter, holder, restore ->
+            adapter.onBindViewHolder(holder, 0)
+            val attachedHolder = org.mockito.Mockito.spy(holder)
+            org.mockito.Mockito.doReturn(0).`when`(attachedHolder).bindingAdapterPosition
+            adapter.onViewAttachedToWindow(attachedHolder)
+            assertTrue(attachedHolder.artworkAttached)
+            assertTrue(attachedHolder.logo.drawable is PhoneStationArtwork)
+
+            val payloads = mutableListOf<Any?>()
+            adapter.registerAdapterDataObserver(object : RecyclerView.AdapterDataObserver() {
+                override fun onItemRangeChanged(start: Int, count: Int, value: Any?) {
+                    if (start == 0) payloads += value
+                }
+            })
+            val st = station("attached", "https://logos.example/attached.png")
+            artworkLoading.value = setOf("attached")
+            adapter.update(listOf(st))
+            payloads.clear()
+
+            restore()
+            artworkLoading.value = emptySet()
+            adapter.update(listOf(st))
+
+            assertTrue("Artwork finish must emit refresh payload", payloads.isNotEmpty())
+            adapter.onBindViewHolder(attachedHolder, 0, mutableListOf(requireNotNull(payloads.last())))
+            assertEquals(
+                "Attached visible row must swap initials for loaded logo immediately",
+                Color.BLUE,
+                (attachedHolder.logo.drawable as BitmapDrawable).bitmap.getPixel(16, 16)
+            )
+        }
+
     private fun withLogoRow(
         id: String,
         color: Int,

@@ -122,7 +122,8 @@ class PhoneCastController(
         val intentEpoch: Long,
         val wantPlay: Boolean,
         val migrationOpId: Long?,
-        var resultSucceeded: Boolean = false
+        var resultSucceeded: Boolean = false,
+        var allowObservedSuccess: Boolean = false
     )
 
     private var playbackCommand: PlaybackCommand? = null
@@ -610,8 +611,12 @@ class PhoneCastController(
         val currentDeviceId = currentSession.castDevice?.deviceId
 
         if (currentSession === attachedSession && currentClient === remoteClient &&
-            currentClient != null && currentDeviceId == attachedDeviceId
+            currentClient != null && (currentDeviceId == attachedDeviceId ||
+                (attachedDeviceId == null && currentDeviceId != null))
         ) {
+            if (attachedDeviceId == null && currentDeviceId != null) {
+                attachedDeviceId = currentDeviceId
+            }
             if (trigger == ReconcileTrigger.DEVICE_OR_APP_CHANGED) {
                 captureCorrelatedTransition(allowResumeInitialLoad = true)
                 if (statusResolvedGeneration == attachmentGeneration &&
@@ -684,11 +689,25 @@ class PhoneCastController(
             attach(currentSession, authSource = LoadAuthSource.NONE)
             return
         }
+        val preservedSameSessionAuth =
+            if (currentSession === attachedSession && loadedUri == null && receiverLoadUri == null) {
+                currentStatusAttempt?.takeIf {
+                    it.attachmentGeneration == attachmentGeneration &&
+                        (it.authSource == LoadAuthSource.USER_SELECTED_RECEIVER ||
+                            it.authSource == LoadAuthSource.EXPLICIT_USER_ACTION)
+                }?.authSource ?: if (initialLoadAllowedGeneration == attachmentGeneration) {
+                    LoadAuthSource.USER_SELECTED_RECEIVER
+                } else null
+            } else null
         captureCorrelatedTransition(allowResumeInitialLoad = true)
         val transition = freshCorrelatedTransition()
-        val authSource = if (transition != null && transition.allowResumeInitialLoad) {
+        val authSource = preservedSameSessionAuth ?: if (transition != null && transition.allowResumeInitialLoad) {
             LoadAuthSource.CORRELATED_TRANSITION
         } else LoadAuthSource.NONE
+        PhoneDiagnosticLog.record(
+            "Cast",
+            "reconcile trigger=$trigger sameSession=${currentSession === attachedSession} auth=$authSource"
+        )
         attach(currentSession, authSource = authSource)
     }
 
@@ -780,8 +799,18 @@ class PhoneCastController(
             ?: navigatedStation
     }
 
+    private fun resolvedItemUri(
+        item: androidx.media3.common.MediaItem?,
+        stationId: String?
+    ): String? = item?.localConfiguration?.uri?.toString()
+        ?: stationId?.let { id ->
+            currentStation()?.takeIf { it.channelId == id }?.streamUri
+                ?: stationById(id)?.streamUri
+        }
+
     private fun playbackTarget(): PlaybackTarget? = localController()?.currentMediaItem?.let {
-        PlaybackTarget(it.mediaId, it.localConfiguration?.uri?.toString())
+        val stationId = RadioStation.parseChannelId(it.mediaId)
+        PlaybackTarget(it.mediaId, resolvedItemUri(it, stationId))
     }
 
     fun isCasting(): Boolean = remoteClient != null && loadedUri != null
@@ -1018,7 +1047,7 @@ class PhoneCastController(
             val item = local.currentMediaItem
             val itemStation = item?.mediaId?.let(RadioStation::parseChannelId)
             val matches = itemStation == loadedStationId && currentStation()?.channelId == itemStation &&
-                item?.localConfiguration?.uri?.toString() == loadedUri
+                resolvedItemUri(item, itemStation) == loadedUri
             val unloaded = client.mediaStatus == null || client.mediaStatus?.playerState == MediaStatus.PLAYER_STATE_IDLE
             if (local.playWhenReady && item == null) {
                 remoteShouldPlay = false
@@ -1230,6 +1259,10 @@ class PhoneCastController(
                 onPlaybackChanged()
             }
         }.also(client::registerCallback)
+        PhoneDiagnosticLog.record(
+            "Cast",
+            "attach gen=$statusGeneration auth=$authSource device=${session.castDevice?.friendlyName}"
+        )
         requestInitialReceiverStatus(client, statusGeneration, authSource)
         onPlaybackChanged()
     }
@@ -1253,20 +1286,53 @@ class PhoneCastController(
             requestedPlayState = requestedPlayState
         )
         currentStatusAttempt = attempt
+        PhoneDiagnosticLog.record("Cast", "requestStatus gen=$generation auth=$authSource retry=$retryCount")
         val request = try {
             client.requestStatus()
         } catch (error: RuntimeException) {
             android.util.Log.w("PhoneCastController", "Initial Cast status request failed", error)
+            PhoneDiagnosticLog.record("Cast", "requestStatusError gen=$generation")
             handleStatusRequestFailure(client, attempt)
             return
         }
         try {
+            cancelStatusTimer = scheduleDelayed(STATUS_REQUEST_TIMEOUT_MS) {
+                val activeAttempt = currentStatusAttempt ?: return@scheduleDelayed
+                if (!active || remoteClient !== client || attachmentGeneration != generation ||
+                    activeAttempt.attemptToken != token || activeAttempt.resultSucceeded
+                ) return@scheduleDelayed
+                PhoneDiagnosticLog.record(
+                    "Cast",
+                    "requestStatusTimeout gen=$generation cb=${activeAttempt.callbackObserved} retry=${activeAttempt.retryCount}"
+                )
+                if (activeAttempt.callbackObserved) {
+                    resolveInitialReceiverStatus(client, activeAttempt)
+                } else if (activeAttempt.retryCount < MAX_STATUS_RETRIES &&
+                    activeAttempt.authSource != LoadAuthSource.NONE
+                ) {
+                    requestInitialReceiverStatus(
+                        client = client,
+                        generation = generation,
+                        authSource = activeAttempt.authSource,
+                        retryCount = activeAttempt.retryCount + 1,
+                        requestedPlayState = activeAttempt.requestedPlayState
+                    )
+                } else {
+                    handleStatusRequestFailure(client, activeAttempt)
+                }
+            }
             request.setResultCallback { result ->
                 val current = currentStatusAttempt
                 if (!active || remoteClient !== client || attachmentGeneration != generation ||
                     current == null || current.attemptToken != token
                 ) return@setResultCallback
+                cancelStatusTimer?.invoke()
+                cancelStatusTimer = null
                 if (!result.status.isSuccess) {
+                    PhoneDiagnosticLog.record(
+                        "Cast",
+                        "requestStatusFailed gen=$generation code=${result.status.statusCode}"
+                    )
                     handleStatusRequestFailure(client, current)
                     return@setResultCallback
                 }
@@ -1277,6 +1343,7 @@ class PhoneCastController(
         } catch (error: RuntimeException) {
             if (currentStatusAttempt?.attemptToken == token) {
                 android.util.Log.w("PhoneCastController", "Initial Cast status callback failed", error)
+                PhoneDiagnosticLog.record("Cast", "requestStatusCallbackError gen=$generation")
                 handleStatusRequestFailure(client, attempt)
             }
         }
@@ -1364,12 +1431,28 @@ class PhoneCastController(
         }
         val requestedPlay = if (epochValid) attempt.requestedPlayState else null
         attempt.requestedPlayState = null
-        val hasMedia = try {
-            client.hasMediaSession() || client.mediaStatus != null || client.mediaInfo != null
+        val statusSnapshot = try {
+            client.mediaStatus
         } catch (error: RuntimeException) {
             android.util.Log.w("PhoneCastController", "Initial Cast status unavailable", error)
+            PhoneDiagnosticLog.record("Cast", "resolveStatus error=statusUnavailable")
             return
         }
+        val hasMedia = try {
+            val hasActiveStatus = statusSnapshot != null &&
+                statusSnapshot.playerState != MediaStatus.PLAYER_STATE_IDLE
+            client.hasMediaSession() || hasActiveStatus || client.mediaInfo != null
+        } catch (error: RuntimeException) {
+            android.util.Log.w("PhoneCastController", "Initial Cast status unavailable", error)
+            PhoneDiagnosticLog.record("Cast", "resolveStatus error=sessionUnavailable")
+            return
+        }
+        PhoneDiagnosticLog.record(
+            "Cast",
+            "resolveStatus gen=$attachmentGeneration auth=$effectiveAuth hasMedia=$hasMedia " +
+                "state=${statusSnapshot?.playerState} idle=${statusSnapshot?.idleReason} " +
+                "hasInfo=${client.mediaInfo != null} owned=${isOwnedRemoteMedia(client)}"
+        )
         val plannedForAttachment = freshPlannedMigration()?.takeIf {
             plannedMigrationAttachmentGeneration == attachmentGeneration
         }
@@ -1532,6 +1615,10 @@ class PhoneCastController(
             return
         }
         if ((hasRemoteSession || currentInfo != null) && !isOwnedRemoteMedia(client, currentInfo)) {
+            PhoneDiagnosticLog.record(
+                "Cast",
+                "loadSkip reason=foreignSession hasSession=$hasRemoteSession hasInfo=${currentInfo != null}"
+            )
             mayLoadForSession = false
             explicitStationSelection = null
             explicitQueueNavigationPending = false
@@ -1560,11 +1647,20 @@ class PhoneCastController(
             station = resolvedStation
             uri = plannedForLoad.uri
         } else {
-            station = currentStation() ?: return
-            if (local == null || localItem == null) return
+            station = currentStation() ?: run {
+                PhoneDiagnosticLog.record("Cast", "loadSkip reason=noCurrentStation")
+                return
+            }
+            if (local == null || localItem == null) {
+                PhoneDiagnosticLog.record("Cast", "loadSkip reason=noLocalItem hasLocal=${local != null}")
+                return
+            }
             val itemStation = localItem.mediaId.let(RadioStation::parseChannelId)
-            if (itemStation != station.channelId) return
-            uri = localItem.localConfiguration?.uri?.toString() ?: station.streamUri
+            if (itemStation != station.channelId) {
+                PhoneDiagnosticLog.record("Cast", "loadSkip reason=stationMismatch")
+                return
+            }
+            uri = resolvedItemUri(localItem, station.channelId) ?: station.streamUri
         }
         if (failedUri == uri && !forceReload) return
         if (failedUri != null && failedUri != uri) failedUri = null
@@ -1601,8 +1697,14 @@ class PhoneCastController(
                     .takeIf { group.isTrackSelected(index) && it.sampleMimeType?.startsWith("audio/") == true }
             }
         }
+        val measuredCodec = if (selectedAudio == null && local?.playbackState == Player.STATE_READY) {
+            com.impostorlabs.streamingradio.playback.LivePlaybackHub.snapshot()
+                .takeIf { it.activeChannelId == station.channelId }
+                ?.audioSpecs?.formatName
+        } else null
         val contentType = PhoneCastPolicy.contentType(
-            uri, variantLabel, sampleMimeType = selectedAudio?.sampleMimeType,
+            uri, variantLabel, measuredCodec = measuredCodec,
+            sampleMimeType = selectedAudio?.sampleMimeType,
             containerMimeType = selectedAudio?.containerMimeType
         )
         val ambiguousLiveFlac = contentType == "audio/flac" && selectedAudio == null &&
@@ -1622,12 +1724,20 @@ class PhoneCastController(
                 requestGeneration += 1
             }
             if (local.playbackState == Player.STATE_IDLE) local.prepare()
-            receiverLoadAwaitingFormat = PlaybackTarget(localItem.mediaId, uri)
+            receiverLoadAwaitingFormat = PlaybackTarget(
+                localItem.mediaId,
+                resolvedItemUri(localItem, station.channelId)
+            )
+            PhoneDiagnosticLog.record(
+                "Cast",
+                "loadWaitFormat state=${local.playbackState} codec=$measuredCodec"
+            )
             onPlaybackChanged()
             return
         }
         receiverLoadAwaitingFormat = null
         if (contentType == null) {
+            PhoneDiagnosticLog.record("Cast", "loadSkip reason=unknownMime")
             if (loadedUri != null) {
                 receiverLoadLease?.close()
                 val lease = handoffLease()
@@ -1713,10 +1823,12 @@ class PhoneCastController(
         val lease = handoffLease()
         receiverLoadLease = lease
         val request = MediaLoadRequestData.Builder().setMediaInfo(mediaInfo).setAutoplay(false).build()
+        PhoneDiagnosticLog.record("Cast", "loadStart mime=$contentType autoplay=$autoplay")
         val pending = try {
             client.load(request)
         } catch (error: RuntimeException) {
             android.util.Log.w("PhoneCastController", "Cast load request failed", error)
+            PhoneDiagnosticLog.record("Cast", "loadThrow")
             handleLoadFailure(client, uri, station.channelId, lease)
             onPlaybackChanged()
             return
@@ -1778,8 +1890,12 @@ class PhoneCastController(
                 val confirmingMigration = plannedForLoad != null &&
                     plannedMigrationAttachmentGeneration == attachmentGeneration
                 val current = localController()
-                val currentUri = current?.currentMediaItem?.localConfiguration?.uri?.toString()
                 val currentStationId = current?.currentMediaItem?.mediaId?.let(RadioStation::parseChannelId)
+                val currentUri = resolvedItemUri(current?.currentMediaItem, currentStationId)
+                PhoneDiagnosticLog.record(
+                    "Cast",
+                    "loadResult ok=true matchLocal=${current != null && currentStationId == station.channelId && PhoneCastPolicy.shouldPauseLocalAfterLoad(true, currentUri, uri)}"
+                )
                 if (current != null && currentStationId == station.channelId && currentStation()?.channelId == station.channelId &&
                     PhoneCastPolicy.shouldPauseLocalAfterLoad(true, currentUri, uri)
                 ) {
@@ -1822,6 +1938,7 @@ class PhoneCastController(
                     loadCurrentStation()
                 }
             } else {
+                PhoneDiagnosticLog.record("Cast", "loadResult ok=false code=${result.status.statusCode}")
                 handleLoadFailure(client, uri, station.channelId, lease)
             }
             onPlaybackChanged()
@@ -1908,7 +2025,17 @@ class PhoneCastController(
                 pending.setResultCallback { result ->
                     if (!isCurrentPlaybackCommand(command)) return@setResultCallback
                     if (!result.status.isSuccess) {
-                        finishPlaybackCommand(command, success = false)
+                        PhoneDiagnosticLog.record(
+                            "Cast",
+                            "playCmdResult wantPlay=${command.wantPlay} ok=false code=${result.status.statusCode} migration=${command.migrationOpId != null}"
+                        )
+                        if (command.wantPlay && command.migrationOpId == null) {
+                            // Live-edge resume on our receiver may supersede PLAY with a fresh reload.
+                            command.allowObservedSuccess = true
+                            observePlaybackCommand()
+                        } else {
+                            finishPlaybackCommand(command, success = false)
+                        }
                     } else {
                         command.resultSucceeded = true
                         observePlaybackCommand()
@@ -1937,7 +2064,9 @@ class PhoneCastController(
         } else {
             state == MediaStatus.PLAYER_STATE_PAUSED || state == MediaStatus.PLAYER_STATE_IDLE
         }
-        if (command.resultSucceeded && reachedTarget) finishPlaybackCommand(command, success = true)
+        if ((command.resultSucceeded || command.allowObservedSuccess) && reachedTarget) {
+            finishPlaybackCommand(command, success = true)
+        }
     }
 
     private fun finishPlaybackCommand(command: PlaybackCommand, success: Boolean) {
@@ -2046,7 +2175,7 @@ class PhoneCastController(
                     val current = localController()
                     val currentItem = current?.currentMediaItem
                     val currentStationId = currentItem?.mediaId?.let(RadioStation::parseChannelId)
-                    val currentUri = currentItem?.localConfiguration?.uri?.toString()
+                    val currentUri = resolvedItemUri(currentItem, currentStationId)
                     if (resumePhone && current != null && currentStationId == stationId &&
                         currentStation()?.channelId == stationId && currentUri == requestedUri && !current.playWhenReady
                     ) current.play()
@@ -2160,6 +2289,7 @@ class PhoneCastController(
         const val REVOKED_MIGRATION_GRACE_MS = 15_000L
         const val STATUS_RETRY_DELAY_MS = 1_000L
         const val STATUS_WATCHDOG_MS = 2_500L
+        const val STATUS_REQUEST_TIMEOUT_MS = 5_000L
         const val MAX_STATUS_RETRIES = 1
         const val PLAYBACK_COMMAND_TIMEOUT_MS = 5_000L
         const val METADATA_SEND_TIMEOUT_MS = 5_000L

@@ -374,7 +374,8 @@
         bufferingWatchdog: null,
         playheadWatchdog: null,
         lastObservedTimeSec: null,
-        stagnantPlayheadChecks: 0
+        stagnantPlayheadChecks: 0,
+        pendingInternalLoad: null
       };
       const issuedLoads = new WeakMap();
       const metadataSenders = new Set();
@@ -624,6 +625,7 @@
         disarm("probation");
         disarm("bufferingWatchdog");
         disarmPlayhead();
+        session.pendingInternalLoad = null;
         session.revision += 1;
       }
 
@@ -654,6 +656,10 @@
           : { ...session.request, media: { ...session.request.media }, currentTime: 0 };
         const revision = ++session.revision;
         issuedLoads.set(request, revision);
+        session.pendingInternalLoad = {
+          revision,
+          contentId: (request.media && (request.media.contentId || request.media.contentUrl)) || ""
+        };
         session.phase = freshResume ? phase.opening : phase.reconnecting;
         const failure = () => {
           if (revision === session.revision) recover();
@@ -714,9 +720,18 @@
 
       function receiveLoad(request) {
         if (!request || !request.media) return request;
-        const internal = request && issuedLoads.has(request);
+        const hasWeak = Boolean(request && issuedLoads.has(request));
+        const requestContentId = request.media.contentId || request.media.contentUrl || "";
+        const hasSender = typeof request.senderId === "string" && request.senderId.trim().length > 0;
+        const matchesPending = !hasWeak && !hasSender && session.pendingInternalLoad !== null &&
+          session.pendingInternalLoad.contentId === requestContentId;
+        const internal = hasWeak || matchesPending;
+        const internalRevision = hasWeak
+          ? issuedLoads.get(request)
+          : (matchesPending ? session.pendingInternalLoad.revision : null);
         if (internal) {
-          if (issuedLoads.get(request) !== session.revision || isSuspended()) return null;
+          session.pendingInternalLoad = null;
+          if (internalRevision !== session.revision || isSuspended()) return null;
         } else {
           retireWork();
           session.attempts = 0;

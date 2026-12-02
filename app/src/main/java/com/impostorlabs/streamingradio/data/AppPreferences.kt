@@ -70,11 +70,13 @@ val AppearanceTheme.MIDNIGHT: AppearanceTheme
     get() = this
 
 class AppPreferences(context: Context) {
+    private val appContext: Context = context.applicationContext
     private val preferences: SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     init {
         synchronized(operationLock) {
+            migrateLegacyPreferencesLocked()
             mutableStarredFlow.value = starredIds
         }
     }
@@ -320,12 +322,121 @@ class AppPreferences(context: Context) {
             null
         }
 
-    private fun writeStringArray(key: String, values: List<String>) {
+    private fun migrateLegacyPreferencesLocked() {
+        if (readBoolean(KEY_LEGACY_MIGRATED, false)) return
+        val legacy = appContext.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+        val entries = legacy.all
+        if (entries.isEmpty()) return
+
+        val editor = preferences.edit()
+        if (!preferences.contains(KEY_ONLINE_ARTWORK) && entries["online_artwork_enabled"] is Boolean) {
+            editor.putBoolean(KEY_ONLINE_ARTWORK, entries["online_artwork_enabled"] as Boolean)
+        }
+        if (!preferences.contains(KEY_ARTWORK_TRANSITIONS) && entries["artwork_transitions_enabled"] is Boolean) {
+            editor.putBoolean(KEY_ARTWORK_TRANSITIONS, entries["artwork_transitions_enabled"] as Boolean)
+        }
+        if (!preferences.contains(KEY_SHOW_RELEASE_YEAR) && entries["enrich_with_album"] is Boolean) {
+            editor.putBoolean(KEY_SHOW_RELEASE_YEAR, entries["enrich_with_album"] as Boolean)
+        }
+        if (!preferences.contains(KEY_BUFFER_TIER) && entries["buffer_profile"] is Int) {
+            val tier = (entries["buffer_profile"] as Int)
+                .coerceIn(0, StreamBufferTier.TIERS.lastIndex)
+            editor.putInt(KEY_BUFFER_TIER, tier)
+        }
+        if (!preferences.contains(KEY_MOST_LISTENED_ENABLED) && entries["most_listened_mode_enabled"] is Boolean) {
+            editor.putBoolean(KEY_MOST_LISTENED_ENABLED, entries["most_listened_mode_enabled"] as Boolean)
+        }
+        if (!preferences.contains(KEY_PLAY_MODE)) {
+            val rawMode = entries["play_mode"] as? String
+            val parsedMode = QueuePlayMode.fromStorage(rawMode)
+                ?: if (entries["random_station_order"] == true) QueuePlayMode.SHUFFLE else null
+            if (parsedMode != null) {
+                editor.putString(KEY_PLAY_MODE, parsedMode.storageKey)
+            }
+        }
+        if (!preferences.contains(KEY_ACTIVE_BROWSE)) {
+            val legacyBrowse = entries["active_browse_parent"] as? String
+            mapLegacyBrowseParent(legacyBrowse)?.let { mapped ->
+                editor.putString(KEY_ACTIVE_BROWSE, mapped)
+            }
+        }
+        if (starredIds.isEmpty()) {
+            val legacyFavs = (entries["favourites"] as? Set<*>)
+                ?.filterIsInstance<String>()
+                ?.filter { it.isNotBlank() }
+                ?.toSet()
+                .orEmpty()
+            if (legacyFavs.isNotEmpty()) {
+                editor.putStringSet(KEY_STARRED, legacyFavs)
+            }
+        }
+        if (historyIds.isEmpty()) {
+            val legacyRecent = decodeLegacyStringList(entries["recent"] as? String)
+            if (legacyRecent.isNotEmpty()) {
+                editor.putString(KEY_HISTORY, encodeStringArray(normalizeHistory(legacyRecent)))
+            }
+        }
+        if (presetOrder.isEmpty()) {
+            val legacyOrder = decodeLegacyStringList(entries["preset_order"] as? String)
+            if (legacyOrder.isNotEmpty()) {
+                editor.putString(KEY_PRESET_ORDER, encodeStringArray(legacyOrder))
+            }
+        }
+        if (remotePlaylistLinks.isEmpty()) {
+            val legacyM3u = entries["user_m3u"] as? String
+            val links = normalizeRemoteLinks(decodeLegacyStringList(legacyM3u))
+            if (links.isNotEmpty()) {
+                editor.putString(KEY_REMOTE_PLAYLISTS, encodeStringArray(links))
+            }
+        }
+        for ((key, value) in entries) {
+            if (key.startsWith("listen_ms_") && value is Long && value > 0L) {
+                val channelId = key.removePrefix("listen_ms_")
+                if (channelId.isNotBlank() && listeningTimeMs(channelId) < value) {
+                    editor.putLong(listeningTimeKey(channelId), value)
+                }
+            } else if (key.startsWith("logo_custom_") && value is String && value.isNotBlank()) {
+                val channelId = key.removePrefix("logo_custom_")
+                if (channelId.isNotBlank() && customArtworkPath(channelId) == null) {
+                    editor.putString(customArtworkKey(channelId), value)
+                }
+            }
+        }
+        editor.putBoolean(KEY_LEGACY_MIGRATED, true)
+        editor.commit()
+    }
+
+    private fun decodeLegacyStringList(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        decodeStringArray(raw)?.let { return it.filter { item -> item.isNotBlank() } }
+        val separator = if ('\n' in raw) '\n' else ','
+        return raw.split(separator).map(String::trim).filter { it.isNotEmpty() }
+    }
+
+    private fun mapLegacyBrowseParent(legacyParent: String?): String? {
+        val raw = legacyParent?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        return when {
+            raw == "/all" -> "browse/library"
+            raw == "/favourites" -> "browse/starred"
+            raw == "/recent" -> "browse/history"
+            raw == "/playlists" -> "browse/lists"
+            raw.startsWith("/genre/") -> "browse/category/${raw.removePrefix("/genre/")}"
+            raw.startsWith("browse/") -> raw
+            else -> null
+        }
+    }
+
+    private fun encodeStringArray(values: List<String>): String {
         val array = JSONArray()
         for (value in values) {
             array.put(value)
         }
-        writeString(key, array.toString())
+        return array.toString()
+    }
+
+    private fun writeStringArray(key: String, values: List<String>) {
+        writeString(key, encodeStringArray(values))
     }
 
     private fun normalizeRemoteLinks(values: List<String>): List<String> =
@@ -364,6 +475,8 @@ class AppPreferences(context: Context) {
 
     companion object {
         const val PREFS_NAME: String = "streaming_radio_prefs"
+        private const val LEGACY_PREFS_NAME: String = "twinsen_radio"
+        private const val KEY_LEGACY_MIGRATED: String = "legacy_v49_migrated"
         const val MAX_HISTORY: Int = 25
 
         const val KEY_ONLINE_ARTWORK: String = "online_artwork_enabled"

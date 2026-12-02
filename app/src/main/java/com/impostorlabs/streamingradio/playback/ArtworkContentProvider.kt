@@ -242,7 +242,11 @@ class ArtworkContentProvider() : ContentProvider() {
 
         val selected = StationArtworkStore.file(app, address.name)
             ?: throw FileNotFoundException("Station artwork is unavailable")
-        return validateImageFile(selected, directory)
+        val directCandidate = File(directory, selected.name)
+        if (selected.canonicalFile != directCandidate.canonicalFile) {
+            throw FileNotFoundException("Artwork links are not allowed")
+        }
+        return validateImageFile(directCandidate, directory)
     }
 
     private fun resolveDrawableFile(

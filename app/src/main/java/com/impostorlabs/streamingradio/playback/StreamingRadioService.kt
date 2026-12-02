@@ -1299,6 +1299,12 @@ class StreamingRadioService : MediaLibraryService() {
             add(station)
             if (candidates.size == ARTWORK_BATCH_SIZE) break
         }
+        if (candidates.size < ARTWORK_BATCH_SIZE) {
+            for (station in stationCatalog.all()) {
+                add(station)
+                if (candidates.size == ARTWORK_BATCH_SIZE) break
+            }
+        }
         return candidates.values.toList()
     }
 
@@ -1973,7 +1979,7 @@ class StreamingRadioService : MediaLibraryService() {
             Bundle.EMPTY
         )
 
-        private const val ARTWORK_BATCH_SIZE: Int = 24
+        private const val ARTWORK_BATCH_SIZE: Int = 128
         private const val LISTENING_CHECKPOINT_MS: Long = 60_000L
         private const val NAVIGATION_PREFERENCES: String = "station_navigation"
         private const val NAVIGATION_STATE: String = "state"

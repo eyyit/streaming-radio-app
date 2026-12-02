@@ -152,7 +152,22 @@ class StationCatalog internal constructor(
 
     init {
         val savedValues = libraryPreferences.all
-        val savedState = readSavedState(savedValues)
+        val legacyMigrated = savedValues[KEY_LEGACY_CATALOG_MIGRATED] == true
+        val hasLegacyKeys = !legacyMigrated && (
+            savedValues.containsKey(KEY_LEGACY_IDENTITIES) ||
+                savedValues.containsKey(KEY_LEGACY_EXCLUSIONS) ||
+                savedValues.containsKey(KEY_LEGACY_SNAPSHOTS) ||
+                (savedValues[KEY_ALL_ORDER] as? String)?.let {
+                    it.isNotBlank() && !it.trimStart().startsWith("[")
+                } == true
+            )
+        val savedState = readSavedState(savedValues, preferLegacyIdentities = hasLegacyKeys)
+        if (hasLegacyKeys) {
+            runCatching {
+                writeMetadata(encodeMetadata(savedState))
+                libraryPreferences.edit().putBoolean(KEY_LEGACY_CATALOG_MIGRATED, true).commit()
+            }
+        }
         val initialSources = if (libraryPreferences.contains(KEY_SOURCES)) {
             savedState.sources
         } else {
@@ -1394,25 +1409,55 @@ class StationCatalog internal constructor(
             first.channelId == second.channelId
 
     private fun readSavedState(
-        values: Map<String, *>
+        values: Map<String, *>,
+        preferLegacyIdentities: Boolean = false
     ): CatalogState {
         val sources = decodeSources(
             values[KEY_SOURCES] as? String ?: "[]"
         )
+        val currentFavorites = StationJson.decode(values[KEY_SNAPSHOTS] as? String ?: "[]")
         val favorites = freezeStations(
-            StationJson.decode(values[KEY_SNAPSHOTS] as? String ?: "[]")
+            if (currentFavorites.isNotEmpty()) {
+                currentFavorites
+            } else {
+                StationJson.decode(values[KEY_LEGACY_SNAPSHOTS] as? String ?: "[]")
+            }
         )
+        val currentExclusions = StationVisibility.decode(
+            values[KEY_EXCLUSIONS] as? String ?: "[]"
+        )
+        val decodedExclusions = if (currentExclusions.isNotEmpty()) {
+            currentExclusions
+        } else {
+            StationVisibility.decode(values[KEY_LEGACY_EXCLUSIONS] as? String ?: "[]")
+        }
         val exclusions = immutableList(
-            StationVisibility.decode(
-                values[KEY_EXCLUSIONS] as? String ?: "[]"
-            ).map { it.copy(station = freezeStation(it.station)) }
+            decodedExclusions.map { it.copy(station = freezeStation(it.station)) }
         )
         val retained = freezeStations(
             StationJson.decode(values[KEY_RETAINED] as? String ?: "[]")
         )
-        val identities = decodeIdentities(
+        val currentIdentities = decodeIdentities(
             values[KEY_IDENTITIES] as? String ?: "{}"
         )
+        val legacyIdentities = decodeIdentities(
+            values[KEY_LEGACY_IDENTITIES] as? String ?: "{}"
+        )
+        val identities = LinkedHashMap<String, String>()
+        val reservedIds = LinkedHashSet<String>()
+        val orderedMaps = if (preferLegacyIdentities && legacyIdentities.isNotEmpty()) {
+            listOf(legacyIdentities, currentIdentities)
+        } else {
+            listOf(currentIdentities, legacyIdentities)
+        }
+        for (sourceMap in orderedMaps) {
+            for ((address, id) in sourceMap) {
+                if (address !in identities && id !in reservedIds) {
+                    identities[address] = id
+                    reservedIds += id
+                }
+            }
+        }
 
         supplementIdentities(identities, favorites)
         supplementIdentities(identities, exclusions.map { it.station })
@@ -1492,6 +1537,16 @@ class StationCatalog internal constructor(
     }
 
     private fun decodeOrder(raw: String): List<String> {
+        val trimmed = raw.trimStart()
+        if (trimmed.isEmpty()) return emptyList()
+        if (!trimmed.startsWith("[")) {
+            val order = LinkedHashSet<String>()
+            for (line in raw.lineSequence()) {
+                val id = line.trim()
+                if (id.isNotEmpty()) order += id
+            }
+            return order.toList()
+        }
         val array = try {
             JSONArray(raw)
         } catch (_: Exception) {
@@ -1739,6 +1794,10 @@ class StationCatalog internal constructor(
         private const val KEY_ALL_ORDER = "all_order"
         private const val KEY_IDENTITIES = "channel_ids"
         private const val KEY_RETAINED = "retained_snapshots"
+        private const val KEY_LEGACY_IDENTITIES = "stream_ids"
+        private const val KEY_LEGACY_EXCLUSIONS = "station_exclusions"
+        private const val KEY_LEGACY_SNAPSHOTS = "detached_favorites"
+        private const val KEY_LEGACY_CATALOG_MIGRATED = "legacy_v49_catalog_migrated"
 
         private val OWNED_KEYS = listOf(
             KEY_SOURCES,

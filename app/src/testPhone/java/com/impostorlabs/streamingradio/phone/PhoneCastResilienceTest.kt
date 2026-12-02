@@ -1493,4 +1493,111 @@ class PhoneCastResilienceTest {
         }
         assertTrue("Non-public polling addresses must be denied when enforced", rejected)
     }
+
+    @Test
+    fun idleMediaStatusWithoutMediaInfoLoadsOnUserSelectedReceiver() {
+        PhoneDiagnosticLog.clearForTest()
+        val rig = Rig(station = station("one", STREAM), localPlaying = true)
+        val client = rig.remoteClient(initiallyPlaying = false)
+        val load = rig.loadResult(client)
+        `when`(client.mediaInfo).thenReturn(null)
+        // Real Cast receivers frequently report a non-null MediaStatus with PLAYER_STATE_IDLE
+        // when empty; client.mediaStatus != null must NOT block initial load.
+        assertEquals(MediaStatus.PLAYER_STATE_IDLE, client.mediaStatus?.playerState)
+
+        rig.start()
+        rig.listener().onSessionStarted(rig.session(client), "selected-idle")
+        rig.completeStatus(client, success = true, hasMediaSession = false, callbackFirst = true)
+
+        assertEquals(STREAM, rig.loadRequest(client).mediaInfo!!.contentId)
+        rig.completeLoad(load, success = true)
+        assertTrue("IDLE receiver without media must load and enter casting state", rig.controller.isCasting())
+        assertFalse("Local playback must pause after remote load", rig.phonePlaying)
+        verify(rig.player).pause()
+
+        val events = PhoneDiagnosticLog.snapshotEvents().joinToString("\n")
+        assertTrue("Diagnostic log must capture resolveStatus", events.contains("resolveStatus"))
+        assertTrue("Diagnostic log must capture loadStart", events.contains("loadStart"))
+        assertTrue("Diagnostic log must capture loadResult", events.contains("loadResult"))
+    }
+
+    @Test
+    fun extensionlessReadyStreamUsesLivePlaybackHubCodecWithoutStalling() {
+        val st = station("aac-live", "https://radio.test/live")
+        val rig = Rig(station = st, localPlaying = true)
+        val client = rig.remoteClient()
+        val load = rig.loadResult(client)
+        `when`(rig.player.playbackState).thenReturn(androidx.media3.common.Player.STATE_READY)
+        `when`(rig.player.currentTracks).thenReturn(androidx.media3.common.Tracks.EMPTY)
+        com.impostorlabs.streamingradio.playback.LivePlaybackHub.dispatch(
+            com.impostorlabs.streamingradio.playback.PlaybackSignal.ChannelSelected(st.channelId)
+        )
+        com.impostorlabs.streamingradio.playback.LivePlaybackHub.dispatch(
+            com.impostorlabs.streamingradio.playback.PlaybackSignal.AudioSpecsUpdated(
+                com.impostorlabs.streamingradio.playback.DecodedAudioSpecs(
+                    channels = 2,
+                    sampleRateHz = 48_000,
+                    bitrateKbps = 64,
+                    formatName = "AAC"
+                )
+            )
+        )
+        try {
+            rig.start()
+            rig.listener().onSessionStarted(rig.session(client), "session")
+            rig.confirmEmptyReceiver(client)
+
+            assertEquals("audio/aac", rig.loadRequest(client).mediaInfo!!.contentType)
+            rig.completeLoad(load, success = true)
+            assertTrue(rig.controller.isCasting())
+            assertFalse(rig.phonePlaying)
+        } finally {
+            com.impostorlabs.streamingradio.playback.LivePlaybackHub.dispatch(
+                com.impostorlabs.streamingradio.playback.PlaybackSignal.ClearAll
+            )
+        }
+    }
+
+    @Test
+    fun reconcileWithDeviceIdPopulationPreservesUserSelectedReceiverAuth() {
+        val rig = Rig(station = station("one", STREAM), localPlaying = true)
+        val client = rig.remoteClient()
+        val session = rig.session(client)
+        val load = rig.loadResult(client)
+        `when`(session.castDevice).thenReturn(null)
+        `when`(rig.manager.currentCastSession).thenReturn(session)
+
+        rig.start()
+        rig.listener().onSessionStarted(session, "selected")
+        `when`(session.castDevice).thenReturn(castDevice("group-1"))
+        rig.controller.reconcileCurrentSession(PhoneCastController.ReconcileTrigger.ROUTE_CHANGED)
+
+        rig.confirmEmptyReceiver(client)
+        assertEquals(STREAM, rig.loadRequest(client).mediaInfo!!.contentId)
+        rig.completeLoad(load, success = true)
+        assertTrue(rig.controller.isCasting())
+    }
+
+    @Test
+    fun liveEdgeResumeObservedPlayingSucceedsEvenWhenPlayResultIsSuperseded() {
+        val rig = Rig(station = station("one", STREAM), localPlaying = false)
+        val client = rig.remoteClient(initiallyPlaying = false)
+        val playPending = mock<com.google.android.gms.common.api.PendingResult<com.google.android.gms.cast.framework.media.RemoteMediaClient.MediaChannelResult>>()
+        Mockito.doReturn(playPending).`when`(client).play()
+        `when`(client.mediaInfo).thenReturn(remoteInfo(STREAM, PhoneCastPolicy.OWNER_MARKER, "one"))
+        rig.remoteState(client, MediaStatus.PLAYER_STATE_PAUSED)
+        rig.start(currentSession = rig.session(client))
+        rig.completeStatus(client, success = true, hasMediaSession = true)
+
+        rig.controller.toggleRemotePlayback()
+        captureMediaResultCallback(playPending).onResult(rig.result(false))
+        rig.remoteState(client, MediaStatus.PLAYER_STATE_PLAYING)
+        rig.remoteStatusUpdated(client)
+
+        assertTrue(rig.controller.isRemotePlaying())
+        assertTrue(
+            "Observed live-edge PLAYING must not emit a false retry toast",
+            rig.messages.isEmpty()
+        )
+    }
 }

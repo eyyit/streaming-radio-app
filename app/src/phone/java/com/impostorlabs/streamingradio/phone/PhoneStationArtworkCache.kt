@@ -43,7 +43,10 @@ internal class PhoneStationArtworkCache(
     )
     private val providerAuthority = ArtworkContentProvider.providerAuthority(cacheContext)
     private val thumbnailDirectory =
-        File(cacheContext.cacheDir, "phone-station-artwork").apply { mkdirs() }
+        File(canonicalBase(cacheContext.cacheDir), "phone-station-artwork").apply { mkdirs() }
+
+    private fun canonicalBase(directory: File): File =
+        runCatching { directory.canonicalFile }.getOrDefault(directory.absoluteFile)
 
     private val rowThumbnails =
         object : LruCache<String, Thumbnail>(THUMBNAIL_MEMORY_BYTES) {
@@ -207,7 +210,7 @@ internal class PhoneStationArtworkCache(
         val address = providerAddress(uri)
         if (address == null || !isMutableProviderSource(uri)) return uri.toString()
 
-        val directory = File(cacheContext.filesDir, address.kind.directoryName)
+        val directory = File(canonicalBase(cacheContext.filesDir), address.kind.directoryName)
         val names = if (address.usesStationLookup) {
             listOf("${address.name}.jpg", "${address.name}-sample.jpg")
         } else {

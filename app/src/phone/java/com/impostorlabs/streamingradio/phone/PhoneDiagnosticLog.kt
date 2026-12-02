@@ -91,11 +91,17 @@ internal object PhoneDiagnosticLog {
             val session = castCtx.sessionManager.currentCastSession
             receiverName = session?.castDevice?.friendlyName
             receiverId = session?.castDevice?.deviceId
+            val client = session?.remoteMediaClient
+            val mediaStatus = runCatching { client?.mediaStatus }.getOrNull()
+            val hasMediaSession = runCatching { client?.hasMediaSession() }.getOrNull()
+            val hasMediaInfo = runCatching { client?.mediaInfo != null }.getOrNull()
             sb.appendLine("CastState: ${castCtx.castState}")
             sb.appendLine(
                 "CurrentCastSession: connected=${session?.isConnected} " +
                     "device=$receiverName id=$receiverId " +
-                    "hasClient=${session?.remoteMediaClient != null}"
+                    "hasClient=${client != null} hasMediaSession=$hasMediaSession " +
+                    "mediaState=${mediaStatus?.playerState} idleReason=${mediaStatus?.idleReason} " +
+                    "hasMediaInfo=$hasMediaInfo"
             )
         }.onFailure {
             sb.appendLine("CastContext error: ${DiagnosticUrls.failure(it)}")

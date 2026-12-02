@@ -30,7 +30,12 @@ object TrackArtworkStore {
     private val publicationLock = Any()
 
     private fun cacheDirectory(context: Context): File {
-        val directory = File(context.cacheDir, "track-art")
+        val base = try {
+            context.cacheDir.canonicalFile
+        } catch (_: IOException) {
+            context.cacheDir.absoluteFile
+        }
+        val directory = File(base, "track-art")
         directory.mkdirs()
         return directory
     }

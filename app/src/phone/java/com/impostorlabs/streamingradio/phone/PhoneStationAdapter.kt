@@ -239,10 +239,15 @@ internal class PhoneStationAdapter(
         val end = last.coerceAtLeast(start).coerceAtMost(stations.lastIndex)
         val positions = (start..end).sortedBy { kotlin.math.abs(it - center) }
         val window = positions.map(stations::get)
-        val uris = withContext(ArtworkWorkScheduler.dispatcher) {
-            window.mapNotNull { metadata.phoneStationArtworkUri(owner as android.content.Context, prefs, it) }
+        val pairs = withContext(ArtworkWorkScheduler.dispatcher) {
+            window.mapNotNull { st ->
+                metadata.phoneStationArtworkUri(owner as android.content.Context, prefs, st)
+                    ?.let { st.channelId to it }
+            }
         }
+        val uris = pairs.map { it.second }
         uris.forEach { artworkCache.restore(it) }
+        pairs.forEach { (id, uri) -> trackArtworkUri(id, uri) }
         artworkCache.prefetch(uris)
     }
 
@@ -326,11 +331,12 @@ internal class PhoneStationAdapter(
         val fallback = R.drawable.station_artwork_fallback
         val artworkKey = "${uri?.toString() ?: "resource"}:$fallback:${station.title}"
         val preferenceKey = artworkPreferenceKey(station)
-        // An attached row keeps its first drawable, including its fallback, until re-entry.
-        // Explicit artwork preferences may replace it immediately.
+        // State-only updates keep an attached row's existing drawable until re-entry.
+        // Artwork refresh payloads and explicit artwork preferences update immediately.
         if (holder.artworkStationId != station.channelId ||
             holder.artworkPreferenceKey != preferenceKey ||
-            (!holder.artworkAttached && (refreshArtwork || holder.artworkKey != artworkKey))
+            refreshArtwork ||
+            (!holder.artworkAttached && holder.artworkKey != artworkKey)
         ) {
             holder.artworkStationId = station.channelId
             holder.artworkKey = artworkKey

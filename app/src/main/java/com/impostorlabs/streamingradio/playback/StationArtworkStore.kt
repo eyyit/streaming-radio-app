@@ -86,14 +86,21 @@ object StationArtworkStore {
     private fun preferences(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
 
+    private fun canonicalBase(directory: File): File =
+        try {
+            directory.canonicalFile
+        } catch (_: IOException) {
+            directory.absoluteFile
+        }
+
     private fun artworkDirectory(context: Context): File {
-        val directory = File(context.filesDir, RouteKind.STATION.directoryName)
+        val directory = File(canonicalBase(context.filesDir), RouteKind.STATION.directoryName)
         directory.mkdirs()
         return directory
     }
 
     private fun candidateDirectory(context: Context): File {
-        val directory = File(context.cacheDir, "station-art-originals")
+        val directory = File(canonicalBase(context.cacheDir), "station-art-originals")
         directory.mkdirs()
         return directory
     }
@@ -818,16 +825,31 @@ object StationArtworkStore {
                 return@withLock false
             }
             var saved = false
-            for (address in automaticCandidateUrls(discoverAddresses(station))) {
+            val directLink = station.artworkLink?.takeIf(::isNetworkAddress)
+            if (directLink != null) {
                 saved = try {
-                    downloadSelection(context, station, address, automatic = true)
+                    downloadSelection(context, station, directLink, automatic = true)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
                     false
                 }
                 currentCoroutineContext().ensureActive()
-                if (saved || !settings.onlineArtworkEnabled) break
+            }
+            if (!saved && settings.onlineArtworkEnabled) {
+                val directoryCandidates = discoverAddresses(station)
+                    .filterNot { it == directLink }
+                for (address in automaticCandidateUrls(directoryCandidates)) {
+                    saved = try {
+                        downloadSelection(context, station, address, automatic = true)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        false
+                    }
+                    currentCoroutineContext().ensureActive()
+                    if (saved || !settings.onlineArtworkEnabled) break
+                }
             }
             state.edit().putLong(stationKey(station), System.currentTimeMillis()).apply()
             saved

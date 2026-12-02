@@ -205,6 +205,69 @@ class StationArtworkUriResolutionTest {
         }
     }
 
+    @Test
+    fun stationArtworkResolvesWhenFilesDirPassesThroughAncestorSymlink() {
+        val station = station()
+        val tempRoot = java.nio.file.Files.createTempDirectory("art-ancestor-link-test").toFile()
+        val realFiles = File(tempRoot, "real-files").apply { mkdirs() }
+        val symlinkFiles = File(tempRoot, "linked-files")
+        java.nio.file.Files.createSymbolicLink(symlinkFiles.toPath(), realFiles.toPath())
+
+        val linkedContext = object : android.content.ContextWrapper(context) {
+            override fun getFilesDir(): File = symlinkFiles
+            override fun getApplicationContext(): Context = this
+        }
+        val linkedProvider = ArtworkContentProvider().apply {
+            attachInfo(
+                linkedContext,
+                ProviderInfo().apply {
+                    authority = ArtworkContentProvider.providerAuthority(linkedContext)
+                }
+            )
+        }
+        val stationDir = File(realFiles, "station-art").apply { mkdirs() }
+        val file = File(stationDir, "${PlaylistM3uCodec.stableKey(station.channelId)}.jpg")
+        writeImage(file, 563, 512)
+
+        try {
+            val uri = SessionMetadataComposer(linkedContext, AppPreferences(linkedContext))
+                .stationArtworkUri(station)
+            val actual = ParcelFileDescriptor.AutoCloseInputStream(
+                linkedProvider.openFile(uri, "r")
+            ).use { it.readBytes() }
+            assertArrayEquals(file.readBytes(), actual)
+        } finally {
+            file.delete()
+            stationDir.delete()
+            symlinkFiles.delete()
+            realFiles.delete()
+            tempRoot.delete()
+        }
+    }
+
+    @Test
+    fun symlinkedStationImageInsideArtworkDirectoryIsStillRejected() {
+        val station = station()
+        val tempRoot = java.nio.file.Files.createTempDirectory("art-inner-link-test").toFile()
+        val outside = File(tempRoot, "outside.jpg")
+        writeImage(outside, 563, 512)
+
+        val stationDir = File(context.filesDir.canonicalFile, "station-art").apply { mkdirs() }
+        val link = File(stationDir, "${PlaylistM3uCodec.stableKey(station.channelId)}.jpg")
+        link.delete()
+        java.nio.file.Files.createSymbolicLink(link.toPath(), outside.toPath())
+
+        try {
+            val uri = SessionMetadataComposer(context, AppPreferences(context))
+                .stationArtworkUri(station)
+            assertProviderImageUnavailable(uri)
+        } finally {
+            link.delete()
+            outside.delete()
+            tempRoot.delete()
+        }
+    }
+
     private fun stationUri(station: RadioStation): Uri =
         providerUri("station", PlaylistM3uCodec.stableKey(station.channelId))
 

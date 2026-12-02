@@ -69,7 +69,8 @@ function createFakeClock() {
   };
 }
 
-function bootReceiver() {
+function bootReceiver(options = {}) {
+  const cloneLoads = Boolean(options.cloneLoads);
   const clock = createFakeClock();
   const interceptors = new Map();
   const listeners = new Map();
@@ -122,8 +123,9 @@ function bootReceiver() {
     play() { playerState = 'PLAYING'; },
     load(req) {
       loads.push(req);
+      const delivered = cloneLoads ? JSON.parse(JSON.stringify(req)) : req;
       const interceptor = interceptors.get('LOAD');
-      const result = interceptor ? interceptor(req) : req;
+      const result = interceptor ? interceptor(delivered) : delivered;
       if (result && result.media) {
         mediaInformation = result.media;
       }
@@ -405,4 +407,28 @@ test('CAST-01 sticky clear survives reconnect and distinguishes empty track art 
     artworkExplicitlyCleared: false
   });
   assert.equal(r.elements.get('artImg').src, 'https://cdn.example/track4.jpg');
+});
+
+test('cloned internal reload request preserves ownerSenderId for subsequent track updates', () => {
+  const r = bootReceiver({ cloneLoads: true });
+  r.sendLoad(sampleLoadRequest());
+  assert.equal(r.elements.get('trackTitle').textContent, 'Radio Nova');
+
+  // Reconnect triggers player.load(request); CAF cloning breaks WeakMap identity.
+  r.emit('ERROR');
+  r.clock.advance(2000);
+  assert.equal(r.loads.length, 1);
+
+  // Original owner must still be authorized to push track updates after cloned reload.
+  r.sendTrack('sender-1', {
+    stationId: 'nova',
+    stationName: 'Radio Nova',
+    title: 'After Reconnect',
+    artist: 'Broadcast Artist',
+    artworkUrl: 'https://cdn.example/after.jpg',
+    artworkExplicitlyCleared: false
+  });
+  assert.equal(r.elements.get('trackTitle').textContent, 'After Reconnect');
+  assert.equal(r.elements.get('trackArtist').textContent, 'Broadcast Artist');
+  assert.equal(r.elements.get('artImg').src, 'https://cdn.example/after.jpg');
 });
