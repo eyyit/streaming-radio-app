@@ -1569,7 +1569,8 @@ class PhoneCastResilienceTest {
 
         rig.start()
         rig.listener().onSessionStarted(session, "selected")
-        `when`(session.castDevice).thenReturn(castDevice("group-1"))
+        val groupDevice = castDevice("group-1")
+        `when`(session.castDevice).thenReturn(groupDevice)
         rig.controller.reconcileCurrentSession(PhoneCastController.ReconcileTrigger.ROUTE_CHANGED)
 
         rig.confirmEmptyReceiver(client)
