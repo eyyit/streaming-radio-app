@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "project": "Streaming Radio independent source candidate",
-  "gitHead": "4873d17de56bde10dfdddbf3c9368c20ffd148c6",
+  "gitHead": "3eae1e5b357d3fe2b7ecdc21eda668b19c6565a9",
   "workingTree": "clean",
   "hashAlgorithm": "SHA-256",
   "selfHashExcluded": true,
@@ -1363,7 +1363,7 @@
     {
       "path": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastResilienceTest.kt",
       "size": 81943,
-      "sha256": "37069826b483c93a488987ccdde8eecec7795f5b591f6b6ab91c76e3f137a0a5"
+      "sha256": "828cfa26b93bf7cbfe614ecf1c250574cfe0fe11a9130cc6d6ed9c99baddbf36"
     },
     {
       "path": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastSpeakerCoordinatorTest.kt",
