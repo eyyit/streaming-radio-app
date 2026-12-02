@@ -218,43 +218,26 @@ object StationJson {
             .put("descriptor", feed.descriptor)
 
     private fun decodeStation(record: JSONObject): RadioStation? {
-        val channelId = record.decodedText("channelId")
-            ?: record.decodedText("id")
-            ?: return null
-        val title = record.decodedText("title")
-            ?: record.decodedText("name")
-            ?: return null
-        val streamUri = httpUrlOrNull(
-            record.decodedText("streamUri") ?: record.decodedText("streamUrl")
-        ) ?: return null
+        val channelId = record.decodedText("channelId") ?: return null
+        val title = record.decodedText("title") ?: return null
+        val streamUri = httpUrlOrNull(record.decodedText("streamUri")) ?: return null
 
         return RadioStation(
             channelId = channelId,
             title = title,
             streamUri = streamUri,
-            category = record.decodedText("category") ?: record.decodedText("genre") ?: "",
-            sourceKind = decodeSourceKind(
-                record.decodedText("sourceKind") ?: record.decodedText("source")
-            ),
-            alternateFeeds = decodeFeeds(
-                record.optJSONArray("alternateFeeds") ?: record.optJSONArray("streams")
-            ),
-            artworkLink = httpUrlOrNull(
-                record.decodedText("artworkLink") ?: record.decodedText("logoUrl")
-            ),
-            bundledIcon = record.decodedText("bundledIcon") ?: record.decodedText("logoDrawable")
+            category = record.decodedText("category") ?: "",
+            sourceKind = decodeSourceKind(record.decodedText("sourceKind")),
+            alternateFeeds = decodeFeeds(record.optJSONArray("alternateFeeds")),
+            artworkLink = httpUrlOrNull(record.decodedText("artworkLink")),
+            bundledIcon = record.decodedText("bundledIcon")
         )
     }
 
     private fun decodeSourceKind(value: String?): CatalogSourceKind =
-        when (value?.uppercase()) {
-            "USER_M3U" -> CatalogSourceKind.USER_LIST
-            "RADIO_BROWSER" -> CatalogSourceKind.DIRECTORY
-            "BUNDLED" -> CatalogSourceKind.EMBEDDED
-            else -> CatalogSourceKind.values().firstOrNull {
-                it.name.equals(value, ignoreCase = true)
-            } ?: CatalogSourceKind.EMBEDDED
-        }
+        CatalogSourceKind.values().firstOrNull {
+            it.name.equals(value, ignoreCase = true)
+        } ?: CatalogSourceKind.EMBEDDED
 
     private fun decodeFeeds(array: JSONArray?): List<AudioFeed> {
         if (array == null) {
@@ -271,19 +254,12 @@ object StationJson {
     }
 
     private fun decodeFeed(record: JSONObject): AudioFeed? {
-        val endpointUrl = httpUrlOrNull(
-            record.decodedText("endpointUrl") ?: record.decodedText("url")
-        ) ?: return null
+        val endpointUrl = httpUrlOrNull(record.decodedText("endpointUrl")) ?: return null
 
-        val bitrate = if (record.has("bitrateKbps")) {
-            record.optInt("bitrateKbps", 0)
-        } else {
-            record.optInt("bitrate", 0)
-        }
         return AudioFeed(
             endpointUrl = endpointUrl,
-            bitrateKbps = bitrate.coerceAtLeast(0),
-            descriptor = record.decodedText("descriptor") ?: record.decodedText("label") ?: ""
+            bitrateKbps = record.optInt("bitrateKbps", 0).coerceAtLeast(0),
+            descriptor = record.decodedText("descriptor") ?: ""
         )
     }
 

@@ -1420,7 +1420,7 @@ class StationCatalog internal constructor(
             if (currentFavorites.isNotEmpty()) {
                 currentFavorites
             } else {
-                StationJson.decode(values[KEY_LEGACY_SNAPSHOTS] as? String ?: "[]")
+                decodeLegacySnapshots(values[KEY_LEGACY_SNAPSHOTS] as? String ?: "[]")
             }
         )
         val currentExclusions = StationVisibility.decode(
@@ -1473,6 +1473,47 @@ class StationCatalog internal constructor(
             identities = immutableMap(identities),
             retained = retained
         ))
+    }
+
+    private fun decodeLegacySnapshots(raw: String): List<RadioStation> {
+        val array = try {
+            JSONArray(raw)
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        val result = ArrayList<RadioStation>()
+        for (index in 0 until array.length()) {
+            val record = array.optJSONObject(index) ?: continue
+            val id = (record.opt("id") as? String)?.trim().orEmpty()
+            val name = (record.opt("name") as? String)?.trim().orEmpty()
+            val stream = httpUrlOrNull(record.opt("streamUrl") as? String) ?: continue
+            if (id.isEmpty() || name.isEmpty()) continue
+            val genre = (record.opt("genre") as? String)?.trim().orEmpty()
+            val logo = httpUrlOrNull(record.opt("logoUrl") as? String)
+            val feedsArray = record.optJSONArray("streams")
+            val feeds = ArrayList<AudioFeed>()
+            if (feedsArray != null) {
+                for (feedIndex in 0 until feedsArray.length()) {
+                    val feedObj = feedsArray.optJSONObject(feedIndex) ?: continue
+                    val endpoint = httpUrlOrNull(feedObj.opt("url") as? String) ?: continue
+                    feeds += AudioFeed(
+                        endpointUrl = endpoint,
+                        bitrateKbps = feedObj.optInt("bitrate", 0).coerceAtLeast(0),
+                        descriptor = (feedObj.opt("label") as? String)?.trim().orEmpty()
+                    )
+                }
+            }
+            result += RadioStation(
+                channelId = id,
+                title = name,
+                streamUri = stream,
+                category = genre,
+                sourceKind = CatalogSourceKind.USER_LIST,
+                alternateFeeds = feeds,
+                artworkLink = logo
+            )
+        }
+        return result
     }
 
     private fun decodeSources(raw: String): List<PlaylistSource> {
