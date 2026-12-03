@@ -1,5 +1,6 @@
 package com.impostorlabs.streamingradio.playback
 
+import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import androidx.media3.common.MediaItem
@@ -9,6 +10,8 @@ import com.google.common.collect.ImmutableList
 import com.impostorlabs.streamingradio.data.AppPreferences
 import com.impostorlabs.streamingradio.data.RadioStation
 import com.impostorlabs.streamingradio.data.StationCatalog
+import com.impostorlabs.streamingradio.playback.StreamingRadioService.Companion.CMD_ID_STAR_ADD
+import com.impostorlabs.streamingradio.playback.StreamingRadioService.Companion.CMD_ID_STAR_REMOVE
 import com.impostorlabs.streamingradio.playback.StreamingRadioService.Companion.COLLECTION_PREFIX
 import com.impostorlabs.streamingradio.playback.StreamingRadioService.Companion.PHONE_SELECTION_PREFIX
 import com.impostorlabs.streamingradio.playback.StreamingRadioService.Companion.ROUTE_CATALOG
@@ -22,6 +25,7 @@ import com.impostorlabs.streamingradio.playback.StreamingRadioService.Companion.
 
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class BrowseTreeResolver(
+    private val context: Context,
     private val catalog: StationCatalog,
     private val settings: AppPreferences,
     private val composer: SessionMetadataComposer,
@@ -54,18 +58,39 @@ internal class BrowseTreeResolver(
 
     fun root(): MediaItem = node(ROUTE_HOME)
 
+    fun recentRoot(): MediaItem = node(ROUTE_RECENT_ROOT)
+
     fun rootExtras(): Bundle = Bundle().apply {
         putBoolean("android.media.browse.CONTENT_STYLE_SUPPORTED", true)
         putInt("android.media.browse.CONTENT_STYLE_BROWSABLE_HINT", 1)
         putInt("android.media.browse.CONTENT_STYLE_PLAYABLE_HINT", 1)
-        putBoolean("android.media.browse.SEARCH_SUPPORTED", false)
+        putBoolean("android.media.browse.SEARCH_SUPPORTED", true)
+        putParcelableArrayList(
+            KEY_CUSTOM_BROWSER_ACTION_ROOT_LIST,
+            browseActionsRootList()
+        )
+    }
+
+    private fun browseActionsRootList(): ArrayList<Bundle> {
+        fun actionBundle(id: String, label: String, iconName: String): Bundle = Bundle().apply {
+            putString(KEY_CUSTOM_BROWSER_ACTION_ID, id)
+            putString(KEY_CUSTOM_BROWSER_ACTION_LABEL, label)
+            putString(
+                KEY_CUSTOM_BROWSER_ACTION_ICON_URI,
+                ArtworkContentProvider.drawableContentUri(context, iconName).toString()
+            )
+        }
+        return arrayListOf(
+            actionBundle(CMD_ID_STAR_ADD, "Add to Favorites", "ic_star_outline_aa"),
+            actionBundle(CMD_ID_STAR_REMOVE, "Remove from Favorites", "ic_star_filled_aa")
+        )
     }
 
     fun activeParent(): String {
         val selectedAddress = canonicalParent(settings.activeBrowseParent)
         if (selectedAddress == ROUTE_CURRENT) return ROUTE_CATALOG
-        return selectedAddress.takeIf {
-            collectionAt(it)?.available() == true
+        return selectedAddress.takeIf { address ->
+            collectionAt(address)?.available() == true
         } ?: ROUTE_CATALOG
     }
 
@@ -94,21 +119,42 @@ internal class BrowseTreeResolver(
     fun members(parentId: String): List<RadioStation> =
         collectionAt(canonicalParent(parentId))?.stations() ?: emptyList()
 
+    fun childCount(parentId: String): Int {
+        val address = canonicalParent(parentId)
+        if (address == ROUTE_RECENT_ROOT) {
+            return if (catalog.preferredResumeStation() != null) 1 else 0
+        }
+        if (!knownNode(address)) return 0
+        return childAddresses(address)?.size ?: members(address).size
+    }
+
     fun children(
         parentId: String,
         page: Int,
         pageSize: Int
     ): ImmutableList<MediaItem>? {
         val address = canonicalParent(parentId)
+        if (address == ROUTE_RECENT_ROOT) {
+            if (page < 0 || pageSize <= 0) return ImmutableList.of()
+            val resume = catalog.preferredResumeStation() ?: return ImmutableList.of()
+            val starred = settings.starredIds
+            val list = BrowsePage.map(listOf(resume), page, pageSize) {
+                stationItem(it, activeParent(), starred)
+            }
+            return ImmutableList.copyOf(list)
+        }
         if (!knownNode(address)) return null
         if (page < 0 || pageSize <= 0) return ImmutableList.of()
 
         val folders = childAddresses(address)
         val visibleItems = if (folders != null) {
-            BrowsePage.map(folders, page, pageSize, ::node)
+            val mapper: (String) -> MediaItem =
+                if (isAutomotive && address == ROUTE_LISTS) ::collectionItem else ::node
+            BrowsePage.map(folders, page, pageSize, mapper)
         } else {
+            val starred = settings.starredIds
             BrowsePage.map(members(address), page, pageSize) {
-                stationItem(it, address)
+                stationItem(it, address, starred)
             }
         }
         return ImmutableList.copyOf(visibleItems)
@@ -125,7 +171,8 @@ internal class BrowseTreeResolver(
 
     fun stationItem(
         station: RadioStation,
-        scopeParent: String? = null
+        scopeParent: String? = null,
+        starredIds: Set<String> = settings.starredIds
     ): MediaItem {
         val scope = collectionScope(scopeParent)
         val scopedId = scope?.let {
@@ -135,7 +182,7 @@ internal class BrowseTreeResolver(
         return MediaItem.Builder()
             .setMediaId(scopedId)
             .setUri(station.streamUri)
-            .setMediaMetadata(stationMetadata(station, scope))
+            .setMediaMetadata(stationMetadata(station, scope, starredIds))
             .build()
     }
 
@@ -169,8 +216,11 @@ internal class BrowseTreeResolver(
 
     private fun childAddresses(address: String): List<String>? = when (address) {
         ROUTE_HOME -> if (isAutomotive) AUTOMOTIVE_ROOT else PHONE_ROOT
-        ROUTE_LISTS -> COLLECTION_FOLDERS + catalog.playlists().map {
-            PLAYLIST_PREFIX + Uri.encode(it.id)
+        ROUTE_LISTS -> {
+            val base = if (isAutomotive) AUTOMOTIVE_COLLECTION_FOLDERS else COLLECTION_FOLDERS
+            base + catalog.playlists().map {
+                PLAYLIST_PREFIX + Uri.encode(it.id)
+            }
         }
         ROUTE_CATEGORIES -> catalog.categories().map {
             ROUTE_CATEGORY_PREFIX + Uri.encode(it)
@@ -179,14 +229,34 @@ internal class BrowseTreeResolver(
     }
 
     private fun knownNode(address: String): Boolean =
-        address in FOLDER_TITLES || collectionAt(address)?.available() == true
+        address == ROUTE_RECENT_ROOT ||
+            address in FOLDER_TITLES ||
+            collectionAt(address)?.available() == true
 
     private fun collectionScope(raw: String?): String? =
         raw?.let(::canonicalParent)?.takeIf(::isCollection)
 
-    private fun stationMetadata(station: RadioStation, scope: String?): MediaMetadata {
+    private fun stationMetadata(
+        station: RadioStation,
+        scope: String?,
+        starredIds: Set<String>
+    ): MediaMetadata {
         val composed = composer.composeStationItemMetadata(station, scope?.let(::label))
-        if (!isAutomotive || scope != ROUTE_CURRENT) return composed
+        val isStarred = station.channelId in starredIds
+        val mergedExtras = Bundle(composed.extras ?: Bundle.EMPTY).apply {
+            if (isAutomotive) {
+                putInt("android.media.browse.CONTENT_STYLE_SINGLE_ITEM_HINT", 1)
+            }
+            putStringArrayList(
+                KEY_CUSTOM_BROWSER_ACTION_ID_LIST,
+                arrayListOf(if (isStarred) CMD_ID_STAR_REMOVE else CMD_ID_STAR_ADD)
+            )
+        }
+        if (!isAutomotive) {
+            return composed.buildUpon()
+                .setExtras(mergedExtras)
+                .build()
+        }
 
         return composed.buildUpon()
             .setTitle(station.title)
@@ -196,6 +266,23 @@ internal class BrowseTreeResolver(
             .setAlbumTitle(null)
             .setSubtitle(null)
             .setDescription(null)
+            .setExtras(mergedExtras)
+            .build()
+    }
+
+    private fun collectionItem(address: String): MediaItem {
+        val title = label(address)
+        val metadata = MediaMetadata.Builder()
+            .setTitle(title)
+            .setDisplayTitle(title)
+            .setIsBrowsable(false)
+            .setIsPlayable(true)
+            .setMediaType(MediaMetadata.MEDIA_TYPE_PLAYLIST)
+            .setExtras(Bundle())
+            .build()
+        return MediaItem.Builder()
+            .setMediaId(address)
+            .setMediaMetadata(metadata)
             .build()
     }
 
@@ -232,6 +319,17 @@ internal class BrowseTreeResolver(
 
     private companion object {
         const val PLAYLIST_PREFIX = "/playlist/"
+        const val ROUTE_RECENT_ROOT = "/recent-resume"
+        const val KEY_CUSTOM_BROWSER_ACTION_ROOT_LIST =
+            "androidx.media.utils.extras.CUSTOM_BROWSER_ACTION_ROOT_LIST"
+        const val KEY_CUSTOM_BROWSER_ACTION_ID_LIST =
+            "androidx.media.utils.extras.CUSTOM_BROWSER_ACTION_ID_LIST"
+        const val KEY_CUSTOM_BROWSER_ACTION_ID =
+            "androidx.media.utils.extras.KEY_CUSTOM_BROWSER_ACTION_ID"
+        const val KEY_CUSTOM_BROWSER_ACTION_LABEL =
+            "androidx.media.utils.extras.KEY_CUSTOM_BROWSER_ACTION_LABEL"
+        const val KEY_CUSTOM_BROWSER_ACTION_ICON_URI =
+            "androidx.media.utils.extras.KEY_CUSTOM_BROWSER_ACTION_ICON_URI"
 
         val SELECTION_PREFIXES = listOf(PHONE_SELECTION_PREFIX, COLLECTION_PREFIX)
         val ENCODED_PATH_PREFIXES = listOf(ROUTE_CATEGORY_PREFIX, PLAYLIST_PREFIX)
@@ -239,16 +337,20 @@ internal class BrowseTreeResolver(
         val FOLDER_TITLES = mapOf(
             ROUTE_HOME to "Streaming Radio",
             ROUTE_LISTS to "Playlists",
-            ROUTE_CATEGORIES to "Categories"
+            ROUTE_CATEGORIES to "Categories",
+            ROUTE_RECENT_ROOT to "Recent"
         )
 
         val AUTOMOTIVE_ROOT = listOf(ROUTE_CURRENT, ROUTE_LISTS)
         val PHONE_ROOT = listOf(
             ROUTE_STARRED,
             ROUTE_CATALOG,
-            ROUTE_LISTS,
             ROUTE_HISTORY,
             ROUTE_CATEGORIES
+        )
+        val AUTOMOTIVE_COLLECTION_FOLDERS = listOf(
+            ROUTE_CATALOG,
+            ROUTE_STARRED
         )
         val COLLECTION_FOLDERS = listOf(
             ROUTE_CATALOG,

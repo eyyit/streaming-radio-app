@@ -28,8 +28,10 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
+import android.widget.Toast
 import androidx.annotation.VisibleForTesting
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -51,6 +53,7 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.CommandButton
 import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaLibraryService.LibraryParams
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
@@ -63,10 +66,12 @@ import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.impostorlabs.streamingradio.BuildConfig
+import com.impostorlabs.streamingradio.R
 import com.impostorlabs.streamingradio.StreamingRadioApp
 import com.impostorlabs.streamingradio.data.AppPreferences
 import com.impostorlabs.streamingradio.data.CatalogLimits
 import com.impostorlabs.streamingradio.data.PlaybackDurationTracker
+import com.impostorlabs.streamingradio.data.QueuePlayMode
 import com.impostorlabs.streamingradio.data.RadioStation
 import com.impostorlabs.streamingradio.data.StationCatalog
 import com.impostorlabs.streamingradio.data.StreamBufferTier
@@ -83,6 +88,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -119,9 +127,13 @@ class StreamingRadioService : MediaLibraryService() {
     private var playlistSyncJob: Job? = null
     private var catalogObservationJob: Job? = null
     private var artworkObservationJob: Job? = null
+    private var sessionStateObservationJob: Job? = null
     private var artworkBatchJob: Job? = null
     private var checkpointJob: Job? = null
+    private var connectingGraceJob: Job? = null
     private var artworkRequests: Channel<Unit>? = null
+    private var pausedAtElapsedMs: Long? = null
+    private var lastTransportPhase: ConnectionPhase = ConnectionPhase.IDLE
 
     private val durationTracker = PlaybackDurationTracker(
         onAccumulated = { channelId, deltaMs ->
@@ -187,6 +199,7 @@ class StreamingRadioService : MediaLibraryService() {
         publishTransport(player)
 
         startArtworkObservation()
+        startSessionStateObservation()
         startPreferenceObservation()
         startCatalogObservation()
         restartPlaylistSynchronization()
@@ -221,8 +234,12 @@ class StreamingRadioService : MediaLibraryService() {
         artworkBatchJob = null
         artworkObservationJob?.cancel()
         artworkObservationJob = null
+        sessionStateObservationJob?.cancel()
+        sessionStateObservationJob = null
         checkpointJob?.cancel()
         checkpointJob = null
+        connectingGraceJob?.cancel()
+        connectingGraceJob = null
         playlistSyncJob?.cancel()
         playlistSyncJob = null
         catalogObservationJob?.cancel()
@@ -290,6 +307,8 @@ class StreamingRadioService : MediaLibraryService() {
                 tier.initialPlayMs,
                 tier.rebufferPlayMs
             )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .setTargetBufferBytes(C.LENGTH_UNSET)
             .build()
         val retryPolicy = LiveStreamRetryPolicy {
             recovery?.isKnownOffline == true
@@ -305,12 +324,20 @@ class StreamingRadioService : MediaLibraryService() {
             .setMediaSourceFactory(RoutingMediaSourceFactory(this, retryPolicy))
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
             .apply {
-                pauseAtEndOfMediaItems = !BuildConfig.IS_AUTOMOTIVE
+                pauseAtEndOfMediaItems = shouldPauseAtEndOfMediaItems()
                 shuffleModeEnabled = false
                 repeatMode = Player.REPEAT_MODE_OFF
             }
+    }
+
+    private fun shouldPauseAtEndOfMediaItems(): Boolean {
+        val effectiveMode = settings?.let {
+            it.playMode.effective(it.mostListenedModeEnabled)
+        }
+        return !BuildConfig.IS_AUTOMOTIVE || effectiveMode == QueuePlayMode.SHUFFLE
     }
 
     @androidx.annotation.OptIn(UnstableApi::class)
@@ -320,6 +347,10 @@ class StreamingRadioService : MediaLibraryService() {
     ) : MediaSource.Factory {
         private val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(StationCatalog.HTTP_AGENT)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(HTTP_CONNECT_TIMEOUT_MS)
+            .setReadTimeoutMs(HTTP_READ_TIMEOUT_MS)
+            .setKeepPostFor302Redirects(false)
         private val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
         private val ordinaryFactory = DefaultMediaSourceFactory(dataSourceFactory)
             .setLoadErrorHandlingPolicy(retryPolicy)
@@ -452,6 +483,7 @@ class StreamingRadioService : MediaLibraryService() {
     @androidx.annotation.OptIn(UnstableApi::class)
     private fun resolver(): BrowseTreeResolver =
         BrowseTreeResolver(
+            this,
             checkNotNull(catalog) { "Station catalog is not bound" },
             checkNotNull(settings) { "Preferences are not bound" },
             checkNotNull(composer) { "Metadata composer is not bound" },
@@ -608,7 +640,7 @@ class StreamingRadioService : MediaLibraryService() {
         }
 
         val targetStation = members.firstOrNull { it.channelId == target } ?: return false
-        val requestedPlayback = player.playWhenReady
+        val requestedPlayback = if (BuildConfig.IS_AUTOMOTIVE) true else player.playWhenReady
         val loadedIndex = (0 until player.mediaItemCount).firstOrNull { index ->
             RadioStation.parseChannelId(player.getMediaItemAt(index).mediaId) == target
         }
@@ -911,6 +943,25 @@ class StreamingRadioService : MediaLibraryService() {
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (stopped) return
+            if (!playWhenReady) {
+                pausedAtElapsedMs = SystemClock.elapsedRealtime()
+            } else {
+                val pausedAt = pausedAtElapsedMs
+                pausedAtElapsedMs = null
+                val player = engine
+                if (
+                    pausedAt != null &&
+                    SystemClock.elapsedRealtime() - pausedAt >= STALE_RESUME_MS &&
+                    player != null &&
+                    player.currentMediaItem != null &&
+                    player.playbackState == Player.STATE_READY &&
+                    !rejoiningPhoneStream
+                ) {
+                    player.stop()
+                    player.seekToDefaultPosition(player.currentMediaItemIndex)
+                    player.prepare()
+                }
+            }
             if (
                 recovery == null &&
                 !BuildConfig.IS_AUTOMOTIVE &&
@@ -965,11 +1016,20 @@ class StreamingRadioService : MediaLibraryService() {
 
     private fun publishTransport(player: Player) {
         if (stopped) return
-        val phase = when {
+        val rawPhase = when {
             player.playerError != null -> ConnectionPhase.ERROR
             player.playbackState == Player.STATE_BUFFERING -> ConnectionPhase.CONNECTING
             player.playbackState == Player.STATE_READY -> ConnectionPhase.LIVE
             else -> ConnectionPhase.IDLE
+        }
+        val phase = if (rawPhase == ConnectionPhase.CONNECTING && lastTransportPhase == ConnectionPhase.LIVE && player.playWhenReady) {
+            armConnectingGrace(player)
+            ConnectionPhase.LIVE
+        } else {
+            connectingGraceJob?.cancel()
+            connectingGraceJob = null
+            lastTransportPhase = rawPhase
+            rawPhase
         }
         LivePlaybackHub.dispatch(
             PlaybackSignal.TransportUpdated(
@@ -978,6 +1038,29 @@ class StreamingRadioService : MediaLibraryService() {
                 phase = phase
             )
         )
+    }
+
+    private fun armConnectingGrace(player: Player) {
+        if (connectingGraceJob?.isActive == true) return
+        val tier = StreamBufferTier.TIERS[
+            (settings?.bufferTierIndex ?: StreamBufferTier.DEFAULT_TIER)
+                .coerceIn(StreamBufferTier.TIERS.indices)
+        ]
+        val graceMs = tier.initialPlayMs.toLong() + CONNECTING_GRACE_EXTRA_MS
+        connectingGraceJob = serviceScope.launch {
+            delay(graceMs)
+            if (stopped || engine !== player) return@launch
+            if (player.playbackState == Player.STATE_BUFFERING && player.playWhenReady) {
+                lastTransportPhase = ConnectionPhase.CONNECTING
+                LivePlaybackHub.dispatch(
+                    PlaybackSignal.TransportUpdated(
+                        requested = player.playWhenReady,
+                        audible = player.isPlaying,
+                        phase = ConnectionPhase.CONNECTING
+                    )
+                )
+            }
+        }
     }
 
     @androidx.annotation.OptIn(UnstableApi::class)
@@ -1067,13 +1150,28 @@ class StreamingRadioService : MediaLibraryService() {
                 AppPreferences.KEY_MOST_LISTENED_ENABLED -> {
                     traversal.invalidateOrder()
                     engine?.shuffleModeEnabled = false
+                    engine?.pauseAtEndOfMediaItems = shouldPauseAtEndOfMediaItems()
                 }
             }
-            if (key?.startsWith("custom_art_") == true) {
+            if (key?.startsWith("custom_art_") == true || key == "station_artwork_revision") {
                 coordinatorIfAvailable()?.artworkPreferenceChanged()
             }
         } finally {
             scheduleQueueRefresh()
+        }
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun startSessionStateObservation() {
+        sessionStateObservationJob?.cancel()
+        sessionStateObservationJob = serviceScope.launch {
+            LivePlaybackHub.session
+                .map { it.isArtworkPending() }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    if (!stopped) refreshSessionCommands()
+                }
         }
     }
 
@@ -1096,12 +1194,15 @@ class StreamingRadioService : MediaLibraryService() {
         val stationCatalog = catalog ?: return
         playlistSyncJob?.cancel()
         playlistSyncJob = serviceScope.launch {
-            try {
-                stationCatalog.syncRemotePlaylists()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                Log.w(LOG_TAG, "Playlist synchronization failed; retaining cached stations.", failure)
+            while (isActive && !stopped) {
+                try {
+                    stationCatalog.syncRemotePlaylists()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    Log.w(LOG_TAG, "Playlist synchronization failed; retaining cached stations.", failure)
+                }
+                delay(PERIODIC_PLAYLIST_SYNC_MS)
             }
         }
     }
@@ -1230,13 +1331,37 @@ class StreamingRadioService : MediaLibraryService() {
         val requests = Channel<Unit>(Channel.CONFLATED)
         artworkRequests = requests
         artworkObservationJob = serviceScope.launch {
+            var runningCandidateIds: Set<String> = emptySet()
+            var hasRunOnce = false
             for (request in requests) {
-                artworkBatchJob?.cancelAndJoin()
-                artworkBatchJob = null
-                if (stopped || settings?.onlineArtworkEnabled != true) continue
+                if (hasRunOnce) {
+                    // Let station-switch cube transitions settle before starting/restarting preload.
+                    delay(450L)
+                }
+                if (stopped || settings?.onlineArtworkEnabled != true) {
+                    artworkBatchJob?.cancelAndJoin()
+                    artworkBatchJob = null
+                    runningCandidateIds = emptySet()
+                    continue
+                }
 
                 val candidates = artworkCandidates()
-                if (candidates.isEmpty()) continue
+                if (candidates.isEmpty()) {
+                    artworkBatchJob?.cancelAndJoin()
+                    artworkBatchJob = null
+                    runningCandidateIds = emptySet()
+                    continue
+                }
+                val candidateIds = candidates.mapTo(linkedSetOf()) { it.channelId }
+                // Keep an already-running preload batch alive when all requested stations are
+                // already included, so station changes do not abort ongoing logo discovery.
+                if (artworkBatchJob?.isActive == true && candidateIds.all { it in runningCandidateIds }) {
+                    continue
+                }
+                artworkBatchJob?.cancelAndJoin()
+                artworkBatchJob = null
+                runningCandidateIds = candidateIds
+                hasRunOnce = true
                 artworkBatchJob = launch {
                     try {
                         StationArtworkStore.preload(
@@ -1265,6 +1390,10 @@ class StreamingRadioService : MediaLibraryService() {
                         throw cancelled
                     } catch (failure: Exception) {
                         Log.w(LOG_TAG, "Station artwork preparation failed.", failure)
+                    } finally {
+                        if (runningCandidateIds === candidateIds) {
+                            runningCandidateIds = emptySet()
+                        }
                     }
                 }
             }
@@ -1397,7 +1526,8 @@ class StreamingRadioService : MediaLibraryService() {
 
     @androidx.annotation.OptIn(UnstableApi::class)
     private fun sessionCommands(
-        access: MediaControllerAccessPolicy.Access
+        access: MediaControllerAccessPolicy.Access,
+        isNotification: Boolean = false
     ): SessionCommands {
         if (!access.controlPlayback) return SessionCommands.EMPTY
         val builder =
@@ -1409,18 +1539,29 @@ class StreamingRadioService : MediaLibraryService() {
             builder.add(SessionCommand(CMD_ID_STAR_ADD, Bundle.EMPTY))
             builder.add(SessionCommand(CMD_ID_STAR_REMOVE, Bundle.EMPTY))
         }
-        if (access.refreshArtwork) builder.add(CMD_REFRESH_ARTWORK)
+        if (access.refreshArtwork && (!isNotification || BuildConfig.IS_AUTOMOTIVE)) {
+            builder.add(CMD_REFRESH_ARTWORK)
+        }
         return builder.build()
     }
 
     @androidx.annotation.OptIn(UnstableApi::class)
     private fun playerCommands(
-        access: MediaControllerAccessPolicy.Access
+        access: MediaControllerAccessPolicy.Access,
+        isNotification: Boolean = false
     ): Player.Commands =
         if (access.controlPlayback) {
             MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
                 .buildUpon()
                 .remove(Player.COMMAND_SET_SHUFFLE_MODE)
+                .apply {
+                    if (isNotification && !BuildConfig.IS_AUTOMOTIVE) {
+                        remove(Player.COMMAND_SEEK_BACK)
+                        remove(Player.COMMAND_SEEK_FORWARD)
+                        remove(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+                        remove(Player.COMMAND_SEEK_TO_DEFAULT_POSITION)
+                    }
+                }
                 .build()
         } else {
             Player.Commands.EMPTY
@@ -1434,26 +1575,89 @@ class StreamingRadioService : MediaLibraryService() {
             preferences?.starredIds?.contains(selectedId) == true
         val mode = preferences?.let {
             it.playMode.effective(it.mostListenedModeEnabled)
+        } ?: QueuePlayMode.SAVED_ORDER
+
+        val actions = NativeSessionControls.playerActions(
+            automotive = BuildConfig.IS_AUTOMOTIVE,
+            artworkEnabled = preferences?.onlineArtworkEnabled != false,
+            diagnosticMode = false
+        )
+
+        val buttons = ArrayList<CommandButton>(actions.size)
+        for (action in actions) {
+            when (action) {
+                NativeSessionControls.PlayerAction.FAVORITE -> {
+                    val compatIcon = if (starred) {
+                        CommandButton.ICON_HEART_FILLED
+                    } else {
+                        CommandButton.ICON_HEART_UNFILLED
+                    }
+                    buttons += CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+                        .setDisplayName(if (starred) "Remove from Favorites" else "Add to Favorites")
+                        .setSessionCommand(SessionCommand(CMD_ID_STAR_TOGGLE, Bundle.EMPTY))
+                        .setCustomIconResId(
+                            if (starred) R.drawable.ic_star_filled_aa
+                            else R.drawable.ic_star_outline_aa
+                        )
+                        .setExtras(
+                            Bundle().apply {
+                                putInt(
+                                    MediaConstants.EXTRAS_KEY_COMMAND_BUTTON_ICON_COMPAT,
+                                    compatIcon
+                                )
+                            }
+                        )
+                        .setEnabled(true)
+                        .build()
+                }
+
+                NativeSessionControls.PlayerAction.SHUFFLE -> {
+                    val iconRes = if (BuildConfig.IS_AUTOMOTIVE) {
+                        when (mode) {
+                            QueuePlayMode.SHUFFLE -> R.drawable.ic_play_mode_shuffle_aa
+                            QueuePlayMode.MOST_LISTENED -> R.drawable.ic_play_mode_most_listened_aa
+                            QueuePlayMode.SAVED_ORDER -> R.drawable.ic_play_mode_ordered_aa
+                        }
+                    } else {
+                        when (mode) {
+                            QueuePlayMode.SHUFFLE -> R.drawable.ic_session_shuffle_on
+                            QueuePlayMode.MOST_LISTENED -> R.drawable.ic_play_mode_most_listened_aa
+                            QueuePlayMode.SAVED_ORDER -> R.drawable.ic_session_shuffle_off
+                        }
+                    }
+                    buttons += CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+                        .setDisplayName("Play mode: ${mode.label}")
+                        .setSessionCommand(SessionCommand(CMD_ID_MODE_CYCLE, Bundle.EMPTY))
+                        .setCustomIconResId(iconRes)
+                        .setEnabled(true)
+                        .build()
+                }
+
+                NativeSessionControls.PlayerAction.TRACK_ART -> {
+                    val snapshot = LivePlaybackHub.snapshot()
+                    buttons += CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+                        .setDisplayName(
+                            if (snapshot.isArtworkPending()) "Finding track art…"
+                            else "Find track art"
+                        )
+                        .setSessionCommand(CMD_REFRESH_ARTWORK)
+                        .setCustomIconResId(R.drawable.ic_artwork_refresh)
+                        .setExtras(
+                            Bundle().apply {
+                                selectedId?.let {
+                                    putString("channelId", it)
+                                    putString("stationId", it)
+                                }
+                            }
+                        )
+                        .setEnabled(true)
+                        .build()
+                }
+
+                NativeSessionControls.PlayerAction.DIAGNOSTIC -> Unit
+            }
         }
-        val shuffle = mode?.storageKey == "shuffle"
-
-        val favoriteButton = CommandButton.Builder(
-            if (starred) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED
-        )
-            .setDisplayName(if (starred) "Remove from Favorites" else "Add to Favorites")
-            .setSessionCommand(SessionCommand(CMD_ID_STAR_TOGGLE, Bundle.EMPTY))
-            .setEnabled(true)
-            .build()
-
-        val modeButton = CommandButton.Builder(
-            if (shuffle) CommandButton.ICON_SHUFFLE_ON else CommandButton.ICON_SHUFFLE_OFF
-        )
-            .setDisplayName("Play mode: ${mode?.label ?: "Saved order"}")
-            .setSessionCommand(SessionCommand(CMD_ID_MODE_CYCLE, Bundle.EMPTY))
-            .setEnabled(true)
-            .build()
-
-        return listOf(favoriteButton, modeButton)
+        return buttons
     }
 
     @androidx.annotation.OptIn(UnstableApi::class)
@@ -1463,10 +1667,11 @@ class StreamingRadioService : MediaLibraryService() {
         session.setCustomLayout(transportButtons())
         for (controller in session.connectedControllers.toList()) {
             val access = controllerAccess(controller)
+            val isNotification = session.isMediaNotificationController(controller)
             session.setAvailableCommands(
                 controller,
-                sessionCommands(access),
-                playerCommands(access)
+                sessionCommands(access, isNotification),
+                playerCommands(access, isNotification)
             )
         }
     }
@@ -1495,24 +1700,49 @@ class StreamingRadioService : MediaLibraryService() {
                 if (preferences == null || stopped) {
                     SessionResult(SessionError.ERROR_INVALID_STATE)
                 } else {
-                    preferences.cyclePlayMode()
+                    val newMode = preferences.cyclePlayMode()
                     engine?.shuffleModeEnabled = false
+                    engine?.pauseAtEndOfMediaItems = shouldPauseAtEndOfMediaItems()
                     traversal.invalidateOrder()
                     refreshQueueAroundCurrent()
                     refreshSessionCommands()
                     publishBrowseChanges()
+                    if (BuildConfig.IS_AUTOMOTIVE) {
+                        showFeedbackToast("Play mode: ${newMode.label}")
+                    }
                     SessionResult(SessionResult.RESULT_SUCCESS)
                 }
             }
             CMD_REFRESH_ARTWORK.customAction -> {
-                val refreshed = coordinatorIfAvailable()?.refreshArtwork() == true
-                SessionResult(
-                    if (refreshed) {
-                        SessionResult.RESULT_SUCCESS
-                    } else {
-                        SessionError.ERROR_INVALID_STATE
+                val preferences = settings
+                val requestedChannel = args.getString("channelId") ?: args.getString("stationId")
+                val activeChannel = currentStation()?.channelId
+                if (preferences?.onlineArtworkEnabled == false) {
+                    if (BuildConfig.IS_AUTOMOTIVE) {
+                        showFeedbackToast("Online artwork is off")
                     }
-                )
+                    SessionResult(SessionError.ERROR_INVALID_STATE)
+                } else if (requestedChannel != null && activeChannel != null && requestedChannel != activeChannel) {
+                    if (BuildConfig.IS_AUTOMOTIVE) {
+                        showFeedbackToast("Station changed")
+                    }
+                    SessionResult(SessionError.ERROR_INVALID_STATE)
+                } else {
+                    val refreshed = coordinatorIfAvailable()?.refreshArtwork() == true
+                    if (BuildConfig.IS_AUTOMOTIVE) {
+                        showFeedbackToast(
+                            if (refreshed) "Finding track art…"
+                            else "No track information for artwork"
+                        )
+                    }
+                    SessionResult(
+                        if (refreshed) {
+                            SessionResult.RESULT_SUCCESS
+                        } else {
+                            SessionError.ERROR_INVALID_STATE
+                        }
+                    )
+                }
             }
             else -> SessionResult(SessionError.ERROR_NOT_SUPPORTED)
         }
@@ -1522,9 +1752,12 @@ class StreamingRadioService : MediaLibraryService() {
         if (stopped) return SessionResult(SessionError.ERROR_INVALID_STATE)
         val stationCatalog = catalog ?: return SessionResult(SessionError.ERROR_BAD_VALUE)
         val preferences = settings ?: return SessionResult(SessionError.ERROR_BAD_VALUE)
+        val customBrowseMediaId = args.getString(KEY_CUSTOM_BROWSER_ACTION_MEDIA_ITEM_ID)
         val channelId = args.getString("channelId")
         val mediaId = args.getString("mediaId")
         val station = when {
+            customBrowseMediaId != null ->
+                stationForMediaId(resolver().canonicalParent(customBrowseMediaId))
             channelId != null -> {
                 if (channelId.isBlank() || channelId.length > CatalogLimits.MAX_ID) {
                     null
@@ -1532,14 +1765,19 @@ class StreamingRadioService : MediaLibraryService() {
                     validStation(stationCatalog.findById(channelId))
                 }
             }
-            mediaId != null -> validStation(stationCatalog.findByMediaId(mediaId))
+            mediaId != null -> stationForMediaId(resolver().canonicalParent(mediaId))
             else -> currentStation()
         } ?: return SessionResult(SessionError.ERROR_BAD_VALUE)
 
         when (action) {
             CMD_ID_STAR_TOGGLE -> preferences.toggleStar(station.channelId)
-            CMD_ID_STAR_ADD ->
+            CMD_ID_STAR_ADD -> {
                 preferences.starredIds = preferences.starredIds + station.channelId
+                val currentOrder = preferences.presetOrder
+                if (currentOrder.isNotEmpty() && station.channelId !in currentOrder) {
+                    preferences.presetOrder = currentOrder + station.channelId
+                }
+            }
             CMD_ID_STAR_REMOVE ->
                 preferences.starredIds = preferences.starredIds - station.channelId
         }
@@ -1548,17 +1786,45 @@ class StreamingRadioService : MediaLibraryService() {
         return SessionResult(SessionResult.RESULT_SUCCESS)
     }
 
+    private fun showFeedbackToast(message: String) {
+        runCatching {
+            Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     @androidx.annotation.OptIn(UnstableApi::class)
     private fun publishBrowseChanges() {
         if (stopped || !libraryDependenciesAvailable()) return
         val session = librarySession ?: return
-        val snapshot = subscriptions.map { (browser, parents) -> browser to parents.toList() }
         val tree = resolver()
-        for ((browser, parents) in snapshot) {
+        val styleParams = LibraryParams.Builder().setExtras(tree.rootExtras()).build()
+        val defaultParents = buildSet {
+            add(ROUTE_HOME)
+            add(ROUTE_CURRENT)
+            add(ROUTE_STARRED)
+            add(ROUTE_CATALOG)
+            add(ROUTE_LISTS)
+            add(ROUTE_HISTORY)
+            add(ROUTE_CATEGORIES)
+            add(tree.activeParent())
+        }
+        val targets = LinkedHashMap<MediaSession.ControllerInfo, MutableSet<String>>()
+        for ((browser, parents) in subscriptions) {
+            if (parents.isNotEmpty()) {
+                targets.getOrPut(browser) { LinkedHashSet() }.addAll(parents)
+            }
+        }
+        for (controller in session.connectedControllers.toList()) {
+            if (controller !in targets) {
+                targets[controller] = LinkedHashSet(defaultParents)
+            }
+        }
+        val itemCounts = HashMap<String, Int>()
+        for ((browser, parents) in targets) {
             if (!controllerAccess(browser).controlPlayback) continue
             for (parent in parents) {
-                val count = tree.children(parent, 0, Int.MAX_VALUE)?.size ?: 0
-                session.notifyChildrenChanged(browser, parent, count, null)
+                val count = itemCounts.getOrPut(parent) { tree.childCount(parent) }
+                session.notifyChildrenChanged(browser, parent, count, styleParams)
             }
         }
     }
@@ -1574,9 +1840,10 @@ class StreamingRadioService : MediaLibraryService() {
                 if (stopped || !access.controlPlayback) {
                     return MediaSession.ConnectionResult.reject()
                 }
+                val isNotification = session.isMediaNotificationController(controller)
                 return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-                    .setAvailableSessionCommands(sessionCommands(access))
-                    .setAvailablePlayerCommands(playerCommands(access))
+                    .setAvailableSessionCommands(sessionCommands(access, isNotification))
+                    .setAvailablePlayerCommands(playerCommands(access, isNotification))
                     .setCustomLayout(transportButtons())
                     .build()
             }
@@ -1627,8 +1894,51 @@ class StreamingRadioService : MediaLibraryService() {
                     return libraryError(SessionError.ERROR_PERMISSION_DENIED)
                 }
                 val tree = resolver()
+                if (params?.isRecent == true) {
+                    val recentParams = LibraryParams.Builder()
+                        .setRecent(true)
+                        .setExtras(tree.rootExtras())
+                        .build()
+                    return Futures.immediateFuture(LibraryResult.ofItem(tree.recentRoot(), recentParams))
+                }
                 val rootParams = LibraryParams.Builder().setExtras(tree.rootExtras()).build()
                 return Futures.immediateFuture(LibraryResult.ofItem(tree.root(), rootParams))
+            }
+
+            override fun onSearch(
+                session: MediaLibrarySession,
+                browser: MediaSession.ControllerInfo,
+                query: String,
+                params: LibraryParams?
+            ): ListenableFuture<LibraryResult<Void>> {
+                if (stopped || !controllerAccess(browser).controlPlayback) {
+                    return libraryError(SessionError.ERROR_PERMISSION_DENIED)
+                }
+                val matches = catalog?.search(query).orEmpty()
+                session.notifySearchResultChanged(browser, query, matches.size, params)
+                return Futures.immediateFuture(LibraryResult.ofVoid())
+            }
+
+            override fun onGetSearchResult(
+                session: MediaLibrarySession,
+                browser: MediaSession.ControllerInfo,
+                query: String,
+                page: Int,
+                pageSize: Int,
+                params: LibraryParams?
+            ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+                if (stopped || !controllerAccess(browser).controlPlayback) {
+                    return libraryError(SessionError.ERROR_PERMISSION_DENIED)
+                }
+                if (page < 0 || pageSize <= 0) {
+                    return libraryError(SessionError.ERROR_BAD_VALUE)
+                }
+                val tree = resolver()
+                val matches = catalog?.search(query).orEmpty()
+                val items = BrowsePage.map(matches, page, pageSize) { station ->
+                    tree.stationItem(station, ROUTE_CATALOG)
+                }
+                return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(items), params))
             }
 
             override fun onGetItem(
@@ -1828,12 +2138,25 @@ class StreamingRadioService : MediaLibraryService() {
             val members = tree.members(parent)
             val selected = members.firstOrNull { it.channelId == loadedChannel }
                 ?: members.firstOrNull()
-                ?: throw IllegalArgumentException("The collection is empty")
+                ?: run {
+                    if (BuildConfig.IS_AUTOMOTIVE) {
+                        showFeedbackToast("${tree.label(parent)} has no stations")
+                    }
+                    throw IllegalArgumentException("The collection is empty")
+                }
             val activeParent = activateCollection(parent)
             return selectionQueue(selected, activeParent, C.TIME_UNSET)
         }
 
         val selected = stationForMediaId(canonicalId)
+            ?: request.requestMetadata.searchQuery?.takeIf { it.isNotBlank() }?.let { query ->
+                catalog?.search(query)?.firstOrNull()?.let(::validStation)
+            }
+            ?: if (canonicalId.isBlank() && request.requestMetadata.searchQuery.isNullOrBlank()) {
+                validStation(catalog?.preferredResumeStation())
+            } else {
+                null
+            }
             ?: throw IllegalArgumentException("Unknown station")
         val clickedParent = RadioStation.extractScopeParent(request.mediaId)
             ?.let { tree.canonicalParent(it) }
@@ -1981,8 +2304,15 @@ class StreamingRadioService : MediaLibraryService() {
 
         private const val ARTWORK_BATCH_SIZE: Int = 128
         private const val LISTENING_CHECKPOINT_MS: Long = 60_000L
+        private const val PERIODIC_PLAYLIST_SYNC_MS: Long = 60_000L
+        private const val STALE_RESUME_MS: Long = 10_000L
+        private const val CONNECTING_GRACE_EXTRA_MS: Long = 2_000L
+        private const val HTTP_CONNECT_TIMEOUT_MS: Int = 15_000
+        private const val HTTP_READ_TIMEOUT_MS: Int = 20_000
         private const val NAVIGATION_PREFERENCES: String = "station_navigation"
         private const val NAVIGATION_STATE: String = "state"
+        private const val KEY_CUSTOM_BROWSER_ACTION_MEDIA_ITEM_ID: String =
+            "androidx.media.utils.extras.KEY_CUSTOM_BROWSER_ACTION_MEDIA_ITEM_ID"
         private const val LOG_TAG: String = "StreamingRadioService"
     }
 }

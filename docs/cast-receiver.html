@@ -343,7 +343,8 @@
         freshAudioAfter: 10000,
         bufferingStallMs: 25000,
         playheadCheckIntervalMs: 10000,
-        playheadStallChecks: 2
+        playheadStallChecks: 2,
+        senderDisconnectGraceMs: 15000
       });
       const phase = Object.freeze({
         empty: "empty",
@@ -360,6 +361,7 @@
         phase: phase.empty,
         request: null,
         ownerSenderId: "",
+        ownerToken: "",
         artworkCleared: false,
         station: "",
         stationName: "",
@@ -375,7 +377,8 @@
         playheadWatchdog: null,
         lastObservedTimeSec: null,
         stagnantPlayheadChecks: 0,
-        pendingInternalLoad: null
+        pendingInternalLoad: null,
+        senderDisconnectTimer: null
       };
       const issuedLoads = new WeakMap();
       const metadataSenders = new Set();
@@ -620,6 +623,34 @@
         }, timing.playheadCheckIntervalMs);
       }
 
+      function disarmSenderDisconnect() {
+        if (session.senderDisconnectTimer !== null) {
+          clearTimeout(session.senderDisconnectTimer);
+          session.senderDisconnectTimer = null;
+        }
+      }
+
+      function isSenderConnected(senderId) {
+        if (!senderId || !receiver.getSenders) return false;
+        const roster = receiver.getSenders();
+        return Array.isArray(roster) &&
+          roster.some(sender => sender && sender.senderId === senderId);
+      }
+
+      function armSenderDisconnect() {
+        disarmSenderDisconnect();
+        const handle = setTimeout(() => {
+          if (session.senderDisconnectTimer !== handle) return;
+          session.senderDisconnectTimer = null;
+          if (session.ownerSenderId && isSenderConnected(session.ownerSenderId)) {
+            disconnectedSenders.delete(session.ownerSenderId);
+            return;
+          }
+          if (metadataSenders.size === 0) clearTrack();
+        }, timing.senderDisconnectGraceMs);
+        session.senderDisconnectTimer = handle;
+      }
+
       function retireWork() {
         disarm("wakeup");
         disarm("probation");
@@ -733,6 +764,7 @@
           session.pendingInternalLoad = null;
           if (internalRevision !== session.revision || isSuspended()) return null;
         } else {
+          disarmSenderDisconnect();
           retireWork();
           session.attempts = 0;
           session.suspendedSince = null;
@@ -751,6 +783,11 @@
 
         const media = request.media;
         const custom = media.customData || {};
+        if (!internal) {
+          session.ownerToken = typeof custom.ownerToken === "string" && custom.ownerToken.trim().length >= 16
+            ? custom.ownerToken.trim() : "";
+        }
+        if (owns(custom, "ownerToken")) delete custom.ownerToken;
         sanitizeImages(media);
         if (!internal) {
           if (custom.artworkExplicitlyCleared === true ||
@@ -892,9 +929,11 @@
       function resetSession() {
         // STOP/shutdown/media removal is terminal; IDLE during recovery is not.
         const saved = session.request && session.request.media;
+        disarmSenderDisconnect();
         retireWork();
         session.request = null;
         session.ownerSenderId = "";
+        session.ownerToken = "";
         session.artworkCleared = false;
         session.station = "";
         session.stationName = "";
@@ -926,10 +965,21 @@
 
       function receiveTrack(event) {
         if (!hasMedia() || !event ||
-            disconnectedSenders.has(event.senderId)) return;
-        if (!session.ownerSenderId ||
-            typeof event.senderId !== "string" || !event.senderId.trim() ||
-            event.senderId !== session.ownerSenderId) return;
+            typeof event.senderId !== "string" || !event.senderId.trim()) return;
+        if (!session.ownerSenderId) return;
+        const ownerMismatch = event.senderId !== session.ownerSenderId;
+        if (disconnectedSenders.has(event.senderId)) {
+          if (!ownerMismatch && isSenderConnected(event.senderId)) {
+            disconnectedSenders.delete(event.senderId);
+          } else {
+            return;
+          }
+        }
+        if (ownerMismatch) {
+          const ownerDisconnected = disconnectedSenders.has(session.ownerSenderId);
+          const ownerStillConnected = isSenderConnected(session.ownerSenderId);
+          if (!ownerDisconnected || ownerStillConnected) return;
+        }
         let data;
         try {
           data = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
@@ -938,16 +988,30 @@
         }
         if (!data || typeof data !== "object" || Array.isArray(data) ||
             !session.station || data.stationId !== session.station) return;
+        if (ownerMismatch) {
+          const withinDisconnectGrace = session.senderDisconnectTimer !== null;
+          const matchesOwnerToken = Boolean(
+            session.ownerToken &&
+            typeof data.ownerToken === "string" &&
+            data.ownerToken === session.ownerToken
+          );
+          const authorizedTakeover = session.ownerToken ? matchesOwnerToken : withinDisconnectGrace;
+          if (!authorizedTakeover) return;
+          session.ownerSenderId = event.senderId;
+        }
+        disarmSenderDisconnect();
         data = { ...data };
+        if (owns(data, "ownerToken")) delete data.ownerToken;
         // Explicit clears win over conflicting re-enable flags. Legacy senders
         // omitting the flag still engage sticky clear on empty artworkUrl, while
-        // an owner sending artworkExplicitlyCleared:false lifts sticky clear even
-        // when the current track has no artwork URL.
+        // an established owner sending artworkExplicitlyCleared:false lifts
+        // sticky clear even when the current track has no artwork URL. A
+        // takeover message itself cannot lift an active CAST-01 sticky clear.
         if (data.artworkExplicitlyCleared === true ||
             (!owns(data, "artworkExplicitlyCleared") && owns(data, "artworkUrl") &&
              data.artworkUrl === "")) {
           session.artworkCleared = true;
-        } else if (data.artworkExplicitlyCleared === false && session.ownerSenderId) {
+        } else if (!ownerMismatch && data.artworkExplicitlyCleared === false && session.ownerSenderId) {
           session.artworkCleared = false;
         }
         if (session.artworkCleared) {
@@ -966,7 +1030,7 @@
         if (typeof id === "string" && id) disconnectedSenders.add(id);
         const producedMetadata = metadataSenders.delete(id);
         if (producedMetadata && metadataSenders.size === 0) {
-          clearTrack();
+          armSenderDisconnect();
           return;
         }
         // Older senders may omit IDs on custom messages. Only use the sender
@@ -974,7 +1038,7 @@
         if (metadataSenders.size === 0 && receiver.getSenders) {
           const remaining = receiver.getSenders();
           if (Array.isArray(remaining) &&
-              remaining.every(sender => sender.senderId === id)) clearTrack();
+              remaining.every(sender => sender.senderId === id)) armSenderDisconnect();
         }
       }
 

@@ -1601,4 +1601,262 @@ class PhoneCastResilienceTest {
             rig.messages.isEmpty()
         )
     }
+
+    @Test
+    fun staleSessionResumeFailureDiscardsSavedSessionWithoutUnsolicitedToast() {
+        val rig = Rig(station = station("one", STREAM), localPlaying = false)
+        val staleSession = rig.session(rig.remoteClient())
+        rig.start()
+
+        rig.listener().onSessionResumeFailed(staleSession, 2152)
+
+        verify(rig.manager).endCurrentSession(false)
+        assertFalse(rig.controller.isCasting())
+        assertTrue(
+            "Unsolicited stale background resume timeout must not spam error toast",
+            rig.messages.isEmpty()
+        )
+    }
+
+    @Test
+    fun attachedSessionResumeFailureDiscardsSavedSessionAndNotifiesUser() {
+        val rig = Rig(station = station("one", STREAM), localPlaying = false)
+        val client = rig.remoteClient(initiallyPlaying = true)
+        val session = rig.session(client)
+        `when`(client.mediaInfo).thenReturn(remoteInfo(STREAM, PhoneCastPolicy.OWNER_MARKER, "one"))
+        rig.start(currentSession = session)
+        rig.completeStatus(client, success = true, hasMediaSession = true)
+
+        rig.listener().onSessionResumeFailed(session, 2152)
+
+        verify(rig.manager).endCurrentSession(false)
+        assertFalse(rig.controller.isCasting())
+        assertEquals(
+            listOf("Could not resume Cast session (error 2152)."),
+            rig.messages
+        )
+    }
+
+    @Test
+    fun staleSessionResumeFailureDoesNotClobberDifferentActiveSession() {
+        val rig = Rig(station = station("one", STREAM), localPlaying = false)
+        val activeClient = rig.remoteClient(initiallyPlaying = true)
+        val activeSession = rig.session(activeClient)
+        val unrelatedStaleSession = rig.session(rig.remoteClient())
+        `when`(activeClient.mediaInfo).thenReturn(remoteInfo(STREAM, PhoneCastPolicy.OWNER_MARKER, "one"))
+        rig.start(currentSession = activeSession)
+        rig.completeStatus(activeClient, success = true, hasMediaSession = true)
+        assertTrue(rig.controller.isCasting())
+
+        rig.listener().onSessionResumeFailed(unrelatedStaleSession, 2152)
+
+        verify(rig.manager, never()).endCurrentSession(org.mockito.ArgumentMatchers.anyBoolean())
+        assertTrue(rig.controller.isCasting())
+        assertTrue(rig.messages.isEmpty())
+    }
+
+    @Test
+    fun ownerTokenEmittedOnLoadEchoedInNowPlayingPreservedAcrossSuspendResumeAndNotClobberedOnFailedReload() {
+        val stOne = station("one", STREAM)
+        val stTwo = station("two", "https://radio.test/two.mp3")
+        val rig = Rig(station = stOne, localPlaying = true)
+        val dev1 = Mockito.mock(com.google.android.gms.cast.CastDevice::class.java)
+        `when`(dev1.deviceId).thenReturn("dev-1")
+        val client = rig.remoteClient()
+        val session = rig.session(client)
+        `when`(session.castDevice).thenReturn(dev1)
+        `when`(session.sessionId).thenReturn("sess-1")
+        val initialLoad = rig.loadResult(client)
+        `when`(rig.manager.currentCastSession).thenReturn(session)
+        rig.start()
+        rig.listener().onSessionStarted(session, "sess-1")
+        rig.confirmEmptyReceiver(client)
+
+        val issuedToken = rig.loadRequest(client).mediaInfo!!.customData!!
+            .getString(PhoneCastController.CUSTOM_OWNER_TOKEN)
+        assertTrue("LOAD must emit a non-trivial ownerToken", issuedToken.length >= 16)
+        rig.completeLoad(initialLoad, success = true)
+        `when`(client.mediaInfo).thenReturn(remoteInfo(STREAM, PhoneCastPolicy.OWNER_MARKER, "one"))
+        rig.remoteState(client, MediaStatus.PLAYER_STATE_PLAYING)
+        rig.remoteStatusUpdated(client)
+
+        val payload1 = PhoneCastController.NowPlayingCastPayload(
+            stationId = "one",
+            stationName = "Station one",
+            title = "Track Before Sleep",
+            artist = "Miles Davis",
+            subtitle = null,
+            artworkUrl = null
+        )
+        rig.controller.sendNowPlayingUpdate(payload1)
+        val msgCaptor1 = org.mockito.ArgumentCaptor.forClass(String::class.java)
+        verify(session, Mockito.times(1)).sendMessage(
+            Mockito.eq(PhoneCastController.NOW_PLAYING_NAMESPACE),
+            msgCaptor1.capture()
+        )
+        assertEquals(
+            issuedToken,
+            org.json.JSONObject(msgCaptor1.value).getString(PhoneCastController.CUSTOM_OWNER_TOKEN)
+        )
+
+        // Failed replacement LOAD for another station must NOT clobber the active ownerToken.
+        val failedLoad = rig.loadResult(client)
+        rig.select(stTwo)
+        rig.controller.onExplicitStationSelection("two")
+        rig.controller.onLocalPlaybackChanged()
+        rig.completeLoad(failedLoad, success = false)
+        // Return local selection to station "one" and verify ownerToken is still intact.
+        rig.select(stOne)
+
+        // Suspend and resume on a fresh CastSession object for the same device/sessionId.
+        rig.listener().onSessionSuspended(session, 1)
+        val resumedClient = rig.remoteClient(initiallyPlaying = true)
+        val resumedSession = rig.session(resumedClient)
+        `when`(resumedSession.castDevice).thenReturn(dev1)
+        `when`(resumedSession.sessionId).thenReturn("sess-1")
+        `when`(resumedClient.mediaInfo).thenReturn(remoteInfo(STREAM, PhoneCastPolicy.OWNER_MARKER, "one"))
+        `when`(rig.manager.currentCastSession).thenReturn(resumedSession)
+
+        rig.listener().onSessionResumed(resumedSession, true)
+        rig.completeStatus(resumedClient, success = true, hasMediaSession = true)
+        assertTrue(rig.controller.isCasting())
+
+        rig.controller.sendNowPlayingUpdate(payload1.copy(title = "Track After Wakeup"))
+        val msgCaptor2 = org.mockito.ArgumentCaptor.forClass(String::class.java)
+        verify(resumedSession, Mockito.times(1)).sendMessage(
+            Mockito.eq(PhoneCastController.NOW_PLAYING_NAMESPACE),
+            msgCaptor2.capture()
+        )
+        assertEquals(
+            "ownerToken must survive suspend -> resume -> adoptOwnedRemoteMedia without a new LOAD",
+            issuedToken,
+            org.json.JSONObject(msgCaptor2.value).getString(PhoneCastController.CUSTOM_OWNER_TOKEN)
+        )
+    }
+
+    @Test
+    fun ownerTokenClearedWhenAttachingToDifferentDeviceOrForeignMedia() {
+        val rig = Rig(station = station("one", STREAM), localPlaying = true)
+        val dev1 = Mockito.mock(com.google.android.gms.cast.CastDevice::class.java)
+        `when`(dev1.deviceId).thenReturn("dev-1")
+        val client1 = rig.remoteClient()
+        val session1 = rig.session(client1)
+        `when`(session1.castDevice).thenReturn(dev1)
+        `when`(session1.sessionId).thenReturn("sess-1")
+        val load1 = rig.loadResult(client1)
+        `when`(rig.manager.currentCastSession).thenReturn(session1)
+        rig.start()
+        rig.listener().onSessionStarted(session1, "sess-1")
+        rig.confirmEmptyReceiver(client1)
+        rig.completeLoad(load1, success = true)
+
+        // Switch to a different device already playing station "one" (loaded by someone else).
+        val dev2 = Mockito.mock(com.google.android.gms.cast.CastDevice::class.java)
+        `when`(dev2.deviceId).thenReturn("dev-2")
+        val client2 = rig.remoteClient(initiallyPlaying = true)
+        val session2 = rig.session(client2)
+        `when`(session2.castDevice).thenReturn(dev2)
+        `when`(session2.sessionId).thenReturn("sess-2")
+        `when`(client2.mediaInfo).thenReturn(remoteInfo(STREAM, PhoneCastPolicy.OWNER_MARKER, "one"))
+        `when`(rig.manager.currentCastSession).thenReturn(session2)
+        rig.listener().onSessionResumed(session2, true)
+        rig.completeStatus(client2, success = true, hasMediaSession = true)
+
+        val payload = PhoneCastController.NowPlayingCastPayload(
+            stationId = "one",
+            stationName = "Station one",
+            title = "Different Device Track",
+            artist = "Artist",
+            subtitle = null,
+            artworkUrl = null
+        )
+        rig.controller.sendNowPlayingUpdate(payload)
+        val msgCaptor = org.mockito.ArgumentCaptor.forClass(String::class.java)
+        verify(session2, Mockito.times(1)).sendMessage(
+            Mockito.eq(PhoneCastController.NOW_PLAYING_NAMESPACE),
+            msgCaptor.capture()
+        )
+        assertFalse(
+            "Different device session must never receive another session's ownerToken",
+            org.json.JSONObject(msgCaptor.value).has(PhoneCastController.CUSTOM_OWNER_TOKEN)
+        )
+    }
+
+    @Test
+    fun unresponsivePassiveResumedSessionIsSilentlyDiscardedWithoutTrappingUser() {
+        val rig = Rig(station = station("one", STREAM), localPlaying = false)
+        val client = rig.remoteClient(initiallyPlaying = false)
+        val session = rig.session(client)
+        `when`(client.mediaStatus).thenReturn(null)
+        `when`(client.mediaInfo).thenReturn(null)
+        rig.start()
+
+        rig.listener().onSessionResumed(session, false)
+        rig.completeStatus(client, success = false, hasMediaSession = false)
+
+        verify(rig.manager).endCurrentSession(false)
+        assertFalse(rig.controller.isCasting())
+        assertTrue(
+            "Unresponsive passive GMS resume must not spam an unsolicited error toast",
+            rig.messages.isEmpty()
+        )
+    }
+
+    @Test
+    fun applicationStatusChangedAndIdleFinishedDoNotTriggerReloadLoop() {
+        val rig = Rig(station = station("one", STREAM), localPlaying = true)
+        val client = rig.remoteClient()
+        val session = rig.session(client)
+        val initialLoad = rig.loadResult(client)
+        rig.start()
+        `when`(rig.manager.currentCastSession).thenReturn(session)
+        rig.listener().onSessionStarted(session, "picked")
+        rig.confirmEmptyReceiver(client)
+        rig.completeLoad(initialLoad, success = true)
+        `when`(client.mediaInfo).thenReturn(remoteInfo(STREAM, PhoneCastPolicy.OWNER_MARKER, "one"))
+        assertTrue(rig.controller.isCasting())
+
+        // Normal receiver status text changes ("Connecting" -> "Live") fire onApplicationStatusChanged.
+        rig.castListener().onApplicationStatusChanged()
+
+        // Receiver stream EOF emits PLAYER_STATE_IDLE with IDLE_REASON_FINISHED; receiver recover() owns retry.
+        val finishedStatus = Mockito.mock(MediaStatus::class.java)
+        `when`(finishedStatus.playerState).thenReturn(MediaStatus.PLAYER_STATE_IDLE)
+        `when`(finishedStatus.idleReason).thenReturn(MediaStatus.IDLE_REASON_FINISHED)
+        `when`(client.mediaStatus).thenReturn(finishedStatus)
+        rig.remoteStatusUpdated(client)
+
+        verify(client, Mockito.times(1)).load(Mockito.any(MediaLoadRequestData::class.java))
+        assertTrue(
+            "Controller must stay attached while receiver handles IDLE_REASON_FINISHED backoff",
+            rig.controller.isCasting()
+        )
+    }
+
+    @Test
+    fun idleFinishedAndCancelledAfterDeviceNameChangeDoNotForceReload() {
+        for (reason in listOf(MediaStatus.IDLE_REASON_FINISHED, MediaStatus.IDLE_REASON_CANCELED)) {
+            val rig = Rig(station = station("one", STREAM), localPlaying = true)
+            val client = rig.remoteClient()
+            val session = rig.session(client)
+            val initialLoad = rig.loadResult(client)
+            rig.start()
+            `when`(rig.manager.currentCastSession).thenReturn(session)
+            rig.listener().onSessionStarted(session, "picked")
+            rig.confirmEmptyReceiver(client)
+            rig.completeLoad(initialLoad, success = true)
+            `when`(client.mediaInfo).thenReturn(remoteInfo(STREAM, PhoneCastPolicy.OWNER_MARKER, "one"))
+
+            rig.castListener().onDeviceNameChanged()
+
+            val idleStatus = Mockito.mock(MediaStatus::class.java)
+            `when`(idleStatus.playerState).thenReturn(MediaStatus.PLAYER_STATE_IDLE)
+            `when`(idleStatus.idleReason).thenReturn(reason)
+            `when`(client.mediaStatus).thenReturn(idleStatus)
+            rig.remoteStatusUpdated(client)
+
+            verify(client, Mockito.times(1)).load(Mockito.any(MediaLoadRequestData::class.java))
+            assertTrue(rig.controller.isCasting())
+        }
+    }
 }

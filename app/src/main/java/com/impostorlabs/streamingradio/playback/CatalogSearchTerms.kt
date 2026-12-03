@@ -12,11 +12,11 @@ object CatalogSearchTerms {
         val parsedCredits = PerformerCredits.parse(suppliedArtist)
         if (parsedCredits.isEmpty()) return listOf(exactQuery)
 
-        val expandedQuery = SearchQuery.recording(
-            parsedCredits,
-            TitleQualifiers.recordingName(suppliedTitle)
-        )
-        return listOf(exactQuery, expandedQuery).distinct()
+        val cleanedTitle = TitleQualifiers.recordingName(suppliedTitle)
+        val expandedQuery = SearchQuery.recording(parsedCredits, cleanedTitle)
+        val allJointCredits = PerformerCredits.parseExpanded(suppliedArtist)
+        val jointExpandedQuery = SearchQuery.recording(allJointCredits, cleanedTitle)
+        return listOf(exactQuery, expandedQuery, jointExpandedQuery).distinct()
     }
 
     fun sameRecordingTitle(requested: String, candidate: String): Boolean =
@@ -29,9 +29,16 @@ object CatalogSearchTerms {
         if (requested.isBlank() || candidates.isEmpty() || candidates.any(String::isBlank)) {
             return false
         }
+        if (Comparison.sameCredits(
+                PerformerCredits.parse(requested),
+                candidates.flatMap(PerformerCredits::parse)
+            )
+        ) {
+            return true
+        }
         return Comparison.sameCredits(
-            PerformerCredits.parse(requested),
-            candidates.flatMap(PerformerCredits::parse)
+            PerformerCredits.parseExpanded(requested),
+            candidates.flatMap(PerformerCredits::parseExpanded)
         )
     }
 
@@ -110,6 +117,15 @@ object CatalogSearchTerms {
                     sections.first().takeIf(String::isNotBlank)?.let { add(it) }
                     sections.drop(1).forEach { addAll(jointNames(it)) }
                 }
+            }
+            return names.map(::naturalName)
+        }
+
+        /** Splits joint collaborators in both lead and guest sections (e.g. "A & B feat. C & D"). */
+        fun parseExpanded(credit: String): List<String> {
+            val sections = guestMarker.split(CanonicalText.spacing(credit))
+            val names = buildList {
+                sections.forEach { addAll(jointNames(it)) }
             }
             return names.map(::naturalName)
         }

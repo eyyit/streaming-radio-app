@@ -100,7 +100,7 @@ internal class PhoneStationAdapter(
 
     private fun artworkPreferenceKey(station: RadioStation): String =
         "${prefs.onlineArtworkEnabled}:${prefs.customArtworkPath(station.channelId)}:" +
-            com.impostorlabs.streamingradio.playback.StationArtworkStore.isGeneric(
+            com.impostorlabs.streamingradio.playback.StationArtworkStore.selectionFingerprint(
                 owner as android.content.Context, station
             )
 
@@ -161,16 +161,18 @@ internal class PhoneStationAdapter(
         changedIds += finishedArtwork
         artworkChangedIds += finishedArtwork
         changedIds += artworkLoading - lastArtworkLoading
-        if (finishedArtwork.isNotEmpty()) {
-            val finishedStations = values.filter { it.channelId in finishedArtwork }
+        val reloadArtworkIds = artworkChangedIds.toSet()
+        if (reloadArtworkIds.isNotEmpty()) {
+            val reloadStations = values.filter { it.channelId in reloadArtworkIds }
             owner.lifecycleScope.launch {
                 val pairs = withContext(ArtworkWorkScheduler.dispatcher) {
-                    finishedStations.mapNotNull { st ->
+                    reloadStations.mapNotNull { st ->
                         metadata.phoneStationArtworkUri(owner as android.content.Context, prefs, st)
-                            ?.let { st.channelId to it }
+                            ?.let { Triple(st.channelId, it, metadata.stationArtworkUri(st)) }
                     }
                 }
-                pairs.forEach { (id, uri) ->
+                pairs.forEach { (id, uri, fallback) ->
+                    artworkCache.registerFallback(uri, fallback)
                     trackArtworkUri(id, uri)
                     artworkCache.ensureLoaded(uri)
                 }
@@ -225,10 +227,13 @@ internal class PhoneStationAdapter(
             val pairs = withContext(ArtworkWorkScheduler.dispatcher) {
                 window.mapNotNull { st ->
                     metadata.phoneStationArtworkUri(owner as android.content.Context, prefs, st)
-                        ?.let { st.channelId to it }
+                        ?.let { Triple(st.channelId, it, metadata.stationArtworkUri(st)) }
                 }
             }
-            pairs.forEach { (id, uri) -> trackArtworkUri(id, uri) }
+            pairs.forEach { (id, uri, fallback) ->
+                artworkCache.registerFallback(uri, fallback)
+                trackArtworkUri(id, uri)
+            }
             artworkCache.prefetch(pairs.map { it.second })
         }
     }
@@ -242,12 +247,13 @@ internal class PhoneStationAdapter(
         val pairs = withContext(ArtworkWorkScheduler.dispatcher) {
             window.mapNotNull { st ->
                 metadata.phoneStationArtworkUri(owner as android.content.Context, prefs, st)
-                    ?.let { st.channelId to it }
+                    ?.let { Triple(st.channelId, it, metadata.stationArtworkUri(st)) }
             }
         }
         val uris = pairs.map { it.second }
+        pairs.forEach { (_, uri, fallback) -> artworkCache.registerFallback(uri, fallback) }
         uris.forEach { artworkCache.restore(it) }
-        pairs.forEach { (id, uri) -> trackArtworkUri(id, uri) }
+        pairs.forEach { (id, uri, _) -> trackArtworkUri(id, uri) }
         artworkCache.prefetch(uris)
     }
 
@@ -346,7 +352,17 @@ internal class PhoneStationAdapter(
             if (uri == null && fallback != R.drawable.station_artwork_fallback) {
                 holder.logo.setImageResource(fallback)
             } else {
-                holder.logo.setImageDrawable(artworkCache.drawable(uri, station.title))
+                val nextDrawable = artworkCache.drawable(uri, station.title)
+                val currentDrawable = holder.logo.drawable
+                val sameBitmap = currentDrawable is android.graphics.drawable.BitmapDrawable &&
+                    nextDrawable is android.graphics.drawable.BitmapDrawable &&
+                    currentDrawable.bitmap === nextDrawable.bitmap
+                val sameInitials = currentDrawable is PhoneStationArtwork &&
+                    nextDrawable is PhoneStationArtwork &&
+                    currentDrawable.toString() == nextDrawable.toString()
+                if (!sameBitmap && !sameInitials) {
+                    holder.logo.setImageDrawable(nextDrawable)
+                }
             }
         }
     }
@@ -539,6 +555,15 @@ internal class PhoneStationFollow {
             return
         }
         val key = collection to stationId
+        val stationChanged = selection != null &&
+            selection?.first == collection &&
+            selection?.second != stationId &&
+            list.scrollState != RecyclerView.SCROLL_STATE_DRAGGING
+        if (stationChanged) {
+            stop()
+            cancelCentering()
+            allowExplicitSelection(list)
+        }
         if (shouldYield(list)) {
             selection = key
             return

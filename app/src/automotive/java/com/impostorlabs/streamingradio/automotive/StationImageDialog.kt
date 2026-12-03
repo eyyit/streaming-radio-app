@@ -425,7 +425,7 @@ object StationImageDialog {
                 }
 
                 withContext(ArtworkWorkScheduler.dispatcher) {
-                    activity.getSharedPreferences("streaming_radio_prefs", 0).edit()
+                    activity.getSharedPreferences(AppPreferences.PREFS_NAME, 0).edit()
                         .putLong("station_artwork_revision", System.currentTimeMillis())
                         .commit()
                 }

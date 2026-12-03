@@ -212,7 +212,7 @@ internal class StreamMetadataCoordinator(
         val previous = LivePlaybackHub.snapshot().announcement
         // Null denotes absent or malformed input; only a supplied string can clear.
         val hasTitle = update.hasTitle && update.title != null
-        val parsed = if (hasTitle) ProgramAnnouncement.parse(update.title) else null
+        val parsed = if (hasTitle) ProgramAnnouncement.parse(update.title, activeChannel()?.title) else null
         val explicitTitleClear = hasTitle && parsed?.rawText?.isEmpty() == true
         val suppliedImage = if (update.hasArtwork) {
             parseBroadcastImage(update.artworkUrl)

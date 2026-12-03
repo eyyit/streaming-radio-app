@@ -80,8 +80,13 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
     private lateinit var favorite: ImageButton
     private lateinit var shuffle: ImageButton
     private var shuffleLabel: TextView? = null
+    private data class RememberedCover(
+        val rawText: String,
+        val uri: Uri
+    )
+
     private val artworkDestinations = mutableListOf<PhoneCarouselArtwork>()
-    private val rememberedTrackArtwork = LruCache<String, Uri>(6)
+    private val rememberedTrackArtwork = LruCache<String, RememberedCover>(6)
     private var swipePreviewStep = 0
     private var displayedPreviewStep = 0
     private var previewChannelId: String? = null
@@ -181,7 +186,12 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
                         schedulePlaybackRefresh()
                     }
                 }
-                listOf(AppPreferences.starredFlow, repo.revisions, StationArtworkStore.loading).forEach { flow ->
+                listOf(
+                    AppPreferences.starredFlow,
+                    repo.revisions,
+                    StationArtworkStore.loading,
+                    StationArtworkStore.revisions
+                ).forEach { flow ->
                     launch { flow.collect { schedulePlaybackRefresh() } }
                 }
                 // Elapsed playback time updates the notice without triggering artwork work.
@@ -571,10 +581,11 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
         } else null
     }
 
-    private fun cachedCoverUri(stationId: String): Uri? =
-        rememberedTrackArtwork.get(stationId)?.takeIf {
-            prefs.onlineArtworkEnabled && !artworkHidden && BitmapArtworkLoader.hasCachedImage(it)
-        }
+    private fun cachedCoverUri(stationId: String, expectedRawText: String? = null): Uri? =
+        rememberedTrackArtwork.get(stationId)?.takeIf { entry ->
+            (expectedRawText == null || entry.rawText == expectedRawText) &&
+                prefs.onlineArtworkEnabled && !artworkHidden && BitmapArtworkLoader.hasCachedImage(entry.uri)
+        }?.uri
 
     private fun showAdjacentCover(step: Int, station: RadioStation?, image: Drawable?) {
         artworkDestinations.forEach { carousel ->
@@ -725,15 +736,24 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
 
         if (!useTrackArtwork || !prefs.onlineArtworkEnabled || artworkHidden) return null
 
-        // Retain a cached cover only while the local session resolves its next image.
-        if (remoteTrack == null && localStationMatches && session.isArtworkPending()) {
-            return station?.channelId?.let(::cachedCoverUri)
+        // Retain a cached cover only for the SAME track while a fresh image is still pending.
+        if (remoteTrack == null && localStationMatches && session.isArtworkPending() && artworkUrl == null) {
+            val expectedRaw = localTrack?.rawText
+            return if (expectedRaw != null) {
+                station?.channelId?.let { cachedCoverUri(it, expectedRaw) }
+            } else {
+                null
+            }
         }
 
         val announcement = remoteTrack ?: localTrack
-        if (announcement?.isMusicTrack != true || artworkUrl == null) return null
+        val hasBroadcasterArtwork = remoteTrack == null && localStationMatches &&
+            announcement != null && artworkUrl != null
+        if ((announcement?.isMusicTrack != true && !hasBroadcasterArtwork) || artworkUrl == null) return null
         return Uri.parse(artworkUrl).also { uri ->
-            station?.let { rememberedTrackArtwork.put(it.channelId, uri) }
+            station?.let {
+                rememberedTrackArtwork.put(it.channelId, RememberedCover(announcement.rawText, uri))
+            }
         }
     }
 

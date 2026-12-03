@@ -8,9 +8,13 @@ import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.net.Uri
+import com.impostorlabs.streamingradio.BuildConfig
 import com.impostorlabs.streamingradio.data.AppPreferences
 import com.impostorlabs.streamingradio.data.RadioStation
+import com.impostorlabs.streamingradio.net.SafeHttp
 import com.impostorlabs.streamingradio.playback.SessionMetadataComposer
+import com.impostorlabs.streamingradio.playback.StationArtworkStore
+import java.io.IOException
 
 /** A station-specific fallback when the playlist supplies no usable logo. */
 internal class PhoneStationArtwork(name: String) : Drawable() {
@@ -42,17 +46,34 @@ internal class PhoneStationArtwork(name: String) : Drawable() {
 }
 
 /**
- * Preserve deferred provider resolution for phone artwork.
+ * Resolves the display URI for a station on phone screens.
  *
- * A station/custom address does not establish that an image is available.
- * The artwork loader resolves it off the UI thread, while the phone retains
- * its initials placeholder until an image is available.
- *
- * Keep the parameters and nullable return type compatible with existing callers.
+ * Uses custom artwork or a validated high-resolution store image when present;
+ * otherwise falls back to the station's playlist logo URL when online artwork
+ * is enabled and the station has not been switched to generic initials.
  */
-@Suppress("UNUSED_PARAMETER")
 internal fun SessionMetadataComposer.phoneStationArtworkUri(
     context: Context,
     prefs: AppPreferences,
     station: RadioStation
-): Uri? = stationArtworkUri(station)
+): Uri? {
+    val stored = stationArtworkUri(station)
+    if (prefs.customArtworkPath(station.channelId) != null) return stored
+    if (BuildConfig.IS_AUTOMOTIVE ||
+        !prefs.onlineArtworkEnabled ||
+        StationArtworkStore.isGeneric(context, station) ||
+        StationArtworkStore.hasDownloaded(context, station)
+    ) {
+        return stored
+    }
+    val suppliedUrl = station.artworkLink?.takeIf { it.isNotBlank() } ?: return stored
+    val checkedUrl = try {
+        SafeHttp.checkedUrl(
+            suppliedUrl,
+            allowHttp = BuildConfig.DEBUG
+        )
+    } catch (_: IOException) {
+        return stored
+    }
+    return Uri.parse(checkedUrl.toString())
+}

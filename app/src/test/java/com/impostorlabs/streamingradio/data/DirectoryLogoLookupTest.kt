@@ -87,4 +87,15 @@ class DirectoryLogoLookupTest {
             DirectoryLookupClient.parseArtwork("""{"stations":[]}""")
         }
     }
+
+    @Test fun endpointSnapshotUsesHealthyTlsMirrorsFirst() {
+        assertEquals(
+            listOf(
+                "https://all.api.radio-browser.info",
+                "https://de1.api.radio-browser.info",
+                "https://de2.api.radio-browser.info"
+            ),
+            DirectoryLookupClient.endpointSnapshot()
+        )
+    }
 }

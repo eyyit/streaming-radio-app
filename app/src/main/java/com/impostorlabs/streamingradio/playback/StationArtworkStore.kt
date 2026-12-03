@@ -22,6 +22,7 @@ import com.impostorlabs.streamingradio.ui.BitmapArtworkLoader
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -73,10 +74,20 @@ object StationArtworkStore {
         val inspection: ArtworkDecodePlan
     )
 
+    private data class QualificationCacheEntry(
+        val length: Long,
+        val lastModified: Long,
+        val qualified: Boolean
+    )
+
     private val activeStations = MutableStateFlow<Set<String>>(emptySet())
     val loading: StateFlow<Set<String>> = activeStations
 
+    private val artworkRevisions = MutableStateFlow(0L)
+    val revisions: StateFlow<Long> = artworkRevisions
+
     private val activeCounts = mutableMapOf<String, Int>()
+    private val qualificationCache = ConcurrentHashMap<String, QualificationCacheEntry>()
     private val selectionMutex = Mutex()
     private val publicationLock = Any()
     private val candidateLock = Any()
@@ -145,8 +156,33 @@ object StationArtworkStore {
     fun isGeneric(context: Context, station: RadioStation): Boolean =
         prefersGeneric(context, stationKey(station))
 
-    fun hasDownloaded(context: Context, station: RadioStation): Boolean =
-        AppPreferences(context).onlineArtworkEnabled && hasUsableLogo(context, station)
+    /** Fast in-memory selection fingerprint for UI diffing without disk I/O. */
+    fun selectionFingerprint(context: Context, station: RadioStation): String {
+        val id = stationKey(station)
+        val state = preferences(context)
+        return "${state.getBoolean("generic-$id", false)}:" +
+            "${state.getString("source-$id", "").orEmpty()}:" +
+            state.getString("chosen-$id", "").orEmpty()
+    }
+
+    fun hasDownloaded(context: Context, station: RadioStation): Boolean {
+        if (!AppPreferences.isOnlineArtworkEnabled(context)) return false
+        val id = stationKey(station)
+        if (prefersGeneric(context, id)) return false
+        val source = File(artworkDirectory(context), "$id.jpg")
+        if (!source.isFile) {
+            qualificationCache.remove(source.path)
+            return false
+        }
+        val length = source.length()
+        val lastModified = source.lastModified()
+        qualificationCache[source.path]?.let { cached ->
+            if (cached.length == length && cached.lastModified == lastModified) {
+                return cached.qualified
+            }
+        }
+        return hasUsableLogo(context, station)
+    }
 
     /** Choosing the local card preserves the downloaded image for a later choice. */
     suspend fun useGeneric(context: Context, station: RadioStation): Boolean =
@@ -161,6 +197,7 @@ object StationArtworkStore {
                     .commit()
                 if (committed) {
                     AppPreferences(context).saveCustomArtworkPath(station.channelId, null)
+                    artworkRevisions.value += 1L
                 }
                 committed
             }
@@ -196,19 +233,32 @@ object StationArtworkStore {
      * replacement image. Older files retain their existing header-based check.
      */
     private fun qualifiesSavedLogo(context: Context, source: File): Boolean {
-        val inspection = inspectFile(source) ?: return false
+        if (!source.isFile) {
+            qualificationCache.remove(source.path)
+            return false
+        }
+        val length = source.length()
+        val lastModified = source.lastModified()
+        qualificationCache[source.path]?.let { cached ->
+            if (cached.length == length && cached.lastModified == lastModified) {
+                return cached.qualified
+            }
+        }
         val id = source.nameWithoutExtension
         val dimensions = preferences(context).getString("source-$id", null)
             ?.split(':')
-        if (dimensions?.size == 4 &&
-            dimensions[2].toLongOrNull() == source.length() &&
-            dimensions[3].toLongOrNull() == source.lastModified()
+        val qualified = if (dimensions?.size == 4 &&
+            dimensions[2].toLongOrNull() == length &&
+            dimensions[3].toLongOrNull() == lastModified
         ) {
-            val width = dimensions[0].toIntOrNull() ?: return false
-            val height = dimensions[1].toIntOrNull() ?: return false
-            return StationLogoQuality.accepts(width, height)
+            val width = dimensions[0].toIntOrNull()
+            val height = dimensions[1].toIntOrNull()
+            width != null && height != null && StationLogoQuality.accepts(width, height)
+        } else {
+            inspectFile(source)?.qualifiesAsLogo() == true
         }
-        return inspection.qualifiesAsLogo()
+        qualificationCache[source.path] = QualificationCacheEntry(length, lastModified, qualified)
+        return qualified
     }
 
     private fun hasUsableLogo(context: Context, station: RadioStation): Boolean =
@@ -219,7 +269,7 @@ object StationArtworkStore {
         }
 
     private fun canServeDownloaded(context: Context, source: File): Boolean {
-        if (!AppPreferences(context).onlineArtworkEnabled) return false
+        if (!AppPreferences.isOnlineArtworkEnabled(context)) return false
         if (prefersGeneric(context, source.nameWithoutExtension)) return false
         return qualifiesSavedLogo(context, source)
     }
@@ -231,7 +281,7 @@ object StationArtworkStore {
     private fun addressVersion(context: Context, id: String, image: File): Long =
         when {
             prefersGeneric(context, id) -> 1L
-            !AppPreferences(context).onlineArtworkEnabled -> 0L
+            !AppPreferences.isOnlineArtworkEnabled(context) -> 0L
             else -> image.lastModified().coerceAtLeast(2L)
         }
 
@@ -586,7 +636,7 @@ object StationArtworkStore {
 
                     val state = preferences(context)
                     val id = stationKey(station)
-                    if (automatic && hasExplicitSelection(state, id)) {
+                    if (automatic && blocksAutomaticPreload(state, id)) {
                         return@synchronized false
                     }
 
@@ -652,11 +702,19 @@ object StationArtworkStore {
                         )
                         if (succeeded) {
                             preserveRollback = false
+                            qualificationCache[destination.path] = QualificationCacheEntry(
+                                length = destination.length(),
+                                lastModified = destination.lastModified(),
+                                qualified = true
+                            )
+                            artworkRevisions.value += 1L
                             // Cache maintenance must not turn a committed choice
                             // into a reported selection failure.
                             runCatching {
                                 pruneAutomaticArtworkLocked(context, current = destination)
                             }
+                        } else {
+                            qualificationCache.remove(destination.path)
                         }
                         succeeded
                     } catch (cancelled: CancellationException) {
@@ -819,7 +877,7 @@ object StationArtworkStore {
         selectionMutex.withLock {
             if (hasUsableLogo(context, station) ||
                 !settings.onlineArtworkEnabled ||
-                hasExplicitSelection(state, stationKey(station)) ||
+                blocksAutomaticPreload(state, stationKey(station)) ||
                 settings.customArtworkPath(station.channelId) != null
             ) {
                 return@withLock false
@@ -872,7 +930,7 @@ object StationArtworkStore {
             if (!settings.onlineArtworkEnabled) break
             if (isGeneric(context, station) ||
                 hasUsableLogo(context, station) ||
-                hasExplicitSelection(state, stationKey(station)) ||
+                blocksAutomaticPreload(state, stationKey(station)) ||
                 settings.customArtworkPath(station.channelId) != null
             ) continue
 
@@ -892,6 +950,14 @@ object StationArtworkStore {
         }
         pruneUnusedArtworkFiles(context, stations, pruneUnused)
     }
+
+    /**
+     * Only explicit manual or generic choices block automatic preload when no usable logo
+     * exists on disk; legacy chosen records without a file may be refetched automatically.
+     */
+    private fun blocksAutomaticPreload(state: SharedPreferences, id: String): Boolean =
+        state.getBoolean("manual-$id", false) ||
+            state.getBoolean("generic-$id", false)
 
     /**
      * Older chosen records do not distinguish automatic discovery from a user
@@ -937,7 +1003,7 @@ object StationArtworkStore {
         for (image in automatic) {
             val owner = image.nameWithoutExtension.removeSuffix("-sample")
             if (retainedIds != null && owner !in retainedIds && image != current) {
-                image.delete()
+                if (image.delete()) qualificationCache.remove(image.path)
             }
         }
         pruneToBudget(
@@ -964,6 +1030,7 @@ object StationArtworkStore {
             if (image == current) continue
             val bytes = image.length()
             if (image.delete()) {
+                qualificationCache.remove(image.path)
                 remainingCount--
                 remainingBytes -= bytes
             }

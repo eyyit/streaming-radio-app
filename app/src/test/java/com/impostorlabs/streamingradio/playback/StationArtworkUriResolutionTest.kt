@@ -268,6 +268,30 @@ class StationArtworkUriResolutionTest {
         }
     }
 
+    @Test
+    fun providerQueryReturnsOpenableColumnsAndEnforcesAuthorization() {
+        val station = station()
+        val file = writeStationImage(station, 563, 512)
+        try {
+            val uri = SessionMetadataComposer(context, AppPreferences(context))
+                .stationArtworkUri(station)
+            val cursor = provider.query(uri, null, null, null, null)
+            requireNotNull(cursor).use {
+                assertTrue(it.moveToFirst())
+                assertEquals(file.name, it.getString(0))
+                assertEquals(file.length(), it.getLong(1))
+            }
+
+            ShadowBinder.setCallingUid(context.applicationInfo.uid + 999)
+            assertThrows(SecurityException::class.java) {
+                provider.query(uri, null, null, null, null)
+            }
+        } finally {
+            ShadowBinder.setCallingUid(context.applicationInfo.uid)
+            file.delete()
+        }
+    }
+
     private fun stationUri(station: RadioStation): Uri =
         providerUri("station", PlaylistM3uCodec.stableKey(station.channelId))
 

@@ -181,7 +181,8 @@ class ImpostorPlayerActivity : AppCompatActivity() {
 
     private fun restoredBrowseRoute(): String =
         when (uiPreferences.getString("browse", StreamingRadioService.ROUTE_CATALOG)) {
-            StreamingRadioService.ROUTE_STARRED -> StreamingRadioService.ROUTE_STARRED
+            StreamingRadioService.ROUTE_STARRED, "/fav", "/favourites" ->
+                StreamingRadioService.ROUTE_STARRED
             else -> StreamingRadioService.ROUTE_CATALOG
         }
 

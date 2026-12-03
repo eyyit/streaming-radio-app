@@ -81,7 +81,8 @@ data class ProgramAnnouncement(
             "…",
             "unknown",
             "live",
-            "stream"
+            "stream",
+            "now playing info goes here"
         )
 
         private val addressPattern = Regex(
@@ -99,9 +100,10 @@ data class ProgramAnnouncement(
             RegexOption.IGNORE_CASE
         )
 
-        private val dividerPattern = Regex("""\s+[-–—|/]\s+""")
+        private val dashDividerPattern = Regex("""\s+[-–—]\s+""")
+        private val altDividerPattern = Regex("""\s+[|/]\s+""")
 
-        fun parse(raw: String?): ProgramAnnouncement {
+        fun parse(raw: String?, stationName: String? = null): ProgramAnnouncement {
             val text = normalizeText(raw)
 
             if (isSignalingText(text)) {
@@ -118,10 +120,27 @@ data class ProgramAnnouncement(
                 )
             }
 
-            val divider = dividerPattern.find(text)
+            val normalizedStation = normalizeText(stationName)
+            if (normalizedStation.isNotEmpty() && text.equals(normalizedStation, ignoreCase = true)) {
+                return ProgramAnnouncement(
+                    rawText = text,
+                    isStationBanner = true
+                )
+            }
+
+            val divider = dashDividerPattern.find(text) ?: altDividerPattern.find(text)
             if (divider != null) {
                 val performer = text.substring(0, divider.range.first).trim()
                 val title = text.substring(divider.range.last + 1).trim()
+
+                if (normalizedStation.isNotEmpty() &&
+                    performer.equals(normalizedStation, ignoreCase = true)
+                ) {
+                    return ProgramAnnouncement(
+                        rawText = text,
+                        isStationBanner = true
+                    )
+                }
 
                 if (isValidTrackField(performer) && isValidTrackField(title)) {
                     return ProgramAnnouncement(
@@ -211,6 +230,7 @@ class SessionMetadataComposer(
             .setTitle(station.title)
             .setDisplayTitle(station.title)
             .setArtist(station.title)
+            .setStation(station.title)
             .setSubtitle(category)
             .setAlbumTitle(collection.takeIf { it.isNotEmpty() })
             .setGenre(category)
@@ -272,8 +292,19 @@ class SessionMetadataComposer(
         }
 
         val extras = stationExtras(station).apply {
-            if (audioSpecs != null && audioSpecs.bitrateKbps > 0) {
-                putInt(EXTRA_BITRATE_KBPS, audioSpecs.bitrateKbps)
+            if (audioSpecs != null) {
+                if (audioSpecs.bitrateKbps > 0) {
+                    putInt(EXTRA_BITRATE_KBPS, audioSpecs.bitrateKbps)
+                }
+                if (audioSpecs.formatName.isNotBlank()) {
+                    putString(EXTRA_CODEC, audioSpecs.formatName)
+                }
+                if (audioSpecs.sampleRateHz > 0) {
+                    putInt(EXTRA_SAMPLE_RATE_HZ, audioSpecs.sampleRateHz)
+                }
+                if (audioSpecs.channels > 0) {
+                    putInt(EXTRA_CHANNELS, audioSpecs.channels)
+                }
             }
             if (compactQuality.isNotEmpty()) {
                 putString(EXTRA_STREAM_QUALITY, compactQuality)
@@ -287,6 +318,7 @@ class SessionMetadataComposer(
             .setTitle(trackLines.headline.ifBlank { station.title })
             .setDisplayTitle(hostLines.title)
             .setArtist(artist)
+            .setStation(station.title)
             .setSubtitle(hostLines.subtitle)
             .setAlbumTitle(album)
             .setGenre(normalizeText(station.category))
@@ -300,6 +332,7 @@ class SessionMetadataComposer(
     private fun stationExtras(station: RadioStation): Bundle =
         Bundle().apply {
             putString(EXTRA_STATION, station.title)
+            putString(EXTRA_STATION_NAME, station.title)
         }
 
     private fun radioStationBuilder(
@@ -316,8 +349,16 @@ class SessionMetadataComposer(
     companion object {
         const val EXTRA_STATION: String =
             "com.impostorlabs.streamingradio.STATION"
+        const val EXTRA_STATION_NAME: String =
+            "com.impostorlabs.streamingradio.STATION_NAME"
         const val EXTRA_BITRATE_KBPS: String =
             "com.impostorlabs.streamingradio.BITRATE_KBPS"
+        const val EXTRA_CODEC: String =
+            "com.impostorlabs.streamingradio.CODEC"
+        const val EXTRA_SAMPLE_RATE_HZ: String =
+            "com.impostorlabs.streamingradio.SAMPLE_RATE_HZ"
+        const val EXTRA_CHANNELS: String =
+            "com.impostorlabs.streamingradio.CHANNELS"
         const val EXTRA_STREAM_QUALITY: String =
             "com.impostorlabs.streamingradio.STREAM_QUALITY"
 

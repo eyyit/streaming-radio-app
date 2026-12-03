@@ -49,9 +49,11 @@ internal class PhoneCarouselArtwork @JvmOverloads constructor(
     private var carouselPreviewStep = 0
     private var carouselPreviewStationId: String? = null
     private var motion: ValueAnimator? = null
+    private var pendingMotionStart: Runnable? = null
     private var coverMoving = false
     private var panelMoving = false
     val isMoving: Boolean get() = coverMoving || panelMoving
+    var onMotionFinished: (() -> Unit)? = null
     private var details: List<TextView> = emptyList()
     private var hiddenDetails: List<Pair<View, Int>>? = null
     private var pendingDetails: (() -> Unit)? = null
@@ -87,6 +89,8 @@ internal class PhoneCarouselArtwork @JvmOverloads constructor(
         carouselPreviewStationId = adjacentStationId
         adjacentCover = image
         artworkOverlay?.invalidate()
+        (artworkOverlay?.parent as? View)?.invalidate()
+        overlayRoot?.invalidate()
         invalidate()
     }
 
@@ -111,7 +115,7 @@ internal class PhoneCarouselArtwork @JvmOverloads constructor(
         updateCoverSurface()
         if (coverMoving && !panelMoving) {
             if (artworkOverlay == null) startArtworkOverlay()
-            artworkOverlay?.invalidate()
+            invalidateCarousel()
         } else {
             removeArtworkOverlay()
         }
@@ -183,6 +187,15 @@ internal class PhoneCarouselArtwork @JvmOverloads constructor(
         overlayRoot = null
     }
 
+    private fun invalidateCarousel() {
+        postInvalidateOnAnimation()
+        artworkOverlay?.let { overlay ->
+            overlay.invalidate()
+            (overlay.parent as? View)?.invalidate()
+        }
+        overlayRoot?.postInvalidateOnAnimation()
+    }
+
     private fun updateCoverSurface() {
         if (isMoving && restingSurface == null) {
             restingSurface = background?.alpha to clipToOutline
@@ -215,7 +228,7 @@ internal class PhoneCarouselArtwork @JvmOverloads constructor(
         carouselOffset = (distance / turnDistance.coerceAtLeast(1f)).coerceIn(-limit, limit)
         coverMoving = carouselOffset != 0f
         syncDetailsVisibility()
-        postInvalidateOnAnimation()
+        invalidateCarousel()
     }
 
     fun expectStation(step: Int, enabled: Boolean) {
@@ -274,7 +287,7 @@ internal class PhoneCarouselArtwork @JvmOverloads constructor(
     }
 
     private fun captureCarouselArtwork(): Bitmap {
-        val scale = minOf(1f, 512f / maxOf(width, height))
+        val scale = minOf(1f, 384f / maxOf(width, height))
         val bitmap = createBitmap(
             (width * scale).toInt().coerceAtLeast(1),
             (height * scale).toInt().coerceAtLeast(1),
@@ -431,21 +444,69 @@ internal class PhoneCarouselArtwork @JvmOverloads constructor(
 
     private fun animatePosition(end: Float, durationMillis: Long, committed: Boolean = false) {
         stopMotion()
-        motion = ValueAnimator.ofFloat(carouselOffset, end).apply {
-            duration = durationMillis
-            interpolator = if (committed) PathInterpolator(0.20f, 0.60f, 0.25f, 1f)
-                else AccelerateDecelerateInterpolator()
-            addUpdateListener {
-                carouselOffset = it.animatedValue as Float
-                invalidate()
-                artworkOverlay?.invalidate()
+        val startOffset = carouselOffset
+        val curve = if (committed) PathInterpolator(0.25f, 0.10f, 0.25f, 1f)
+            else AccelerateDecelerateInterpolator()
+        val totalDuration = durationMillis.coerceAtLeast(1L)
+        val useClampedPacing = committed && durationMillis > 16L
+        var lastTickMs = -1L
+        var pacedElapsedMs = 0L
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            // Allow bounded extra wall-clock headroom when frame-delta clamping absorbs a codec hiccup.
+            duration = if (useClampedPacing) totalDuration + 450L else totalDuration
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener { anim ->
+                val rawFraction = if (useClampedPacing) {
+                    val now = SystemClock.uptimeMillis()
+                    if (lastTickMs < 0L) {
+                        lastTickMs = now
+                    } else {
+                        val dt = (now - lastTickMs).coerceIn(0L, MAX_PACED_FRAME_STEP_MS)
+                        lastTickMs = now
+                        pacedElapsedMs += dt
+                    }
+                    (pacedElapsedMs.toFloat() / totalDuration.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    (anim.animatedValue as Float).coerceIn(0f, 1f)
+                }
+                val eased = curve.getInterpolation(rawFraction)
+                carouselOffset = startOffset + (end - startOffset) * eased
+                invalidateCarousel()
+                if (useClampedPacing && pacedElapsedMs >= totalDuration) {
+                    reset()
+                }
             }
-            doOnEnd { reset() }
+            doOnEnd {
+                if (motion === this) {
+                    reset()
+                }
+            }
         }
-        motion?.start()
+        motion = animator
+        // For button-triggered turns (start == 0), start on the next Choreographer frame so
+        // synchronous layout/navigation work finishes before frame 0 renders.
+        if (useClampedPacing && startOffset == 0f) {
+            val startTask = Runnable {
+                pendingMotionStart = null
+                if (motion === animator && isAttachedToWindow) {
+                    animator.start()
+                }
+            }
+            pendingMotionStart = startTask
+            invalidateCarousel()
+            postOnAnimation(startTask)
+        } else {
+            animator.start()
+        }
+    }
+
+    private companion object {
+        const val MAX_PACED_FRAME_STEP_MS = 20L
     }
 
     private fun stopMotion() {
+        pendingMotionStart?.let { removeCallbacks(it) }
+        pendingMotionStart = null
         motion?.removeAllUpdateListeners()
         motion?.removeAllListeners()
         motion?.cancel()
@@ -455,6 +516,7 @@ internal class PhoneCarouselArtwork @JvmOverloads constructor(
     private fun reset(revealDetails: Boolean = true) {
         removeCallbacks(release)
         stopMotion()
+        val wasMoving = coverMoving
         carouselOffset = 0f
         carouselTurnStep = 0
         oldCover = null
@@ -468,8 +530,11 @@ internal class PhoneCarouselArtwork @JvmOverloads constructor(
         if (revealDetails) {
             coverMoving = false
             syncDetailsVisibility()
+            if (wasMoving && !panelMoving) {
+                onMotionFinished?.invoke()
+            }
         }
-        invalidate()
+        invalidateCarousel()
     }
 
     override fun onDetachedFromWindow() {

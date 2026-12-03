@@ -1,6 +1,7 @@
 package com.impostorlabs.streamingradio.playback
 
 import java.net.URLEncoder
+import java.util.Locale
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
@@ -71,6 +72,16 @@ object ReleaseCatalog {
         """\blive\s+(?:at|in|from)\b""",
         RegexOption.IGNORE_CASE
     )
+    private val demotedSecondaryTypes = setOf(
+        "compilation",
+        "soundtrack",
+        "remix",
+        "dj-mix",
+        "mixtape/street",
+        "spokenword",
+        "interview",
+        "audiobook"
+    )
 
     private class SearchResponse(body: String) {
         // A broken response is a lookup failure, not evidence that no image exists.
@@ -122,13 +133,22 @@ object ReleaseCatalog {
             liveVenue.containsMatchIn(title)
         val verifier = ArtworkVerifier(allowance, excludedUrls, probeArtwork)
 
-        for (index in 0 until response.size) {
-            currentCoroutineContext().ensureActive()
-            val decoded = response.recordingAt(index) ?: continue
-            val eligible = eligibleRecording(decoded, performer, title, acceptsLive)
-                ?: continue
+        val eligibleRecordings = buildList {
+            for (index in 0 until response.size) {
+                currentCoroutineContext().ensureActive()
+                val decoded = response.recordingAt(index) ?: continue
+                val eligible = eligibleRecording(decoded, performer, title, acceptsLive)
+                    ?: continue
+                add(eligible)
+            }
+        }
 
-            for (candidate in orderedCandidates(eligible)) {
+        // Probe studio albums/singles/EPs across all matching recordings before
+        // falling back to Various Artists compilations, soundtracks, or remixes.
+        val secondaryPass = mutableListOf<Pair<EligibleRecording, ArtworkCandidate>>()
+        for (eligible in eligibleRecordings) {
+            val (primary, secondary) = partitionedCandidates(eligible)
+            for (candidate in primary) {
                 when (verifier.verify(candidate)) {
                     ProbeOutcome.VERIFIED -> return Result.Found(
                         recordingMetadata(eligible, candidate)
@@ -136,6 +156,19 @@ object ReleaseCatalog {
                     ProbeOutcome.EXHAUSTED -> return Result.NotFound
                     ProbeOutcome.SKIPPED, ProbeOutcome.MISSING -> Unit
                 }
+            }
+            for (candidate in secondary) {
+                secondaryPass.add(eligible to candidate)
+            }
+        }
+
+        for ((eligible, candidate) in secondaryPass) {
+            when (verifier.verify(candidate)) {
+                ProbeOutcome.VERIFIED -> return Result.Found(
+                    recordingMetadata(eligible, candidate)
+                )
+                ProbeOutcome.EXHAUSTED -> return Result.NotFound
+                ProbeOutcome.SKIPPED, ProbeOutcome.MISSING -> Unit
             }
         }
 
@@ -229,24 +262,34 @@ object ReleaseCatalog {
         return !liveTitle && !liveType
     }
 
-    private fun orderedCandidates(recording: EligibleRecording): List<ArtworkCandidate> =
-        buildList {
-            fun append(kind: CoverKind, id: String?, album: String?) {
-                if (id != null) add(ArtworkCandidate(imageAddress(kind, id), album))
-            }
+    private fun isDemotedEdition(edition: Edition): Boolean =
+        edition.secondaryTypes.any { it.trim().lowercase(Locale.ROOT) in demotedSecondaryTypes }
 
-            // Preserve search order, with each release immediately followed by its group.
-            recording.releases.forEach { release ->
-                val edition = release.edition
-                val group = release.group
-                val album = edition.title ?: group?.title
-                append(CoverKind.RELEASE, edition.id, album)
-                append(CoverKind.GROUP, group?.id, group?.title ?: album)
-            }
-            recording.groups.forEach { group ->
-                append(CoverKind.GROUP, group.id, group.title)
-            }
+    private fun partitionedCandidates(
+        recording: EligibleRecording
+    ): Pair<List<ArtworkCandidate>, List<ArtworkCandidate>> {
+        val primary = mutableListOf<ArtworkCandidate>()
+        val secondary = mutableListOf<ArtworkCandidate>()
+        fun appendTo(target: MutableList<ArtworkCandidate>, kind: CoverKind, id: String?, album: String?) {
+            if (id != null) target.add(ArtworkCandidate(imageAddress(kind, id), album))
         }
+
+        // Preserve search order within each tier, with each release followed by its group.
+        recording.releases.forEach { release ->
+            val edition = release.edition
+            val group = release.group
+            val demoted = isDemotedEdition(edition) || (group != null && isDemotedEdition(group))
+            val target = if (demoted) secondary else primary
+            val album = edition.title ?: group?.title
+            appendTo(target, CoverKind.RELEASE, edition.id, album)
+            appendTo(target, CoverKind.GROUP, group?.id, group?.title ?: album)
+        }
+        recording.groups.forEach { group ->
+            val target = if (isDemotedEdition(group)) secondary else primary
+            appendTo(target, CoverKind.GROUP, group.id, group.title)
+        }
+        return primary to secondary
+    }
 
     private fun recordingMetadata(
         eligible: EligibleRecording,

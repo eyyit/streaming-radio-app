@@ -62,6 +62,9 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
     private var libraryPickerRevision = ""
     private var libraryArtworkReady = false
     private var libraryArtworkPreparing = false
+    private var deferredFollowCenter = false
+    private var deferredFollowStationId: String? = null
+    private var deferredPostMotionWork = false
     private val libraryNotificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
     private val libraryPickerBack = object : OnBackPressedCallback(false) {
@@ -238,6 +241,7 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
         libraryStationArea.addView(libraryEmptyLabel)
         libraryStationList = RecyclerView(this@PhoneLibraryActivity).apply {
             layoutManager = LinearLayoutManager(context)
+            (itemAnimator as? androidx.recyclerview.widget.SimpleItemAnimator)?.supportsChangeAnimations = false
             visibility = View.VISIBLE
         }
         libraryStationAdapter = PhoneStationAdapter(
@@ -296,6 +300,7 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
             background = PhoneUi.shape(context, PhoneUi.SURFACE, 12)
             clipToOutline = true
             contentDescription = "Current track artwork or station image"
+            onMotionFinished = { flushDeferredPostMotionWork() }
         }
         enableArtworkStationSwipe(libraryArtwork, expandOnTap = true)
         libraryArtwork.setOnClickListener { openLibrarySummary() }
@@ -358,6 +363,7 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
             background = PhoneUi.shape(context, PhoneUi.SURFACE, 16)
             clipToOutline = true
             contentDescription = "Current track artwork or station image"
+            onMotionFinished = { flushDeferredPostMotionWork() }
         }
         enableArtworkStationSwipe(libraryArtwork)
         playerDetails.addView(libraryArtwork, LinearLayout.LayoutParams(dp(160), -2))
@@ -548,15 +554,23 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
         }
         if (!collectionPickerOpen) {
             if (libraryArtworkReady) {
-                if (firstVisibleRow == RecyclerView.NO_POSITION) {
-                    libraryStationAdapter.prefetchAhead(0, 31)
+                if (libraryArtwork.isMoving) {
+                    // Keep the main thread clear for smooth 3D cube frames; flush list follow
+                    // and off-screen prefetch as soon as the turn finishes.
+                    deferredPostMotionWork = true
+                    deferredFollowCenter = deferredFollowCenter || needsCentering
+                    deferredFollowStationId = playbackStationId
                 } else {
-                    libraryStationAdapter.prefetchAhead(
-                        firstVisibleRow,
-                        (stationLayout?.findLastVisibleItemPosition() ?: firstVisibleRow) + 31
-                    )
+                    if (firstVisibleRow == RecyclerView.NO_POSITION) {
+                        libraryStationAdapter.prefetchAhead(0, 31)
+                    } else {
+                        libraryStationAdapter.prefetchAhead(
+                            firstVisibleRow,
+                            (stationLayout?.findLastVisibleItemPosition() ?: firstVisibleRow) + 31
+                        )
+                    }
+                    followActiveStation(needsCentering, playbackStationId)
                 }
-                followActiveStation(needsCentering, playbackStationId)
             } else {
                 prepareInitialStationArt(needsCentering, playbackStationId)
             }
@@ -621,6 +635,27 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
                 libraryArtworkPreparing = false
             }
         }
+    }
+
+    private fun flushDeferredPostMotionWork() {
+        if (!deferredPostMotionWork || collectionPickerOpen || !::libraryStationList.isInitialized) return
+        deferredPostMotionWork = false
+        val center = deferredFollowCenter
+        val stationId = deferredFollowStationId
+        deferredFollowCenter = false
+        deferredFollowStationId = null
+        val stationLayout = libraryStationList.layoutManager as? LinearLayoutManager
+        val firstVisibleRow =
+            stationLayout?.findFirstVisibleItemPosition() ?: RecyclerView.NO_POSITION
+        if (firstVisibleRow == RecyclerView.NO_POSITION) {
+            libraryStationAdapter.prefetchAhead(0, 31)
+        } else {
+            libraryStationAdapter.prefetchAhead(
+                firstVisibleRow,
+                (stationLayout?.findLastVisibleItemPosition() ?: firstVisibleRow) + 31
+            )
+        }
+        followActiveStation(center, stationId)
     }
 
     private fun followActiveStation(centerActive: Boolean, stationId: String?) {

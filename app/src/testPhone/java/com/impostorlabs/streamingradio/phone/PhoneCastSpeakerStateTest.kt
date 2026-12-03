@@ -511,6 +511,37 @@ class PhoneCastSpeakerStateTest {
             "Standalone AndroidX fallback without MR2 selectedRoutes must keep isIndividualMembershipKnown=false",
             axFallbackSnap.isIndividualMembershipKnown
         )
+
+        val dynGroupSnap = PhoneCastSpeakerState.build(
+            selectedMr2 = listOf(
+                PhoneCastSpeakerState.RouteRecord(id = eastId, name = "East Speaker", kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER),
+                PhoneCastSpeakerState.RouteRecord(id = kidsId, name = "Kids Speaker", kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER)
+            ),
+            deselectableIds = setOf(kidsId),
+            selectableMr2 = emptyList(),
+            discoveredAx = listOf(
+                PhoneCastSpeakerState.RouteRecord(
+                    id = "com.google.android.gms/.cast.media.CastMediaRouteProviderService:07417940-groupRoute",
+                    name = "East Speaker + 1",
+                    kind = PhoneCastSpeakerState.SpeakerKind.GROUP,
+                    isAggregateOrGroupRoute = true,
+                    isDynamicGroupRoute = true,
+                    isSelectedRoute = false
+                ),
+                PhoneCastSpeakerState.RouteRecord(
+                    id = "com.google.android.gms/.cast.media.CastMediaRouteProviderService:saved-all-speakers",
+                    name = "All Speakers",
+                    kind = PhoneCastSpeakerState.SpeakerKind.GROUP,
+                    isAggregateOrGroupRoute = true,
+                    isDynamicGroupRoute = false,
+                    isSelectedRoute = false
+                )
+            ),
+            selectedAxId = null,
+            fallbackActiveName = "East Speaker + 1",
+            fallbackActiveId = "dyn"
+        )
+        assertEquals(listOf("All Speakers"), dynGroupSnap.switchableSpeakers.map { it.name })
     }
 
     @Test
@@ -548,5 +579,73 @@ class PhoneCastSpeakerStateTest {
         verify(endedReload).setMediaItem(org.mockito.ArgumentMatchers.any(MediaItem::class.java))
         verify(endedReload).prepare()
         verify(endedReload).play()
+    }
+
+    @Test
+    fun dynamicGroupMemberSuffixMatchesControllerWritableVolumeAndDeduplicatesAddList() {
+        val baseId = "com.google.android.gms/.cast.media.CastMediaRoute2ProviderService_Persistent:a9351762"
+        val baseMemberId = "$baseId-member"
+        val kidsId = "com.google.android.gms/.cast.media.CastMediaRoute2ProviderService_Persistent:74569226"
+        val kidsMemberId = "$kidsId-member"
+        val eastId = "com.google.android.gms/.cast.media.CastMediaRoute2ProviderService_Persistent:3e0476e6"
+        val groupAxId = "com.google.android.gms/.cast.media.CastMediaRouteProviderService:ab41a394-groupRoute"
+
+        assertEquals("a9351762", PhoneCastSpeakerState.canonicalKey(baseMemberId))
+        assertEquals(
+            PhoneCastSpeakerState.canonicalKey(kidsId),
+            PhoneCastSpeakerState.canonicalKey(kidsMemberId)
+        )
+
+        val matchedCtrl = PhoneCastSpeakerState.matchMr2ControllerId(
+            candidates = listOf(
+                PhoneCastSpeakerState.Mr2ControllerCandidate(
+                    controllerId = "ctrl-dyn",
+                    selectedRouteIds = listOf(baseMemberId, kidsMemberId),
+                    hasCastFeature = true
+                )
+            ),
+            castDeviceId = "952f21bd-dynamic-group-uuid",
+            verifiedAxMemberIds = setOf(groupAxId, baseId, kidsId)
+        )
+        assertEquals("ctrl-dyn", matchedCtrl)
+
+        val snap = PhoneCastSpeakerState.build(
+            selectedMr2 = listOf(
+                PhoneCastSpeakerState.RouteRecord(id = baseMemberId, name = "Basement speaker", kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER),
+                PhoneCastSpeakerState.RouteRecord(id = kidsMemberId, name = "Kids Speaker", kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER)
+            ),
+            deselectableIds = setOf(kidsMemberId),
+            selectableMr2 = listOf(
+                PhoneCastSpeakerState.RouteRecord(id = kidsId, name = "Kids Speaker", kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER),
+                PhoneCastSpeakerState.RouteRecord(id = eastId, name = "East Speaker", kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER)
+            ),
+            discoveredAx = listOf(
+                PhoneCastSpeakerState.RouteRecord(
+                    id = groupAxId, name = "Basement speaker + 1", kind = PhoneCastSpeakerState.SpeakerKind.GROUP,
+                    isAggregateOrGroupRoute = true, isDynamicGroupRoute = true, isSelectedRoute = true
+                ),
+                PhoneCastSpeakerState.RouteRecord(
+                    id = kidsId, name = "Kids Speaker", kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER,
+                    volume = 18, volumeMax = 50, hasWritableVolume = true
+                ),
+                PhoneCastSpeakerState.RouteRecord(
+                    id = eastId, name = "East Speaker", kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER,
+                    volume = 15, volumeMax = 50, hasWritableVolume = true
+                )
+            ),
+            selectedAxId = groupAxId,
+            fallbackActiveName = "Basement speaker + 1",
+            fallbackActiveId = "952f21bd-dynamic-group-uuid"
+        )
+
+        assertTrue(snap.isIndividualMembershipKnown)
+        assertEquals(listOf("Basement speaker", "Kids Speaker"), snap.activeSpeakers.map { it.name })
+        assertEquals(kidsId, snap.activeSpeakers[1].writableAxRouteId)
+        assertEquals(kidsId, snap.activeSpeakers[0].migrationTargetRouteId)
+        assertEquals(
+            "Already-active -member speaker must not duplicate into ADD SPEAKERS",
+            listOf("East Speaker"),
+            snap.addableSpeakers.map { it.name }
+        )
     }
 }

@@ -106,8 +106,10 @@ class StreamRecoveryCoordinator(
         var requiresPositiveIntent: Boolean = false
         var recovering: Boolean = false
         var permanentFailure: Boolean = false
+        var transientFailures: Int = 0
         var nextRetryMs: Long = FIRST_RETRY_MS
         var pendingRetry: Runnable? = null
+        var bufferingWatchdog: Runnable? = null
         var listenerAttached: Boolean = false
         var observer: ConnectivityObserver? = null
     }
@@ -162,7 +164,16 @@ class StreamRecoveryCoordinator(
                     resetHealthy(session)
                 }
 
+                Player.STATE_BUFFERING -> {
+                    if (canRecover(session) && player.playWhenReady) {
+                        armBufferingWatchdog(session)
+                    } else {
+                        cancelBufferingWatchdog(session)
+                    }
+                }
+
                 Player.STATE_ENDED -> {
+                    cancelBufferingWatchdog(session)
                     if (
                         canRecover(session) &&
                         player.playWhenReady &&
@@ -173,7 +184,9 @@ class StreamRecoveryCoordinator(
                     }
                 }
 
-                else -> Unit
+                else -> {
+                    cancelBufferingWatchdog(session)
+                }
             }
         }
     }
@@ -199,6 +212,9 @@ class StreamRecoveryCoordinator(
                 session.recoveryAuthorized = true
                 session.requiresPositiveIntent = false
                 session.channel = currentChannel()
+                if (player.playbackState == Player.STATE_BUFFERING) {
+                    armBufferingWatchdog(session)
+                }
                 return@dispatchPlayerCallback
             }
 
@@ -235,6 +251,12 @@ class StreamRecoveryCoordinator(
                     session.recoveryAuthorized = player.playWhenReady
                 }
                 resetHealthy(session)
+                if (canRecover(session) &&
+                    player.playWhenReady &&
+                    player.playbackState == Player.STATE_BUFFERING
+                ) {
+                    armBufferingWatchdog(session)
+                }
             }
         }
     }
@@ -280,10 +302,12 @@ class StreamRecoveryCoordinator(
         activeSession = null
 
         cancelRetry(session)
+        cancelBufferingWatchdog(session)
         session.recoveryAuthorized = false
         session.requiresPositiveIntent = false
         session.channel = null
         session.permanentFailure = false
+        session.transientFailures = 0
         session.nextRetryMs = FIRST_RETRY_MS
 
         val observer = session.observer
@@ -379,9 +403,44 @@ class StreamRecoveryCoordinator(
         }
 
         cancelRetry(session)
+        cancelBufferingWatchdog(session)
         session.nextRetryMs = FIRST_RETRY_MS
+        session.transientFailures = 0
         session.permanentFailure = false
         publishPhase(session, RecoveryPhase.HEALTHY)
+    }
+
+    private fun armBufferingWatchdog(session: Session) {
+        if (session.bufferingWatchdog != null || !canRecover(session) || knownOffline) {
+            return
+        }
+        val baselineBufferedMs = player.bufferedPosition
+        val watchdog = object : Runnable {
+            override fun run() {
+                if (!isActive(session) || session.bufferingWatchdog !== this) return
+                session.bufferingWatchdog = null
+                if (!canRecover(session) || !player.playWhenReady) return
+                if (player.playbackState == Player.STATE_BUFFERING) {
+                    if (player.bufferedPosition > baselineBufferedMs) {
+                        armBufferingWatchdog(session)
+                    } else {
+                        handleFailure(session, java.io.IOException("Stream buffering timed out"))
+                    }
+                }
+            }
+        }
+        session.bufferingWatchdog = watchdog
+        if (!mainHandler.postDelayed(watchdog, BUFFERING_WATCHDOG_MS)) {
+            if (session.bufferingWatchdog === watchdog) {
+                session.bufferingWatchdog = null
+            }
+        }
+    }
+
+    private fun cancelBufferingWatchdog(session: Session) {
+        val watchdog = session.bufferingWatchdog ?: return
+        session.bufferingWatchdog = null
+        mainHandler.removeCallbacks(watchdog)
     }
 
     private fun handleFailure(session: Session, error: Throwable) {
@@ -389,16 +448,27 @@ class StreamRecoveryCoordinator(
             return
         }
 
+        cancelBufferingWatchdog(session)
         val permanent = isPermanentStreamFailure(error)
-        session.permanentFailure = permanent
-
         if (permanent) {
+            session.permanentFailure = true
             cancelRetry(session)
             publishPhase(session, RecoveryPhase.FAILED_PERMANENT)
             scheduleRetry(session, PERMANENT_RECHECK_MS)
         } else {
-            publishWaitingPhase(session)
-            scheduleTransientRetry(session)
+            if (!knownOffline) {
+                session.transientFailures += 1
+            }
+            if (!knownOffline && session.transientFailures >= UNREACHABLE_FAILURE_THRESHOLD) {
+                session.permanentFailure = true
+                cancelRetry(session)
+                publishPhase(session, RecoveryPhase.FAILED_PERMANENT)
+                scheduleRetry(session, PERMANENT_RECHECK_MS)
+            } else {
+                session.permanentFailure = false
+                publishWaitingPhase(session)
+                scheduleTransientRetry(session)
+            }
         }
     }
 
@@ -505,9 +575,18 @@ class StreamRecoveryCoordinator(
             session.recovering = false
         }
 
-        if (canRecover(session) && player.playbackState == Player.STATE_READY) {
-            session.channel = currentChannel()
-            resetHealthy(session)
+        if (canRecover(session)) {
+            when (player.playbackState) {
+                Player.STATE_READY -> {
+                    session.channel = currentChannel()
+                    resetHealthy(session)
+                }
+                Player.STATE_BUFFERING -> {
+                    if (player.playWhenReady) {
+                        armBufferingWatchdog(session)
+                    }
+                }
+            }
         }
     }
 
@@ -573,6 +652,7 @@ class StreamRecoveryCoordinator(
 
         if (knownOffline) {
             cancelRetry(session)
+            cancelBufferingWatchdog(session)
         }
 
         if (!canRecover(session)) {
@@ -589,6 +669,9 @@ class StreamRecoveryCoordinator(
         if (!wasOffline) {
             return
         }
+
+        session.nextRetryMs = FIRST_RETRY_MS
+        session.transientFailures = 0
 
         if (status == RecoveryPhase.HEALTHY && session.pendingRetry == null) {
             val playbackState = player.playbackState
@@ -743,5 +826,7 @@ class StreamRecoveryCoordinator(
         const val FIRST_RETRY_MS: Long = 1_500L
         const val MAX_RETRY_MS: Long = 24_000L
         const val PERMANENT_RECHECK_MS: Long = 25_000L
+        const val BUFFERING_WATCHDOG_MS: Long = 12_000L
+        const val UNREACHABLE_FAILURE_THRESHOLD: Int = 4
     }
 }

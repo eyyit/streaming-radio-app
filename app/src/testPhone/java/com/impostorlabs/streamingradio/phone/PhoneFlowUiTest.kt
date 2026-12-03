@@ -942,6 +942,54 @@ class PhoneFlowUiTest {
         }
     }
 
+    @Test fun externalStationChangeRevealsNewRowEvenAfterPriorUserScroll() {
+        org.robolectric.Shadows.shadowOf(context).declareComponentUnbindable(
+            android.content.ComponentName(context, StreamingRadioService::class.java)
+        )
+        val entries = (1..20).joinToString("\n", prefix = "#EXTM3U\n") {
+            "#EXTINF:-1,Station $it\nhttps://radio.example/$it"
+        }
+        runBlocking { repo.saveLocalPlaylist("Test list", entries) }
+        val all = repo.all()
+        val host = Robolectric.buildActivity(PhoneLibraryActivity::class.java)
+        host.get().setTheme(R.style.Theme_StreamingRadioPhone)
+        try {
+            val activity = host.setup().get()
+            val adapter = PhoneStationAdapter(activity, prefs, repo) {}
+            adapter.update(all)
+            val list = RecyclerView(activity).apply {
+                layoutManager = androidx.recyclerview.widget.LinearLayoutManager(activity)
+                this.adapter = adapter
+            }
+            activity.setContentView(list)
+            val widthSpec = View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY)
+            val heightSpec = View.MeasureSpec.makeMeasureSpec(280, View.MeasureSpec.EXACTLY)
+            list.measure(widthSpec, heightSpec)
+            list.layout(0, 0, 360, 280)
+
+            val follow = PhoneStationFollow()
+            follow.reveal(list, adapter, "all", all[0].channelId)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.SECONDS)
+
+            // Simulate user browsing away from station 0.
+            list.scrollBy(0, 200)
+            // Metadata update for the SAME station must not snap back to row 0.
+            follow.reveal(list, adapter, "all", all[0].channelId)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.SECONDS)
+            val layout = list.layoutManager as androidx.recyclerview.widget.LinearLayoutManager
+            assertTrue("Same-station update must respect user browse scroll", layout.findFirstVisibleItemPosition() > 0)
+
+            // External station change (Next/Prev/swipe/Cast) to station 15 must reveal row 15.
+            follow.reveal(list, adapter, "all", all[15].channelId)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper(2, java.util.concurrent.TimeUnit.SECONDS)
+            list.measure(widthSpec, heightSpec)
+            list.layout(0, 0, 360, 280)
+            assertNotNull("New station row 15 must be revealed after external station change", layout.findViewByPosition(15))
+        } finally {
+            host.pause().stop().destroy()
+        }
+    }
+
     private fun measureCompact(root: View) {
         val density = context.resources.displayMetrics.density
         root.measure(View.MeasureSpec.makeMeasureSpec((320*density).toInt(), View.MeasureSpec.EXACTLY),

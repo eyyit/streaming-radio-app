@@ -55,7 +55,27 @@ internal class PhoneStationArtworkCache(
         }
 
     private val activeThumbnailLoads = mutableMapOf<String, Uri>()
+    private val forceRevalidateKeys = mutableSetOf<String>()
+    private val fallbackUris = java.util.concurrent.ConcurrentHashMap<String, Uri>()
     private var pendingThumbnailUris = emptyList<Uri>()
+
+    /**
+     * Registers a local station-artwork fallback URI when a remote playlist logo URL fails (e.g. 404).
+     * If multiple stations share the same broken remote URL, marks it ambiguous so each row renders
+     * its own initials instead of another station's card.
+     */
+    fun registerFallback(primary: Uri, fallback: Uri?) {
+        if (fallback == null || fallback == Uri.EMPTY || !usesNetworkArtwork(primary) || primary == fallback) return
+        val key = primary.toString()
+        if (fallbackUris.size >= MAX_FALLBACK_URIS && !fallbackUris.containsKey(key)) return
+        val existing = fallbackUris.putIfAbsent(key, fallback)
+        if (existing != null && existing != fallback && existing != Uri.EMPTY) {
+            fallbackUris[key] = Uri.EMPTY
+        }
+    }
+
+    internal fun fallbackForTest(primary: Uri): Uri? =
+        fallbackUris[primary.toString()]?.takeIf { it != Uri.EMPTY }
 
     private val permitsNetworkArtwork: Boolean
         get() = artworkPreferences.onlineArtworkEnabled
@@ -97,6 +117,9 @@ internal class PhoneStationArtworkCache(
     fun ensureLoaded(uri: Uri?) {
         if (uri == null || !permitsThumbnail(uri)) return
         if (!isMutableProviderSource(uri) && rememberedThumbnail(uri) != null) return
+        if (isMutableProviderSource(uri)) {
+            forceRevalidateKeys.add(uri.toString())
+        }
 
         pendingThumbnailUris = listOf(uri) + pendingThumbnailUris.filterNot { it == uri }
         drainThumbnailQueue()
@@ -126,23 +149,29 @@ internal class PhoneStationArtworkCache(
 
     private fun drainThumbnailQueue() {
         while (activeThumbnailLoads.size < CONCURRENT_THUMBNAIL_LOADS) {
-            val networkSlotOccupied = activeThumbnailLoads.values.any(::usesNetworkArtwork)
+            val activeNetworkCount = activeThumbnailLoads.values.count(::usesNetworkArtwork)
             val nextUri = pendingThumbnailUris.firstOrNull { candidate ->
                 val cacheKey = candidate.toString()
                 cacheKey !in activeThumbnailLoads &&
                     permitsThumbnail(candidate) &&
-                    (isMutableProviderSource(candidate) ||
+                    (cacheKey in forceRevalidateKeys ||
                         rememberedThumbnail(candidate) == null) &&
-                    (!usesNetworkArtwork(candidate) || !networkSlotOccupied)
+                    (!usesNetworkArtwork(candidate) || activeNetworkCount < MAX_CONCURRENT_NETWORK_LOADS)
             } ?: return
 
             val cacheKey = nextUri.toString()
             pendingThumbnailUris = pendingThumbnailUris.filterNot { it == nextUri }
+            forceRevalidateKeys.remove(cacheKey)
             activeThumbnailLoads[cacheKey] = nextUri
+            val loadContext = if (usesNetworkArtwork(nextUri)) {
+                ArtworkWorkScheduler.networkContext
+            } else {
+                ArtworkWorkScheduler.dispatcher
+            }
 
             scope.launch {
                 try {
-                    val readyThumbnail = withContext(ArtworkWorkScheduler.dispatcher) {
+                    val readyThumbnail = withContext(loadContext) {
                         loadThumbnail(nextUri, allowNetwork = true)
                     }
                     currentCoroutineContext().ensureActive()
@@ -150,8 +179,15 @@ internal class PhoneStationArtworkCache(
                         permitsThumbnail(nextUri) &&
                         readyThumbnail.policyKey == policyKey(nextUri)
                     ) {
+                        val previous = rowThumbnails.get(cacheKey)
                         rowThumbnails.put(cacheKey, readyThumbnail)
-                        onLoaded?.invoke(nextUri)
+                        val changed = previous == null ||
+                            previous.sourceKey != readyThumbnail.sourceKey ||
+                            previous.policyKey != readyThumbnail.policyKey ||
+                            previous.bitmap !== readyThumbnail.bitmap
+                        if (changed) {
+                            onLoaded?.invoke(nextUri)
+                        }
                     }
                 } finally {
                     activeThumbnailLoads.remove(cacheKey)
@@ -248,9 +284,17 @@ internal class PhoneStationArtworkCache(
             val policy = policyKey(uri)
             val key = thumbnailKey(uri, policy)
             val remembered = rememberedThumbnail(uri)?.takeIf { it.sourceKey == key }
+            var usedFallback = false
             val bitmap = remembered?.bitmap ?: readThumbnail(key) ?: when {
                 usesNetworkArtwork(uri) && !allowNetwork -> reuseLoaderThumbnail(uri)
-                else -> fetchThumbnail(uri)
+                else -> fetchThumbnail(uri) ?: run {
+                    if (usesNetworkArtwork(uri) && allowNetwork) {
+                        val fb = fallbackUris[uri.toString()]?.takeIf { it != Uri.EMPTY }
+                        if (fb != null && permitsThumbnail(fb)) {
+                            fetchThumbnail(fb)?.also { usedFallback = true }
+                        } else null
+                    } else null
+                }
             } ?: return null
 
             currentCoroutineContext().ensureActive()
@@ -259,10 +303,10 @@ internal class PhoneStationArtworkCache(
                 currentPolicy == policy &&
                 thumbnailKey(uri, currentPolicy) == key
             ) {
-                if (remembered == null && uri.scheme != "file") {
+                if (remembered == null && !usedFallback && uri.scheme != "file") {
                     storeThumbnail(key, bitmap)
                 }
-                return Thumbnail(bitmap, key, policy)
+                return Thumbnail(bitmap, if (usedFallback) "fallback:$key" else key, policy)
             }
         }
         return null
@@ -270,8 +314,12 @@ internal class PhoneStationArtworkCache(
 
     private suspend fun fetchThumbnail(uri: Uri): Bitmap? {
         val previewDrawable =
-            BitmapArtworkLoader.loadStationPreview(cacheContext, uri) as? BitmapDrawable
-                ?: return null
+            BitmapArtworkLoader.loadStationPreview(
+                context = cacheContext,
+                uri = uri,
+                maxEdgePx = THUMBNAIL_EDGE_PX,
+                cacheInMemory = false
+            ) as? BitmapDrawable ?: return null
         return fitThumbnail(previewDrawable.bitmap)
     }
 
@@ -364,6 +412,8 @@ internal class PhoneStationArtworkCache(
         const val THUMBNAIL_ENTRY_BYTES = 512 * 1024
         const val THUMBNAIL_DISK_BYTES = 16L * 1024 * 1024
         const val CONCURRENT_THUMBNAIL_LOADS = 3
+        const val MAX_CONCURRENT_NETWORK_LOADS = 1
+        const val MAX_FALLBACK_URIS = 2048
         const val INITIAL_NETWORK_THUMBNAILS = 10
         const val INITIAL_THUMBNAIL_WAIT_MS = 800L
         const val THUMBNAIL_POLL_MS = 16L

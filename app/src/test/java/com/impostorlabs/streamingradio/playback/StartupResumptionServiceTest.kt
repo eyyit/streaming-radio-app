@@ -1145,6 +1145,125 @@ class StartupResumptionServiceTest {
         }
     }
 
+    @Test
+    fun browseRowFavoriteActionUsesAndroidAutoMediaItemExtraUpdatesPresetOrderAndNotifiesBrowse() {
+        val stations = catalog.all()
+        assertTrue(stations.size >= 2)
+        val playing = stations[0]
+        val rowStation = stations[1]
+        settings.starredIds = emptySet()
+        settings.presetOrder = listOf(playing.channelId)
+
+        withService { _, player, callback, session ->
+            player.setMediaItem(
+                MediaItem.Builder()
+                    .setMediaId(playing.sessionItemId)
+                    .setUri(playing.streamUri)
+                    .build()
+            )
+            shadowOf(Looper.getMainLooper()).idle()
+
+            val browseExtras = Bundle().apply {
+                putString(
+                    "androidx.media.utils.extras.KEY_CUSTOM_BROWSER_ACTION_MEDIA_ITEM_ID",
+                    RadioStation.scopedMediaId(
+                        rowStation.sessionItemId,
+                        StreamingRadioService.ROUTE_CATALOG
+                    )
+                )
+            }
+            val addResult = callback.onCustomCommand(
+                session,
+                localAppController,
+                SessionCommand(StreamingRadioService.CMD_ID_STAR_ADD, Bundle.EMPTY),
+                browseExtras
+            ).get()
+            assertEquals(SessionResult.RESULT_SUCCESS, addResult.resultCode)
+            assertTrue(
+                "Row station must be starred via KEY_CUSTOM_BROWSER_ACTION_MEDIA_ITEM_ID",
+                rowStation.channelId in AppPreferences(context).starredIds
+            )
+            assertFalse(
+                "Currently playing station must NOT be starred when row action targets another station",
+                playing.channelId in AppPreferences(context).starredIds
+            )
+            assertEquals(
+                listOf(playing.channelId, rowStation.channelId),
+                AppPreferences(context).presetOrder
+            )
+
+            val removeResult = callback.onCustomCommand(
+                session,
+                localAppController,
+                SessionCommand(StreamingRadioService.CMD_ID_STAR_REMOVE, Bundle.EMPTY),
+                browseExtras
+            ).get()
+            assertEquals(SessionResult.RESULT_SUCCESS, removeResult.resultCode)
+            assertFalse(rowStation.channelId in AppPreferences(context).starredIds)
+        }
+    }
+
+    @Test
+    fun emptyVoiceSearchRequestFallsBackToPreferredResumeStation() {
+        val expected = catalog.preferredResumeStation()!!
+        withService { _, _, callback, session ->
+            val emptyVoiceRequest = MediaItem.Builder()
+                .setMediaId("")
+                .setRequestMetadata(
+                    MediaItem.RequestMetadata.Builder()
+                        .setSearchQuery("")
+                        .build()
+                )
+                .build()
+            val resolved = callback.onSetMediaItems(
+                session,
+                localAppController,
+                listOf(emptyVoiceRequest),
+                0,
+                0
+            ).get()
+            assertEquals(
+                expected.channelId,
+                RadioStation.parseChannelId(resolved.mediaItems[resolved.startIndex].mediaId)
+            )
+        }
+    }
+
+    @Test
+    fun artworkPendingStateChangesRefreshSessionCustomLayoutLabel() {
+        settings.onlineArtworkEnabled = true
+        val controller = Robolectric.buildService(StreamingRadioService::class.java)
+        try {
+            controller.create()
+            val session = controller.get().onGetSession(localAppController)!!
+            val expectedTrackArtButton = BuildConfig.IS_AUTOMOTIVE
+            if (expectedTrackArtButton) {
+                LivePlaybackHub.dispatch(
+                    PlaybackSignal.TransportUpdated(
+                        requested = true,
+                        audible = true,
+                        phase = ConnectionPhase.LIVE
+                    )
+                )
+                LivePlaybackHub.dispatch(PlaybackSignal.ArtworkLoadingChanged(true))
+                shadowOf(Looper.getMainLooper()).idle()
+                assertTrue(
+                    "Pending artwork must label custom button Finding track art…",
+                    session.customLayout.any { it.displayName == "Finding track art…" }
+                )
+
+                LivePlaybackHub.dispatch(PlaybackSignal.ArtworkLoadingChanged(false))
+                shadowOf(Looper.getMainLooper()).idle()
+                assertTrue(
+                    "Completed artwork lookup must reset custom button label to Find track art",
+                    session.customLayout.any { it.displayName == "Find track art" }
+                )
+            }
+        } finally {
+            controller.destroy()
+        }
+    }
+
     private fun assertResume(
         parent: String,
         selected: RadioStation,

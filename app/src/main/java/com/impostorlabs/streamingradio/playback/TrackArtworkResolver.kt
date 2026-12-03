@@ -131,6 +131,7 @@ object TrackArtworkResolver {
                     omittedCovers
                 )
                 currentCoroutineContext().ensureActive()
+                requestSchedule.recordSuccess(lookupRevision)
 
                 val verified = completed.meta
                 if (verified != null) {
@@ -252,6 +253,7 @@ object TrackArtworkResolver {
 
             val saved = entries[identity]
             val outcome = if (saved == null) {
+                if (omittedCovers.isNotEmpty()) return@synchronized null
                 ArtworkLookupOutcome.NotFound
             } else {
                 val address = CandidateVerification.secureUrl(saved.coverUrl)
@@ -301,6 +303,7 @@ object TrackArtworkResolver {
         private val requestGate = Mutex()
         private var nextSearchMs = 0L
         private var retryDeadlineMs = 0L
+        private var consecutiveFailures = 0
         private var activeRevision = 0L
 
         fun retryDelay(): Long? = synchronized(guard) {
@@ -334,17 +337,33 @@ object TrackArtworkResolver {
             }
         }
 
+        fun recordSuccess(expectedRevision: Long) {
+            synchronized(guard) {
+                if (expectedRevision == activeRevision) {
+                    consecutiveFailures = 0
+                }
+            }
+        }
+
         fun recordFailure(
             suggestedSeconds: Long?,
             expectedRevision: Long
         ): ArtworkLookupOutcome.TemporaryFailure {
-            val retrySeconds = (suggestedSeconds ?: 30L).coerceIn(1L, 86_400L)
-            synchronized(guard) {
+            val retrySeconds = synchronized(guard) {
+                val backoff = if (expectedRevision == activeRevision) {
+                    val shift = consecutiveFailures.coerceAtMost(5)
+                    consecutiveFailures = (consecutiveFailures + 1).coerceAtMost(6)
+                    (1L shl shift).coerceAtMost(30L)
+                } else {
+                    1L
+                }
+                val computed = (suggestedSeconds ?: backoff).coerceIn(1L, 86_400L)
                 if (expectedRevision == activeRevision) {
                     val proposedDeadline =
-                        SystemClock.elapsedRealtime() + retrySeconds * 1_000L
+                        SystemClock.elapsedRealtime() + computed * 1_000L
                     retryDeadlineMs = maxOf(retryDeadlineMs, proposedDeadline)
                 }
+                computed
             }
             return ArtworkLookupOutcome.TemporaryFailure(retrySeconds)
         }
@@ -353,6 +372,7 @@ object TrackArtworkResolver {
             synchronized(guard) {
                 // Clearing results must not bypass spacing after a real request.
                 retryDeadlineMs = 0L
+                consecutiveFailures = 0
                 activeRevision = newRevision
             }
         }
@@ -401,14 +421,15 @@ object TrackArtworkResolver {
             try {
                 return SafeHttp.headExists(address, USER_AGENT)
             } catch (headFailure: SafeHttp.HttpStatusException) {
+                if (headFailure.statusCode in setOf(404, 410)) return false
                 if (headFailure.statusCode != 405) throw headFailure
             }
 
             return try {
                 SafeHttp.getBytes(address, MAX_PROBE_BYTES, USER_AGENT).isNotEmpty()
             } catch (downloadFailure: SafeHttp.HttpStatusException) {
-                if (downloadFailure.statusCode != 404) throw downloadFailure
-                false
+                if (downloadFailure.statusCode in setOf(404, 410)) return false
+                throw downloadFailure
             }
         }
 

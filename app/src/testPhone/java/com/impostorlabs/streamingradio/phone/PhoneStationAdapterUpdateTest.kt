@@ -187,7 +187,7 @@ class PhoneStationAdapterUpdateTest {
             .build()
         assertEquals(expectedUri, metadata.stationArtworkUri(station))
         val uri = requireNotNull(metadata.phoneStationArtworkUri(context, prefs, station))
-        assertEquals(expectedUri, uri)
+        assertEquals(Uri.parse("https://logos.example/$id.png"), uri)
 
         val host = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val cache = PhoneStationArtworkCache(context, host.get().lifecycleScope)
@@ -271,6 +271,113 @@ class PhoneStationAdapterUpdateTest {
 
             assertFalse("Station changes must keep the existing list", invalidatedAll)
             assertEquals("Refresh both the former and current station", listOf(1, 2), changes.map { it.position })
+        } finally {
+            host.pause().stop().destroy()
+        }
+    }
+
+    @Test fun phoneStationArtworkUriFallsBackToHttpsPlaylistLogoUntilHighResStoreImageExists() {
+        prefs.onlineArtworkEnabled = true
+        val metadata = SessionMetadataComposer(context, prefs)
+        val withHttpsLogo = station("pl-https", "https://logos.example/station.png")
+        val withNonNetworkLogo = station("pl-file", "file:///data/user/0/app/private.png")
+        val storeUri = metadata.stationArtworkUri(withHttpsLogo)
+
+        // Without a validated >=512px store logo, Phone must display the playlist's HTTPS tvg-logo.
+        assertEquals(
+            Uri.parse("https://logos.example/station.png"),
+            metadata.phoneStationArtworkUri(context, prefs, withHttpsLogo)
+        )
+        // Non-network links are never trusted; fall back to the content provider route.
+        assertEquals(
+            metadata.stationArtworkUri(withNonNetworkLogo),
+            metadata.phoneStationArtworkUri(context, prefs, withNonNetworkLogo)
+        )
+
+        // Offline mode must not return remote artwork URLs.
+        prefs.onlineArtworkEnabled = false
+        assertEquals(storeUri, metadata.phoneStationArtworkUri(context, prefs, withHttpsLogo))
+        prefs.onlineArtworkEnabled = true
+
+        // Once a >=512px store logo exists, Phone switches to the validated local store URI.
+        val stationDir = java.io.File(context.filesDir, "station-art").apply { mkdirs() }
+        val highRes = java.io.File(stationDir, "${PlaylistM3uCodec.stableKey(withHttpsLogo.channelId)}.jpg")
+        val bmp = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
+        try {
+            highRes.outputStream().use { check(bmp.compress(Bitmap.CompressFormat.JPEG, 90, it)) }
+            assertEquals(storeUri, metadata.phoneStationArtworkUri(context, prefs, withHttpsLogo))
+        } finally {
+            bmp.recycle()
+            highRes.delete()
+        }
+    }
+
+    @Test fun unchangedCachedStationThumbnailsDoNotEmitPhantomOnLoadedCallbacks() {
+        prefs.onlineArtworkEnabled = true
+        val station = station("no-blink")
+        val metadata = SessionMetadataComposer(context, prefs)
+        val uri = requireNotNull(metadata.phoneStationArtworkUri(context, prefs, station))
+        val host = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val cache = PhoneStationArtworkCache(context, host.get().lifecycleScope)
+        val artworkFile = cache.cacheFileForTest(uri)
+        try {
+            val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply {
+                eraseColor(Color.YELLOW)
+            }
+            try {
+                artworkFile.outputStream().use {
+                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+                }
+            } finally {
+                bitmap.recycle()
+            }
+            runBlocking { cache.restore(uri) }
+            val loadedUris = mutableListOf<Uri>()
+            cache.onLoaded = { loadedUris += it }
+
+            // Prefetching an already-cached mutable URI must not reload or emit onLoaded.
+            cache.prefetch(listOf(uri))
+            org.robolectric.shadows.ShadowLooper.shadowMainLooper().idle()
+            assertTrue("Prefetching an unchanged cached station must not emit onLoaded", loadedUris.isEmpty())
+
+            // Even an explicit ensureLoaded revalidation with unchanged source bytes must not fire onLoaded.
+            cache.ensureLoaded(uri)
+            val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(2)
+            while (System.nanoTime() < deadline) {
+                org.robolectric.shadows.ShadowLooper.shadowMainLooper().idle()
+                Thread.sleep(10)
+            }
+            assertTrue("Unchanged mutable bytes must not emit phantom onLoaded notifications", loadedUris.isEmpty())
+        } finally {
+            host.pause().stop().destroy()
+            artworkFile.delete()
+        }
+    }
+
+    @Test fun sharedRemoteLogoUrlMarksFallbackAmbiguousInsteadOfOverwriting() {
+        val host = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val cache = PhoneStationArtworkCache(context, host.get().lifecycleScope)
+        try {
+            val sharedUrl = Uri.parse("https://logos.example/shared-dead.png")
+            val uniqueUrl = Uri.parse("https://logos.example/unique-dead.png")
+            val fbA = Uri.parse("content://test/station/a")
+            val fbB = Uri.parse("content://test/station/b")
+
+            cache.registerFallback(uniqueUrl, fbA)
+            cache.registerFallback(uniqueUrl, fbA)
+            assertEquals(fbA, cache.fallbackForTest(uniqueUrl))
+
+            cache.registerFallback(sharedUrl, fbA)
+            assertEquals(fbA, cache.fallbackForTest(sharedUrl))
+            cache.registerFallback(sharedUrl, fbB)
+            assertEquals(
+                "Shared broken URL across distinct stations must not render another station's fallback",
+                null,
+                cache.fallbackForTest(sharedUrl)
+            )
+            // Re-registering station A must keep it ambiguous.
+            cache.registerFallback(sharedUrl, fbA)
+            assertEquals(null, cache.fallbackForTest(sharedUrl))
         } finally {
             host.pause().stop().destroy()
         }

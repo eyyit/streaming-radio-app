@@ -1,6 +1,8 @@
 package com.impostorlabs.streamingradio.phone
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Rect
@@ -17,7 +19,9 @@ import android.os.SystemClock
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
@@ -34,6 +38,8 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.core.view.ViewCompat
+import androidx.mediarouter.app.MediaRouteChooserDialog
+import androidx.mediarouter.app.MediaRouteChooserDialogFragment
 import androidx.mediarouter.app.MediaRouteControllerDialog
 import androidx.mediarouter.app.MediaRouteControllerDialogFragment
 import androidx.mediarouter.app.MediaRouteDialogFactory
@@ -43,20 +49,809 @@ import com.google.android.gms.cast.Cast
 import com.google.android.gms.cast.MediaStatus
 import com.google.android.gms.cast.framework.CastContext
 import com.google.android.gms.cast.framework.CastSession
+import com.google.android.gms.cast.framework.SessionManagerListener
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
 import com.impostorlabs.streamingradio.R
 import com.impostorlabs.streamingradio.data.AppearanceTheme
+import java.util.Locale
 import kotlin.math.roundToInt
 
-/** Only the controller dialog changes; the SDK chooser and system switcher remain standard. */
+/** Provides matching dark rounded modals for both initial Cast chooser and Speaker Manager. */
 internal object PhoneCastReceiverDialogFactory : MediaRouteDialogFactory() {
+    override fun onCreateChooserDialogFragment(): MediaRouteChooserDialogFragment =
+        PhoneCastChooserDialogFragment()
+
     override fun onCreateControllerDialogFragment(): MediaRouteControllerDialogFragment =
         PhoneCastReceiverDialogFragment()
+}
+
+class PhoneCastChooserDialogFragment : MediaRouteChooserDialogFragment() {
+    override fun onCreateChooserDialog(context: Context, savedInstanceState: Bundle?):
+        MediaRouteChooserDialog = PhoneCastChooserDialog(context).apply {
+            onConnectedTransitionToSpeakers = { transitionToSpeakersDialog() }
+        }
+
+    override fun dismiss() {
+        (dialog as? PhoneCastChooserDialog)?.allowExplicitDismiss()
+        super.dismiss()
+    }
+
+    override fun dismissAllowingStateLoss() {
+        (dialog as? PhoneCastChooserDialog)?.allowExplicitDismiss()
+        super.dismissAllowingStateLoss()
+    }
+
+    override fun onDestroyView() {
+        (dialog as? PhoneCastChooserDialog)?.allowExplicitDismiss()
+        super.onDestroyView()
+    }
+
+    private fun transitionToSpeakersDialog() {
+        val fm = runCatching { parentFragmentManager }.getOrNull() ?: return
+        if (fm.isStateSaved || !isAdded) return
+        runCatching { dismissAllowingStateLoss() }
+        if (fm.findFragmentByTag(SPEAKERS_DIALOG_TAG) == null) {
+            runCatching {
+                PhoneCastReceiverDialogFactory.onCreateControllerDialogFragment()
+                    .show(fm, SPEAKERS_DIALOG_TAG)
+            }
+        }
+    }
+
+    private companion object {
+        const val SPEAKERS_DIALOG_TAG = "android.support.v7.mediarouter:MediaRouteControllerDialogFragment"
+    }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal class PhoneCastChooserDialog(context: Context) :
+    MediaRouteChooserDialog(context, R.style.ThemeOverlay_StreamingRadioPhone_CastController) {
+
+    var onConnectedTransitionToSpeakers: (() -> Unit)? = null
+    internal var routesOverrideForTest: (() -> List<PhoneCastSpeakerState.AvailableSpeaker>)? = null
+    internal var selectRouteHandlerForTest: ((String) -> Boolean)? = null
+    internal var isSessionReadyForTest: (() -> Boolean)? = null
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var chooserAttached = false
+    private var explicitDismissAllowed = false
+    private var transitioningToSpeakers = false
+    private var connectingRouteId: String? = null
+    private var connectingRouteName: String? = null
+    private var connectedSinceMs = 0L
+    private var errorNotice: String? = null
+
+    private var statusBanner: LinearLayout? = null
+    private var statusSpinner: ProgressBar? = null
+    private var statusText: TextView? = null
+    private var devicesHeader: TextView? = null
+    private var devicesContainer: LinearLayout? = null
+    private var groupsHeader: TextView? = null
+    private var groupsContainer: LinearLayout? = null
+    private var searchingRow: LinearLayout? = null
+
+    private var axRouter: MediaRouter? = null
+    private var axCallback: MediaRouter.Callback? = null
+    private var routingListener: (() -> Unit)? = null
+    private var sessionListenerRegistered = false
+    private var connectTimeoutRunnable: Runnable? = null
+    private var readyPollRunnable: Runnable? = null
+
+    private val castSessionListener = object : SessionManagerListener<CastSession> {
+        override fun onSessionStarting(session: CastSession) = refreshChooserUi()
+        override fun onSessionStarted(session: CastSession, sessionId: String) = checkReadyForSpeakersTransition()
+        override fun onSessionStartFailed(session: CastSession, error: Int) {
+            val failedName = connectingRouteName
+            clearConnectAttempt()
+            if (!failedName.isNullOrBlank()) {
+                errorNotice = context.getString(R.string.cast_chooser_err_connect_failed, failedName)
+            }
+            refreshChooserUi()
+        }
+        override fun onSessionEnding(session: CastSession) = Unit
+        override fun onSessionEnded(session: CastSession, error: Int) = Unit
+        override fun onSessionResuming(session: CastSession, sessionId: String) = refreshChooserUi()
+        override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) = checkReadyForSpeakersTransition()
+        override fun onSessionResumeFailed(session: CastSession, error: Int) {
+            val failedName = connectingRouteName
+            clearConnectAttempt()
+            if (!failedName.isNullOrBlank()) {
+                errorNotice = context.getString(R.string.cast_chooser_err_connect_failed, failedName)
+            }
+            refreshChooserUi()
+        }
+        override fun onSessionSuspended(session: CastSession, reason: Int) = Unit
+    }
+
+    private fun dp(value: Int): Int = PhoneUi.dp(context, value)
+
+    private fun accent(): Int = runCatching { AppearanceTheme.current(context).accent }
+        .getOrDefault(0xff159fe0.toInt())
+
+    private fun borderedShape(fill: Int, stroke: Int, radiusDp: Int, strokeWidthDp: Int = 1) =
+        GradientDrawable().apply {
+            setColor(fill)
+            cornerRadius = dp(radiusDp).toFloat()
+            setStroke(dp(strokeWidthDp), stroke)
+        }
+
+    private fun rippleSurface(content: Drawable, rippleColor: Int = PhoneCastReceiverDialog.RIPPLE_COLOR): Drawable =
+        RippleDrawable(ColorStateList.valueOf(rippleColor), content, content)
+
+    private fun applyButtonSemantics(view: View) {
+        view.accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.className = Button::class.java.name
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(buildChooserView())
+        applyChooserWindowStyle()
+        refreshChooserUi()
+    }
+
+    private fun applyChooserWindowStyle() {
+        runCatching {
+            window?.apply {
+                setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                setDimAmount(0.60f)
+            }
+        }
+    }
+
+    private fun buildChooserView(): View {
+        val accentColor = accent()
+
+        val headerWrap = PhoneUi.column(context).apply {
+            setPadding(dp(16), dp(16), dp(10), dp(12))
+        }
+        val headerTop = PhoneUi.row(context)
+        val heading = PhoneUi.text(context, context.getString(R.string.cast_chooser_title), 22f).apply {
+            setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(-2, -2)
+            ViewCompat.setAccessibilityHeading(this, true)
+        }
+        val closeBtn = ImageButton(context).apply {
+            tag = "cast_chooser_close_btn"
+            setImageResource(R.drawable.phone_ic_close)
+            imageTintList = ColorStateList.valueOf(PhoneUi.MUTED)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            background = rippleSurface(PhoneUi.shape(context, Color.TRANSPARENT, 999))
+            contentDescription = context.getString(R.string.cast_chooser_close)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            setOnClickListener { dismissExplicitly() }
+        }
+        headerTop.addView(heading)
+        headerTop.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        headerTop.addView(closeBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
+        headerWrap.addView(headerTop)
+
+        val banner = PhoneUi.row(context).apply {
+            tag = "cast_chooser_status_banner"
+            background = borderedShape(PhoneCastReceiverDialog.MODAL_ROW, PhoneCastReceiverDialog.MODAL_BORDER, 12, strokeWidthDp = 1)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            visibility = View.GONE
+        }
+        val spinner = ProgressBar(context).apply {
+            isIndeterminate = true
+            indeterminateTintList = ColorStateList.valueOf(accentColor)
+        }
+        val bannerTv = PhoneUi.text(context, "", 13f).apply {
+            setTypeface(typeface, Typeface.BOLD)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        banner.addView(spinner, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(8) })
+        banner.addView(bannerTv, LinearLayout.LayoutParams(0, -2, 1f))
+        headerWrap.addView(banner, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); marginEnd = dp(6) })
+        statusBanner = banner
+        statusSpinner = spinner
+        statusText = bannerTv
+
+        val headerDivider = View(context).apply {
+            setBackgroundColor(PhoneCastReceiverDialog.MODAL_DIVIDER)
+            layoutParams = LinearLayout.LayoutParams(-1, dp(1))
+        }
+
+        val bodyCol = PhoneUi.column(context).apply {
+            setPadding(dp(16), dp(12), dp(16), dp(16))
+        }
+
+        val devHeader = sectionHeader(context.getString(R.string.cast_chooser_devices_section)).apply {
+            tag = "cast_chooser_devices_header"
+            visibility = View.GONE
+        }
+        val devList = PhoneUi.column(context).apply {
+            tag = "cast_chooser_devices_list"
+            visibility = View.GONE
+        }
+        devicesHeader = devHeader
+        devicesContainer = devList
+        bodyCol.addView(devHeader)
+        bodyCol.addView(devList, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+
+        val grpHeader = sectionHeader(context.getString(R.string.cast_chooser_groups_section)).apply {
+            tag = "cast_chooser_groups_header"
+            visibility = View.GONE
+        }
+        val grpList = PhoneUi.column(context).apply {
+            tag = "cast_chooser_groups_list"
+            visibility = View.GONE
+        }
+        groupsHeader = grpHeader
+        groupsContainer = grpList
+        bodyCol.addView(grpHeader, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
+        bodyCol.addView(grpList, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+
+        val searchRow = PhoneUi.row(context).apply {
+            tag = "cast_chooser_searching_row"
+            setPadding(dp(4), dp(14), dp(4), dp(14))
+            visibility = View.GONE
+        }
+        val searchSpin = ProgressBar(context).apply {
+            isIndeterminate = true
+            indeterminateTintList = ColorStateList.valueOf(accentColor)
+        }
+        val searchTv = PhoneUi.text(context, context.getString(R.string.cast_chooser_searching), 14f, muted = true)
+        searchRow.addView(searchSpin, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(10) })
+        searchRow.addView(searchTv, LinearLayout.LayoutParams(0, -2, 1f))
+        searchingRow = searchRow
+        bodyCol.addView(searchRow)
+
+        val scrollBody = ScrollView(context).apply {
+            tag = "cast_chooser_scroll_body"
+            isFillViewport = false
+            isVerticalScrollBarEnabled = true
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            setBackgroundColor(Color.TRANSPARENT)
+            addView(bodyCol, ViewGroup.LayoutParams(-1, -2))
+        }
+
+        val panel = ChooserPanelLayout(
+            context = context,
+            headerView = headerWrap,
+            headerDivider = headerDivider,
+            scrollBody = scrollBody
+        ).apply {
+            tag = "cast_chooser_modal_panel"
+            background = borderedShape(
+                PhoneCastReceiverDialog.MODAL_SURFACE,
+                PhoneCastReceiverDialog.MODAL_BORDER,
+                radiusDp = 24,
+                strokeWidthDp = 1
+            )
+            clipToOutline = true
+            elevation = dp(12).toFloat()
+            ViewCompat.setAccessibilityPaneTitle(this, context.getString(R.string.cast_chooser_title))
+        }
+
+        return FrameLayout(context).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            clipChildren = false
+            clipToPadding = false
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            addView(panel, FrameLayout.LayoutParams(-1, -2))
+        }
+    }
+
+    private fun sectionHeader(text: String): TextView =
+        PhoneUi.text(context, text, 11f, muted = true).apply {
+            setTypeface(typeface, Typeface.BOLD)
+            letterSpacing = 0.08f
+            ViewCompat.setAccessibilityHeading(this, true)
+        }
+
+    override fun onStart() {
+        explicitDismissAllowed = false
+        transitioningToSpeakers = false
+        super.onStart()
+        chooserAttached = true
+        applyChooserWindowStyle()
+        startChooserObservers()
+        refreshChooserUi()
+    }
+
+    override fun onStop() {
+        chooserAttached = false
+        clearConnectAttempt()
+        stopChooserObservers()
+        super.onStop()
+    }
+
+    override fun refreshRoutes() {
+        if (chooserAttached) {
+            refreshChooserUi()
+        }
+    }
+
+    internal fun allowExplicitDismiss() {
+        explicitDismissAllowed = true
+    }
+
+    private fun dismissExplicitly() {
+        explicitDismissAllowed = true
+        super.dismiss()
+    }
+
+    private fun isHostActivityFinishing(): Boolean {
+        var ctx: Context? = context
+        while (ctx is ContextWrapper) {
+            if (ctx is Activity) return ctx.isFinishing || ctx.isDestroyed
+            ctx = ctx.baseContext
+        }
+        return false
+    }
+
+    override fun cancel() {
+        explicitDismissAllowed = true
+        super.cancel()
+    }
+
+    override fun dismiss() {
+        if (!explicitDismissAllowed && isShowing && connectingRouteId != null &&
+            !transitioningToSpeakers && !isHostActivityFinishing() &&
+            isInternalMediaRouteChooserAutoDismiss()
+        ) {
+            // Keep the chooser visible while connecting so we can transition directly into Speakers.
+            refreshChooserUi()
+            checkReadyForSpeakersTransition()
+            return
+        }
+        super.dismiss()
+    }
+
+    private fun isInternalMediaRouteChooserAutoDismiss(): Boolean {
+        val baseName = MediaRouteChooserDialog::class.java.name
+        val selfName = PhoneCastChooserDialog::class.java.name
+        val appPkgPrefix = "${PhoneCastChooserDialog::class.java.`package`?.name ?: "com.impostorlabs.streamingradio.phone"}."
+        val trace = Throwable().stackTrace
+        for (frame in trace) {
+            val cls = frame.className
+            if (cls == baseName || cls.startsWith("$baseName$")) {
+                return true
+            }
+            if (cls.startsWith(appPkgPrefix) && cls != selfName && !cls.startsWith("$selfName$")) {
+                return false
+            }
+        }
+        return false
+    }
+
+    private fun startChooserObservers() {
+        runCatching {
+            val router = MediaRouter.getInstance(context)
+            axRouter = router
+            val selector = runCatching {
+                routeSelector.takeUnless { it.isEmpty }
+                    ?: CastContext.getSharedInstance(context).mergedSelector
+            }.getOrNull() ?: MediaRouteSelector.EMPTY
+            val cb = object : MediaRouter.Callback() {
+                override fun onRouteAdded(router: MediaRouter, route: MediaRouter.RouteInfo) = refreshChooserUi()
+                override fun onRouteRemoved(router: MediaRouter, route: MediaRouter.RouteInfo) = refreshChooserUi()
+                override fun onRouteChanged(router: MediaRouter, route: MediaRouter.RouteInfo) = refreshChooserUi()
+                override fun onRouteSelected(router: MediaRouter, route: MediaRouter.RouteInfo, reason: Int) {
+                    refreshChooserUi()
+                    checkReadyForSpeakersTransition()
+                }
+            }
+            axCallback = cb
+            router.addCallback(selector, cb, MediaRouter.CALLBACK_FLAG_PERFORM_ACTIVE_SCAN)
+        }
+        runCatching {
+            val routing = PhoneCastRouting.currentOrNull()
+            if (routing != null) {
+                val listener = {
+                    refreshChooserUi()
+                    checkReadyForSpeakersTransition()
+                }
+                routingListener = listener
+                routing.listeners.add(listener)
+            }
+        }
+        runCatching {
+            if (!sessionListenerRegistered) {
+                CastContext.getSharedInstance(context).sessionManager
+                    .addSessionManagerListener(castSessionListener, CastSession::class.java)
+                sessionListenerRegistered = true
+            }
+        }
+    }
+
+    private fun stopChooserObservers() {
+        runCatching {
+            val router = axRouter
+            val cb = axCallback
+            if (router != null && cb != null) router.removeCallback(cb)
+        }
+        axRouter = null
+        axCallback = null
+        routingListener?.let { listener ->
+            runCatching { PhoneCastRouting.currentOrNull()?.listeners?.remove(listener) }
+        }
+        routingListener = null
+        if (sessionListenerRegistered) {
+            runCatching {
+                CastContext.getSharedInstance(context).sessionManager
+                    .removeSessionManagerListener(castSessionListener, CastSession::class.java)
+            }
+            sessionListenerRegistered = false
+        }
+    }
+
+    private fun discoverChooserSpeakers(): List<PhoneCastSpeakerState.AvailableSpeaker> {
+        routesOverrideForTest?.let { return it() }
+        val discovered = mutableListOf<PhoneCastSpeakerState.AvailableSpeaker>()
+        val seenKeys = linkedSetOf<String>()
+        runCatching {
+            val router = axRouter ?: MediaRouter.getInstance(context)
+            val selector = runCatching {
+                routeSelector.takeUnless { it.isEmpty }
+                    ?: CastContext.getSharedInstance(context).mergedSelector
+            }.getOrNull() ?: return@runCatching
+            router.routes.forEach { route ->
+                if (route.isDefault || !route.isEnabled) return@forEach
+                if (!route.matchesSelector(selector)) return@forEach
+                val record = PhoneCastRouting.axRouteToRecord(route)
+                if (record.isDynamicGroupRoute || record.id.endsWith("-groupRoute")) return@forEach
+                val key = PhoneCastSpeakerState.canonicalKey(record.id)
+                if (!seenKeys.add(key)) return@forEach
+                discovered.add(
+                    PhoneCastSpeakerState.AvailableSpeaker(
+                        id = record.id,
+                        name = record.name,
+                        kind = record.kind,
+                        canAddToGroup = false,
+                        subtitle = record.subtitle,
+                        aliases = record.aliases
+                    )
+                )
+            }
+        }
+        return discovered
+    }
+
+    internal fun refreshChooserUi() {
+        val devCol = devicesContainer ?: return
+        val grpCol = groupsContainer ?: return
+        val all = discoverChooserSpeakers()
+        val devices = all.filter { it.kind != PhoneCastSpeakerState.SpeakerKind.GROUP }
+            .sortedWith(compareBy({ it.name.lowercase(Locale.ROOT) }, { it.id }))
+        val groups = all.filter { it.kind == PhoneCastSpeakerState.SpeakerKind.GROUP }
+            .sortedWith(compareBy({ it.name.lowercase(Locale.ROOT) }, { it.id }))
+
+        renderBanner()
+
+        devicesHeader?.visibility = if (devices.isNotEmpty()) View.VISIBLE else View.GONE
+        devCol.visibility = if (devices.isNotEmpty()) View.VISIBLE else View.GONE
+        rebuildRows(devCol, devices)
+
+        groupsHeader?.visibility = if (groups.isNotEmpty()) View.VISIBLE else View.GONE
+        (groupsHeader?.layoutParams as? LinearLayout.LayoutParams)?.topMargin =
+            if (devices.isNotEmpty()) dp(14) else 0
+        grpCol.visibility = if (groups.isNotEmpty()) View.VISIBLE else View.GONE
+        rebuildRows(grpCol, groups)
+
+        searchingRow?.visibility = if (devices.isEmpty() && groups.isEmpty()) View.VISIBLE else View.GONE
+    }
+
+    private fun renderBanner() {
+        val banner = statusBanner ?: return
+        val spinner = statusSpinner ?: return
+        val tv = statusText ?: return
+        val name = connectingRouteName
+        when {
+            !name.isNullOrBlank() -> {
+                banner.visibility = View.VISIBLE
+                spinner.visibility = View.VISIBLE
+                tv.setTextColor(PhoneUi.TEXT)
+                tv.text = context.getString(R.string.cast_chooser_connecting_status, name)
+            }
+            !errorNotice.isNullOrBlank() -> {
+                banner.visibility = View.VISIBLE
+                spinner.visibility = View.GONE
+                tv.setTextColor(PhoneUi.WARNING)
+                tv.text = errorNotice
+            }
+            else -> banner.visibility = View.GONE
+        }
+    }
+
+    private fun rebuildRows(container: LinearLayout, items: List<PhoneCastSpeakerState.AvailableSpeaker>) {
+        container.removeAllViews()
+        val accentColor = accent()
+        val busy = connectingRouteId != null
+        items.forEachIndexed { idx, speaker ->
+            val isTarget = connectingRouteId != null &&
+                PhoneCastSpeakerState.canonicalKey(connectingRouteId!!) == PhoneCastSpeakerState.canonicalKey(speaker.id)
+            val row = PhoneUi.row(context).apply {
+                background = rippleSurface(
+                    if (isTarget) borderedShape(PhoneCastReceiverDialog.MODAL_CARD, accentColor, 14, strokeWidthDp = 1)
+                    else PhoneUi.shape(context, PhoneCastReceiverDialog.MODAL_ROW, 14)
+                )
+                setPadding(dp(12), dp(8), dp(8), dp(8))
+                isClickable = !busy
+                isFocusable = !busy
+                if (!busy) {
+                    setOnClickListener { startCastSelection(speaker.id, speaker.name) }
+                }
+            }
+            val icon = ImageView(context).apply {
+                setImageResource(
+                    when (speaker.kind) {
+                        PhoneCastSpeakerState.SpeakerKind.DISPLAY -> R.drawable.phone_ic_tv_display
+                        PhoneCastSpeakerState.SpeakerKind.GROUP -> R.drawable.phone_ic_speaker_group
+                        PhoneCastSpeakerState.SpeakerKind.SPEAKER -> R.drawable.phone_ic_speaker
+                    }
+                )
+                imageTintList = ColorStateList.valueOf(PhoneUi.TEXT)
+            }
+            val labels = PhoneUi.column(context)
+            val nameTv = PhoneUi.text(context, speaker.name, 14f).apply {
+                setTypeface(typeface, Typeface.BOLD)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            labels.addView(nameTv)
+            if (!speaker.subtitle.isNullOrBlank()) {
+                val subTv = PhoneUi.text(context, speaker.subtitle, 12f, muted = true).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                labels.addView(subTv, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(1) })
+            }
+
+            row.addView(icon, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(10) })
+            row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+
+            if (isTarget) {
+                val pendingPill = PhoneUi.row(context).apply {
+                    background = borderedShape(PhoneCastReceiverDialog.MODAL_SURFACE, accentColor, 999, strokeWidthDp = 1)
+                    setPadding(dp(10), dp(7), dp(12), dp(7))
+                    minimumHeight = dp(34)
+                }
+                val spin = ProgressBar(context).apply {
+                    isIndeterminate = true
+                    indeterminateTintList = ColorStateList.valueOf(accentColor)
+                }
+                val pendingTv = PhoneUi.text(context, context.getString(R.string.cast_chooser_action_connecting), 12f).apply {
+                    setTypeface(typeface, Typeface.BOLD)
+                    layoutParams = LinearLayout.LayoutParams(-2, -2)
+                }
+                pendingPill.addView(spin, LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(6) })
+                pendingPill.addView(pendingTv)
+                row.addView(pendingPill)
+            } else {
+                val pill = TextView(context).apply {
+                    text = context.getString(R.string.cast_chooser_action_cast)
+                    textSize = 12f
+                    includeFontPadding = false
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(accentColor)
+                    background = rippleSurface(borderedShape(PhoneCastReceiverDialog.MODAL_ROW, accentColor, 999))
+                    setPadding(dp(14), dp(7), dp(14), dp(7))
+                    minimumHeight = dp(34)
+                    gravity = Gravity.CENTER
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }
+                val wrap = FrameLayout(context).apply {
+                    tag = "cast_chooser_item_${PhoneCastSpeakerState.canonicalKey(speaker.id)}"
+                    minimumWidth = dp(48)
+                    minimumHeight = dp(48)
+                    isClickable = !busy
+                    isFocusable = !busy
+                    isEnabled = !busy
+                    alpha = if (busy) 0.45f else 1f
+                    contentDescription = context.getString(R.string.cast_chooser_cast_desc, speaker.name)
+                    applyButtonSemantics(this)
+                    addView(pill, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+                    if (!busy) {
+                        setOnClickListener { startCastSelection(speaker.id, speaker.name) }
+                    }
+                }
+                row.addView(wrap)
+            }
+
+            container.addView(
+                row,
+                LinearLayout.LayoutParams(-1, -2).apply { if (idx > 0) topMargin = dp(8) }
+            )
+        }
+    }
+
+    private fun startCastSelection(routeId: String, name: String) {
+        if (connectingRouteId != null) return
+        connectingRouteId = routeId
+        connectingRouteName = name
+        connectedSinceMs = 0L
+        errorNotice = null
+        refreshChooserUi()
+
+        val selected = selectRouteHandlerForTest?.invoke(routeId) ?: selectVerifiedChooserRoute(routeId)
+        if (!selected) {
+            clearConnectAttempt()
+            errorNotice = context.getString(R.string.cast_chooser_err_connect_failed, name)
+            refreshChooserUi()
+            return
+        }
+
+        val timeout = Runnable {
+            val failedName = connectingRouteName
+            clearConnectAttempt()
+            if (!failedName.isNullOrBlank()) {
+                errorNotice = context.getString(R.string.cast_chooser_err_connect_failed, failedName)
+            }
+            refreshChooserUi()
+        }
+        connectTimeoutRunnable = timeout
+        mainHandler.postDelayed(timeout, CONNECT_TIMEOUT_MS)
+        checkReadyForSpeakersTransition()
+    }
+
+    private fun selectVerifiedChooserRoute(routeId: String): Boolean = runCatching {
+        val router = axRouter ?: MediaRouter.getInstance(context)
+        val selector = runCatching {
+            routeSelector.takeUnless { it.isEmpty }
+                ?: CastContext.getSharedInstance(context).mergedSelector
+        }.getOrNull() ?: return false
+        val match = router.routes.firstOrNull { route ->
+            !route.isDefault && route.isEnabled &&
+                route.matchesSelector(selector) &&
+                route.id == routeId
+        } ?: return false
+        PhoneDiagnosticLog.record("CastChooser", "select=${PhoneDiagnosticLog.redactIdentity(match.id)}")
+        match.select()
+        true
+    }.getOrDefault(false)
+
+    internal fun checkReadyForSpeakersTransition() {
+        if (connectingRouteId == null || transitioningToSpeakers || !isShowing) return
+        val testReady = isSessionReadyForTest
+        val ready = if (testReady != null) {
+            testReady()
+        } else {
+            val session = runCatching {
+                CastContext.getSharedInstance(context).sessionManager.currentCastSession
+            }.getOrNull()
+            if (session == null || !session.isConnected) {
+                false
+            } else {
+                val now = SystemClock.elapsedRealtime()
+                if (connectedSinceMs == 0L) connectedSinceMs = now
+                val routing = PhoneCastRouting.currentOrNull()
+                val mediaReady = routing == null ||
+                    routing.controller.isCasting() ||
+                    session.remoteMediaClient?.mediaStatus != null ||
+                    (now - connectedSinceMs) >= POST_CONNECT_WAIT_MS
+                if (!mediaReady && readyPollRunnable == null) {
+                    val poll = Runnable {
+                        readyPollRunnable = null
+                        checkReadyForSpeakersTransition()
+                    }
+                    readyPollRunnable = poll
+                    mainHandler.postDelayed(poll, 150L)
+                }
+                mediaReady
+            }
+        }
+        if (!ready) return
+
+        transitioningToSpeakers = true
+        clearConnectAttempt()
+        val transition = onConnectedTransitionToSpeakers
+        if (transition != null) {
+            explicitDismissAllowed = true
+            transition.invoke()
+            if (isShowing) dismissExplicitly()
+        } else {
+            dismissExplicitly()
+        }
+    }
+
+    private fun clearConnectAttempt() {
+        connectingRouteId = null
+        connectingRouteName = null
+        connectedSinceMs = 0L
+        connectTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        connectTimeoutRunnable = null
+        readyPollRunnable?.let { mainHandler.removeCallbacks(it) }
+        readyPollRunnable = null
+    }
+
+    private class ChooserPanelLayout(
+        context: Context,
+        private val headerView: View,
+        private val headerDivider: View,
+        private val scrollBody: ScrollView
+    ) : LinearLayout(context) {
+        init {
+            orientation = VERTICAL
+            addView(headerView, LayoutParams(-1, -2))
+            addView(headerDivider, LayoutParams(-1, PhoneUi.dp(context, 1)))
+            addView(scrollBody, LayoutParams(-1, -2))
+        }
+
+        private fun computeAvailableHeightPx(): Int {
+            val usablePx = if (Build.VERSION.SDK_INT >= 30) {
+                runCatching {
+                    val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+                    val metrics = wm?.currentWindowMetrics
+                    if (metrics != null) {
+                        val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+                            WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+                        )
+                        (metrics.bounds.height() - insets.top - insets.bottom).coerceAtLeast(0)
+                    } else 0
+                }.getOrDefault(0)
+            } else {
+                val frame = Rect()
+                runCatching { getWindowVisibleDisplayFrame(frame) }
+                if (frame.height() > 0) frame.height() else 0
+            }
+            val fallbackPx = context.resources.displayMetrics.heightPixels
+            val basePx = if (usablePx > 0) minOf(usablePx, fallbackPx) else fallbackPx
+            return (basePx - PhoneUi.dp(context, 32)).coerceAtLeast(PhoneUi.dp(context, 240))
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val verticalBudget = computeAvailableHeightPx()
+            val specMode = MeasureSpec.getMode(heightMeasureSpec)
+            val specSize = MeasureSpec.getSize(heightMeasureSpec)
+            val maxHeight = if (specMode == MeasureSpec.UNSPECIFIED || specSize <= 0) {
+                verticalBudget
+            } else {
+                minOf(specSize, verticalBudget)
+            }
+            val widthMode = MeasureSpec.getMode(widthMeasureSpec)
+            val widthSize = (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight).coerceAtLeast(0)
+            val childWidthSpec = if (widthMode != MeasureSpec.UNSPECIFIED && widthSize > 0) {
+                MeasureSpec.makeMeasureSpec(widthSize, MeasureSpec.EXACTLY)
+            } else {
+                MeasureSpec.makeMeasureSpec(widthSize, widthMode)
+            }
+            val atMostMax = MeasureSpec.makeMeasureSpec(maxHeight, MeasureSpec.AT_MOST)
+            headerView.measure(childWidthSpec, atMostMax)
+            headerDivider.measure(childWidthSpec, MeasureSpec.makeMeasureSpec(PhoneUi.dp(context, 1), MeasureSpec.EXACTLY))
+            val fixed = headerView.measuredHeight + headerDivider.measuredHeight + paddingTop + paddingBottom
+            val remaining = (maxHeight - fixed).coerceAtLeast(0)
+            scrollBody.measure(childWidthSpec, MeasureSpec.makeMeasureSpec(remaining, MeasureSpec.AT_MOST))
+            val totalHeight = (fixed + scrollBody.measuredHeight).coerceAtMost(maxHeight)
+            setMeasuredDimension(
+                MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(suggestedMinimumWidth),
+                totalHeight
+            )
+        }
+    }
+
+    private companion object {
+        const val CONNECT_TIMEOUT_MS = 15_000L
+        const val POST_CONNECT_WAIT_MS = 1_800L
+    }
 }
 
 class PhoneCastReceiverDialogFragment : MediaRouteControllerDialogFragment() {
     override fun onCreateControllerDialog(context: Context, savedInstanceState: Bundle?):
         MediaRouteControllerDialog = PhoneCastReceiverDialog(context)
+
+    override fun dismiss() {
+        (dialog as? PhoneCastReceiverDialog)?.allowExplicitDismiss()
+        super.dismiss()
+    }
+
+    override fun dismissAllowingStateLoss() {
+        (dialog as? PhoneCastReceiverDialog)?.allowExplicitDismiss()
+        super.dismissAllowingStateLoss()
+    }
+
+    override fun onDestroyView() {
+        (dialog as? PhoneCastReceiverDialog)?.allowExplicitDismiss()
+        super.onDestroyView()
+    }
 }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -65,6 +860,8 @@ internal class PhoneCastReceiverDialog(context: Context) :
 
     private var cast: CastSession? = null
     private var client: RemoteMediaClient? = null
+    private var statusConfirmedSession: CastSession? = null
+    private var statusConfirmedClient: RemoteMediaClient? = null
     private var slider: SeekBar? = null
     private var label: TextView? = null
     private var volumePct: TextView? = null
@@ -129,6 +926,20 @@ internal class PhoneCastReceiverDialog(context: Context) :
     private val activeRowHolders = linkedMapOf<String, ActiveRowHolder>()
     private val addRowHolders = linkedMapOf<String, AvailableRowHolder>()
     private val switchRowHolders = linkedMapOf<String, AvailableRowHolder>()
+    private var displayedActiveIds: List<String> = emptyList()
+    private var displayedAddIds: List<String> = emptyList()
+    private var displayedSwitchIds: List<String> = emptyList()
+    private val cachedActiveById = linkedMapOf<String, PhoneCastSpeakerState.ActiveSpeaker>()
+    private val cachedAvailableById = linkedMapOf<String, PhoneCastSpeakerState.AvailableSpeaker>()
+    private var scrollView: AnchoredScrollView? = null
+    private var bodyContentView: LinearLayout? = null
+    private var pendingScrollAnchorListener: ViewTreeObserver.OnPreDrawListener? = null
+    private var interactionAnchorPrimary: View? = null
+    private var interactionAnchorFallback: View? = null
+    private var interactionAnchorExpiresMs = 0L
+    private var lastBannerVisibility = View.GONE
+    private var explicitDismissAllowed = false
+    private var playHereDismissPending = false
     private var lastLoggedSpeakersSummary: String? = null
     private var localErrorNotice: String? = null
 
@@ -138,7 +949,11 @@ internal class PhoneCastReceiverDialog(context: Context) :
         override fun onApplicationStatusChanged() = rebindAndRefresh()
     }
     private val mediaListener = object : RemoteMediaClient.Callback() {
-        override fun onStatusUpdated() = refresh()
+        override fun onStatusUpdated() {
+            statusConfirmedSession = cast
+            statusConfirmedClient = client
+            refresh()
+        }
         override fun onMetadataUpdated() = refresh()
     }
 
@@ -206,7 +1021,7 @@ internal class PhoneCastReceiverDialog(context: Context) :
             background = rippleSurface(PhoneUi.shape(context, Color.TRANSPARENT, 999))
             contentDescription = context.getString(R.string.cast_speakers_close)
             setPadding(dp(12), dp(12), dp(12), dp(12))
-            setOnClickListener { dismiss() }
+            setOnClickListener { dismissExplicitly() }
         }
         if (largeFont) {
             val titleStack = PhoneUi.column(context)
@@ -480,14 +1295,21 @@ internal class PhoneCastReceiverDialog(context: Context) :
         emptyStateView = emptyTv
         bodyCol.addView(emptyTv, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
-        val scrollBody = ScrollView(context).apply {
+        val scrollBody = AnchoredScrollView(context).apply {
             tag = "cast_speakers_scroll_body"
             isFillViewport = false
             isVerticalScrollBarEnabled = true
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             setBackgroundColor(Color.TRANSPARENT)
+            onExplicitRevealRequest = {
+                clearPendingScrollAnchor()
+                clearInteractionAnchor()
+            }
+            onUserManualScroll = { clearInteractionAnchor() }
             addView(bodyCol, ViewGroup.LayoutParams(-1, -2))
         }
+        scrollView = scrollBody
+        bodyContentView = bodyCol
 
         // Sticky Footer
         val footerDivider = View(context).apply {
@@ -532,9 +1354,11 @@ internal class PhoneCastReceiverDialog(context: Context) :
                 cancelPendingMemberVolumes()
                 val routing = PhoneCastRouting.currentOrNull()
                 if (routing?.playLocallyFromCast() == true) {
+                    playHereDismissPending = true
                     localErrorNotice = null
                     refresh()
                 } else {
+                    playHereDismissPending = false
                     localErrorNotice = context.getString(R.string.cast_speakers_err_handoff_failed)
                     refresh()
                 }
@@ -566,7 +1390,7 @@ internal class PhoneCastReceiverDialog(context: Context) :
             visibility = View.GONE
             applyButtonSemantics(this)
             setOnClickListener {
-                if (ownedReceiver() != null) {
+                if (ownedReceiver() != null || canDisconnectUnownedSession()) {
                     cancelPendingMemberVolumes()
                     val routing = PhoneCastRouting.currentOrNull()
                     routing?.speakerCoordinator?.interruptForSupersedingAction()
@@ -576,7 +1400,7 @@ internal class PhoneCastReceiverDialog(context: Context) :
                     val ended = routing?.controller?.endCastSessionWithGuard(false, endAction)
                         ?: runCatching(endAction).isSuccess
                     if (ended) {
-                        dismiss()
+                        dismissExplicitly()
                     } else {
                         localErrorNotice = context.getString(R.string.cast_speakers_err_disconnect_failed)
                         refresh()
@@ -597,7 +1421,7 @@ internal class PhoneCastReceiverDialog(context: Context) :
             setPadding(dp(12), dp(12), dp(12), dp(12))
             applyButtonSemantics(this)
             setOnClickListener {
-                if (ownedReceiver() != null) {
+                if (canStopSession()) {
                     cancelPendingMemberVolumes()
                     val routing = PhoneCastRouting.currentOrNull()
                     routing?.speakerCoordinator?.interruptForSupersedingAction()
@@ -607,7 +1431,7 @@ internal class PhoneCastReceiverDialog(context: Context) :
                     val ended = routing?.controller?.endCastSessionWithGuard(true, endAction)
                         ?: runCatching(endAction).isSuccess
                     if (ended) {
-                        dismiss()
+                        dismissExplicitly()
                     } else {
                         localErrorNotice = context.getString(R.string.cast_speakers_err_stop_failed)
                         refresh()
@@ -697,6 +1521,8 @@ internal class PhoneCastReceiverDialog(context: Context) :
     }
 
     override fun onStart() {
+        explicitDismissAllowed = false
+        playHereDismissPending = false
         super.onStart()
         applyModalWindowAndChrome()
         slider = mediaControlView?.findViewWithTag("cast_receiver_volume")
@@ -715,6 +1541,58 @@ internal class PhoneCastReceiverDialog(context: Context) :
         refresh()
     }
 
+    internal fun allowExplicitDismiss() {
+        explicitDismissAllowed = true
+    }
+
+    private fun dismissExplicitly() {
+        explicitDismissAllowed = true
+        super.dismiss()
+    }
+
+    private fun isHostActivityFinishing(): Boolean {
+        var ctx: Context? = context
+        while (ctx is ContextWrapper) {
+            if (ctx is Activity) return ctx.isFinishing || ctx.isDestroyed
+            ctx = ctx.baseContext
+        }
+        return false
+    }
+
+    override fun cancel() {
+        explicitDismissAllowed = true
+        super.cancel()
+    }
+
+    override fun dismiss() {
+        if (!explicitDismissAllowed && isShowing && !isHostActivityFinishing() &&
+            isInternalMediaRouteAutoDismiss()
+        ) {
+            // Keep the Speaker Manager open across speaker switches, lead-speaker migrations,
+            // and dynamic-group endpoint switches until the user manually closes it.
+            rebindAndRefresh()
+            return
+        }
+        super.dismiss()
+    }
+
+    private fun isInternalMediaRouteAutoDismiss(): Boolean {
+        val baseName = MediaRouteControllerDialog::class.java.name
+        val selfName = PhoneCastReceiverDialog::class.java.name
+        val appPkgPrefix = "${PhoneCastReceiverDialog::class.java.`package`?.name ?: "com.impostorlabs.streamingradio.phone"}."
+        val trace = Throwable().stackTrace
+        for (frame in trace) {
+            val cls = frame.className
+            if (cls == baseName || cls.startsWith("$baseName$")) {
+                return true
+            }
+            if (cls.startsWith(appPkgPrefix) && cls != selfName && !cls.startsWith("$selfName$")) {
+                return false
+            }
+        }
+        return false
+    }
+
     internal fun stopForTest() = onStop()
 
     internal fun startForTest() = onStart()
@@ -724,6 +1602,9 @@ internal class PhoneCastReceiverDialog(context: Context) :
     override fun onStop() {
         chromeAdapter?.detach()
         chromeAdapter = null
+        clearPendingScrollAnchor()
+        clearInteractionAnchor()
+        scrollView?.clearFocusSuppression()
         volumeAttachmentEpoch += 1
         invalidateGroupVolumeGesture()
         cancelPendingMemberVolumes()
@@ -748,8 +1629,65 @@ internal class PhoneCastReceiverDialog(context: Context) :
         activeMemberDrags.clear()
         boundMemberDragIdentities.clear()
         memberSettleUntilMs.clear()
+        displayedActiveIds = emptyList()
+        displayedAddIds = emptyList()
+        displayedSwitchIds = emptyList()
+        cachedActiveById.clear()
+        cachedAvailableById.clear()
         localErrorNotice = null
         super.onStop()
+    }
+
+    private fun clearInteractionAnchor() {
+        interactionAnchorPrimary = null
+        interactionAnchorFallback = null
+        interactionAnchorExpiresMs = 0L
+    }
+
+    private fun pinInteractionAnchorForAdd(speakerId: String) {
+        val idx = displayedAddIds.indexOf(speakerId)
+        val primary = addRowHolders[speakerId]?.root
+        val siblingId = if (idx >= 0) {
+            displayedAddIds.getOrNull(idx + 1) ?: displayedAddIds.getOrNull(idx - 1)
+        } else null
+        val fallback = siblingId?.let { addRowHolders[it]?.root } ?: addHeaderRow ?: switchHeaderCol
+        interactionAnchorPrimary = primary
+        interactionAnchorFallback = fallback
+        interactionAnchorExpiresMs = SystemClock.elapsedRealtime() + INTERACTION_ANCHOR_TTL_MS
+    }
+
+    private fun pinInteractionAnchorForActive(speakerId: String) {
+        val idx = displayedActiveIds.indexOf(speakerId)
+        val primary = activeRowHolders[speakerId]?.root
+        val siblingId = if (idx >= 0) {
+            displayedActiveIds.getOrNull(idx + 1) ?: displayedActiveIds.getOrNull(idx - 1)
+        } else null
+        val fallback = siblingId?.let { activeRowHolders[it]?.root } ?: activeSectionLabel
+        interactionAnchorPrimary = primary
+        interactionAnchorFallback = fallback
+        interactionAnchorExpiresMs = SystemClock.elapsedRealtime() + INTERACTION_ANCHOR_TTL_MS
+    }
+
+    private fun pinInteractionAnchorForSwitch(speakerId: String) {
+        val idx = displayedSwitchIds.indexOf(speakerId)
+        val primary = switchRowHolders[speakerId]?.root
+        val siblingId = if (idx >= 0) {
+            displayedSwitchIds.getOrNull(idx + 1) ?: displayedSwitchIds.getOrNull(idx - 1)
+        } else null
+        val fallback = siblingId?.let { switchRowHolders[it]?.root } ?: switchHeaderCol
+        interactionAnchorPrimary = primary
+        interactionAnchorFallback = fallback
+        interactionAnchorExpiresMs = SystemClock.elapsedRealtime() + INTERACTION_ANCHOR_TTL_MS
+    }
+
+    private fun clearPendingScrollAnchor() {
+        val listener = pendingScrollAnchorListener ?: return
+        pendingScrollAnchorListener = null
+        runCatching {
+            scrollView?.viewTreeObserver?.let { vto ->
+                if (vto.isAlive) vto.removeOnPreDrawListener(listener)
+            }
+        }
     }
 
     private fun invalidateGroupVolumeGesture() {
@@ -855,6 +1793,13 @@ internal class PhoneCastReceiverDialog(context: Context) :
             detachListeners()
             cast = currentSession
             client = currentClient
+            if (currentSession != null && currentClient != null && currentClient.mediaStatus != null) {
+                statusConfirmedSession = currentSession
+                statusConfirmedClient = currentClient
+            } else {
+                statusConfirmedSession = null
+                statusConfirmedClient = null
+            }
             cast?.addCastListener(volumeListener)
             client?.registerCallback(mediaListener)
         } catch (error: RuntimeException) {
@@ -892,6 +1837,58 @@ internal class PhoneCastReceiverDialog(context: Context) :
         }
     }
 
+    private fun canStopSession(): Boolean {
+        if (ownedReceiver() != null) return true
+        val bound = cast ?: return false
+        val remote = client ?: return false
+        return try {
+            val statusConfirmed =
+                (statusConfirmedSession === bound && statusConfirmedClient === remote) ||
+                remote.mediaStatus != null ||
+                runCatching {
+                    PhoneCastRouting.currentOrNull()?.controller
+                        ?.isSessionStatusConfirmed(bound, remote) == true
+                }.getOrDefault(false)
+            val owns = PhoneCastPolicy.ownsRemoteMedia(remote.mediaInfo?.customData?.optString("app")) ||
+                runCatching { PhoneCastRouting.currentOrNull()?.controller?.isOwnedRemoteMedia(remote) == true }
+                    .getOrDefault(false)
+            bound.isConnected &&
+                bound === CastContext.getSharedInstance(context).sessionManager.currentCastSession &&
+                bound.remoteMediaClient === remote &&
+                (owns || (statusConfirmed && remote.mediaInfo == null && !remote.hasMediaSession()))
+        } catch (_: RuntimeException) {
+            false
+        }
+    }
+
+    /**
+     * Allows safely detaching this phone (`endCurrentSession(false)`, never stopping receiver media)
+     * when attached to foreign media or when initial status verification failed, so users are never
+     * trapped in an unresponsive session with all exit actions disabled.
+     */
+    private fun canDisconnectUnownedSession(): Boolean {
+        val bound = cast ?: return false
+        val remote = client ?: return false
+        return try {
+            if (!bound.isConnected ||
+                bound !== CastContext.getSharedInstance(context).sessionManager.currentCastSession ||
+                bound.remoteMediaClient !== remote
+            ) return false
+            val owns = PhoneCastPolicy.ownsRemoteMedia(remote.mediaInfo?.customData?.optString("app")) ||
+                runCatching { PhoneCastRouting.currentOrNull()?.controller?.isOwnedRemoteMedia(remote) == true }
+                    .getOrDefault(false)
+            if (owns) return false
+            val foreignMedia = remote.mediaInfo != null
+            val statusFailed = runCatching {
+                PhoneCastRouting.currentOrNull()?.controller
+                    ?.isSessionStatusFailed(bound, remote) == true
+            }.getOrDefault(false)
+            foreignMedia || statusFailed
+        } catch (_: RuntimeException) {
+            false
+        }
+    }
+
     private fun readDialogSnapshot(receiver: CastSession?, owned: Boolean): PhoneCastRouting.FullSpeakerSnapshot {
         snapshotOverrideForTest?.let { return it(receiver ?: cast, owned) }
         PhoneCastRouting.currentOrNull()?.let { routing ->
@@ -904,12 +1901,11 @@ internal class PhoneCastReceiverDialog(context: Context) :
         runCatching {
             val router = fallbackAxRouter ?: MediaRouter.getInstance(context)
             val selector = runCatching { CastContext.getSharedInstance(context).mergedSelector }.getOrNull()
+                ?: return@runCatching
             val selected = router.selectedRoute
-            if (!selected.isDefault) selectedAxId = selected.id
+            if (!selected.isDefault && selected.matchesSelector(selector)) selectedAxId = selected.id
             router.routes.forEach { route ->
-                if (!route.isDefault && route.isEnabled &&
-                    (selector == null || route.matchesSelector(selector))
-                ) {
+                if (!route.isDefault && route.isEnabled && route.matchesSelector(selector)) {
                     discoveredAx.add(PhoneCastRouting.axRouteToRecord(route, isSelected = route.id == selectedAxId))
                 }
             }
@@ -958,8 +1954,7 @@ internal class PhoneCastReceiverDialog(context: Context) :
         }
         if (receiver != null) {
             try {
-                val muted = receiver.isMute
-                val vol = if (muted) 0 else (receiver.volume * 50).roundToInt().coerceIn(0, 50)
+                val vol = if (receiver.isMute) 0 else (receiver.volume * 50).roundToInt().coerceIn(0, 50)
                 val sameDrag = groupTouchInProgress && !groupTouchInvalidated &&
                     groupDragSession === receiver && groupDragClient === client
                 val sameSettle = SystemClock.elapsedRealtime() < groupVolumeSettleUntilMs &&
@@ -1007,20 +2002,35 @@ internal class PhoneCastReceiverDialog(context: Context) :
         }
 
         // Sticky operation / notice banner
+        val prevBannerVis = opBanner?.visibility ?: View.GONE
         renderOperationBanner(coordinator)
+        val bannerVisChanged = prevBannerVis != (opBanner?.visibility ?: View.GONE)
+        lastBannerVisibility = opBanner?.visibility ?: View.GONE
+
+        if (playHereDismissPending && !owned &&
+            coordinator?.state is PhoneCastSpeakerCoordinator.OpState.Idle
+        ) {
+            playHereDismissPending = false
+            if (coordinator.activeNotice() == null && localErrorNotice == null) {
+                dismissExplicitly()
+                return
+            }
+        }
 
         // Sticky footer buttons
-        val canDisconnect = owned && runCatching {
+        val canStop = canStopSession()
+        val canDisconnectOwned = owned && runCatching {
             MediaRouter.getInstance(context).selectedRoute
                 ?.mediaRouteDescriptor?.canDisconnectAndKeepPlaying() == true
         }.getOrDefault(false)
+        val canDisconnect = canDisconnectOwned || (!owned && !canStop && canDisconnectUnownedSession())
         disconnectBtn?.apply {
             visibility = if (canDisconnect) View.VISIBLE else View.GONE
             isEnabled = canDisconnect
         }
         stopCastingBtn?.apply {
-            isEnabled = owned
-            alpha = if (owned) 1f else 0.4f
+            isEnabled = canStop
+            alpha = if (canStop) 1f else 0.4f
         }
         playHereWrap?.apply {
             isEnabled = owned
@@ -1028,7 +2038,7 @@ internal class PhoneCastReceiverDialog(context: Context) :
         }
 
         // Speaker lists (stable in-place updates)
-        refreshSpeakers(receiver, owned, full, coordinator)
+        refreshSpeakers(receiver, owned, full, coordinator, bannerVisChanged)
     }
 
     private fun renderOperationBanner(coordinator: PhoneCastSpeakerCoordinator?) {
@@ -1117,35 +2127,68 @@ internal class PhoneCastReceiverDialog(context: Context) :
             PhoneCastSpeakerCoordinator.TargetItem(it.id, it.name, it.aliases)
         }
         if (targets.isNotEmpty()) {
+            interactionAnchorPrimary = addHeaderRow
+            interactionAnchorFallback = switchHeaderCol
+            interactionAnchorExpiresMs = SystemClock.elapsedRealtime() + INTERACTION_ANCHOR_TTL_MS
             localErrorNotice = null
             routing.speakerCoordinator.requestBulkAdd(targets)
             refresh()
         }
     }
 
-    internal fun applySpeakerSnapshotForTest(full: PhoneCastRouting.FullSpeakerSnapshot) {
+    internal fun applySpeakerSnapshotForTest(
+        full: PhoneCastRouting.FullSpeakerSnapshot,
+        coordinator: PhoneCastSpeakerCoordinator? = null
+    ) {
         val receiver = ownedReceiver()
-        refreshSpeakers(receiver, receiver != null, full, null)
+        refreshSpeakers(receiver, receiver != null, full, coordinator)
     }
 
     private fun refreshSpeakers(
         receiver: CastSession?,
         owned: Boolean,
         full: PhoneCastRouting.FullSpeakerSnapshot,
-        coordinator: PhoneCastSpeakerCoordinator?
+        coordinator: PhoneCastSpeakerCoordinator?,
+        forceScrollAnchor: Boolean = false
     ) {
         val activeCol = activeContainer ?: return
         val addCol = addContainer ?: return
         val switchCol = switchContainer ?: return
-        val snapshot = full.state
+        val rawSnapshot = full.state
 
-        val telemetry = "controller=${full.controllerId ?: "none"} active=${snapshot.activeSpeakers.size} " +
-            "selectable=${full.selectableMr2Count} deselectable=${full.deselectableMr2Count} " +
-            "add=${snapshot.addableSpeakers.size} switch=${snapshot.switchableSpeakers.size} ax=${full.axDiscoveredCount}"
+        val activeIdsRedacted = PhoneDiagnosticLog.redactIdList(rawSnapshot.activeSpeakers.map { it.id })
+        val controllerRedacted = PhoneDiagnosticLog.redactIdentity(full.controllerId ?: "none")
+        val axSelectedRedacted = PhoneDiagnosticLog.redactIdentity(full.selectedAxId ?: "none")
+        val telemetry = "controller=$controllerRedacted active=${rawSnapshot.activeSpeakers.size} " +
+            "activeIds=$activeIdsRedacted selectable=${full.selectableMr2Count} " +
+            "deselectable=${full.deselectableMr2Count} add=${rawSnapshot.addableSpeakers.size} " +
+            "switch=${rawSnapshot.switchableSpeakers.size} ax=${full.axDiscoveredCount} " +
+            "axSelected=$axSelectedRedacted op=${coordinator?.statusSummaryForLog() ?: "none"}"
         if (telemetry != lastLoggedSpeakersSummary) {
             lastLoggedSpeakersSummary = telemetry
             PhoneDiagnosticLog.record("CastSpeakers", telemetry)
         }
+
+        val visualOverride = coordinator?.pendingVisualOverride() ?: PhoneCastSpeakerCoordinator.PendingVisualOverride()
+        val snapshot = stabilizeDisplaySnapshot(
+            raw = rawSnapshot,
+            override = visualOverride,
+            cachedActive = cachedActiveById,
+            cachedAvailable = cachedAvailableById,
+            previousActiveOrder = displayedActiveIds
+        )
+        snapshot.activeSpeakers.forEach { cachedActiveById[it.id] = it }
+        snapshot.addableSpeakers.forEach { cachedAvailableById[it.id] = it }
+
+        val targetActiveOrder = snapshot.activeSpeakers.map { it.id }
+        val targetAddOrder = snapshot.addableSpeakers.map { it.id }
+        val targetSwitchOrder = snapshot.switchableSpeakers.map { it.id }
+        val structureChanged = displayedActiveIds != targetActiveOrder ||
+            displayedAddIds != targetAddOrder ||
+            displayedSwitchIds != targetSwitchOrder
+        val scrollAnchor = if (structureChanged || forceScrollAnchor) {
+            captureScrollAnchor(targetActiveOrder.toSet(), targetAddOrder.toSet(), targetSwitchOrder.toSet())
+        } else null
 
         val count = snapshot.activeSpeakers.size.coerceAtLeast(if (owned) 1 else 0)
         activeBadge?.text = context.resources.getQuantityString(R.plurals.cast_speakers_connected_count, count, count)
@@ -1157,7 +2200,11 @@ internal class PhoneCastReceiverDialog(context: Context) :
         val showIndividualSliders = snapshot.activeSpeakers.size > 1
         val coordinatorBusy = coordinator?.isBusy() == true
 
-        // Reconcile PLAYING NOW rows stably in place
+        if (structureChanged) {
+            scrollView?.beginReconcileFocusSuppression()
+        }
+
+        // Reconcile PLAYING NOW rows stably in place without removeAllViews()
         activeSectionLabel?.visibility = if (snapshot.activeSpeakers.isEmpty()) View.GONE else View.VISIBLE
         reconcileActiveRows(
             container = activeCol,
@@ -1208,17 +2255,142 @@ internal class PhoneCastReceiverDialog(context: Context) :
             boundControllerId = boundControllerId
         )
 
+        displayedActiveIds = targetActiveOrder
+        displayedAddIds = targetAddOrder
+        displayedSwitchIds = targetSwitchOrder
+
         // Explicit empty/unavailable state
+        val transitionInFlight = coordinator?.state is PhoneCastSpeakerCoordinator.OpState.Switching ||
+            coordinator?.state is PhoneCastSpeakerCoordinator.OpState.Migrating ||
+            coordinator?.state is PhoneCastSpeakerCoordinator.OpState.LocalHandoff
         emptyStateView?.apply {
             val msg = when {
-                !owned -> context.getString(R.string.cast_speakers_session_ended)
-                addable.isEmpty() && switchable.isEmpty() ->
+                !owned && !transitionInFlight -> context.getString(R.string.cast_speakers_session_ended)
+                owned && addable.isEmpty() && switchable.isEmpty() ->
                     context.getString(R.string.cast_speakers_empty_none)
                 else -> null
             }
             text = msg.orEmpty()
             visibility = if (msg == null) View.GONE else View.VISIBLE
         }
+
+        if (structureChanged) {
+            scrollView?.finishReconcilePass()
+        }
+
+        if (scrollAnchor != null) {
+            restoreScrollAnchorOnPreDraw(scrollAnchor.first, scrollAnchor.second)
+        }
+    }
+
+    private fun topRelativeToBody(view: View, body: View): Int {
+        var top = 0
+        var cur: View? = view
+        while (cur != null && cur !== body) {
+            top += cur.top
+            cur = cur.parent as? View
+        }
+        return top
+    }
+
+    private fun captureScrollAnchor(
+        targetActiveIds: Set<String>,
+        targetAddIds: Set<String>,
+        targetSwitchIds: Set<String>
+    ): Pair<View, Int>? {
+        val sv = scrollView ?: return null
+        val body = bodyContentView ?: return null
+        val survivingViews = linkedSetOf<View>()
+        val candidates = mutableListOf<View>()
+        activeSectionLabel?.takeIf { it.visibility == View.VISIBLE && targetActiveIds.isNotEmpty() }?.let {
+            survivingViews.add(it)
+        }
+        activeRowHolders.forEach { (id, holder) ->
+            if (id in targetActiveIds && holder.root.visibility == View.VISIBLE) {
+                survivingViews.add(holder.root)
+                candidates.add(holder.root)
+            }
+        }
+        addHeaderRow?.takeIf { it.visibility == View.VISIBLE && targetAddIds.isNotEmpty() }?.let {
+            survivingViews.add(it)
+            candidates.add(it)
+        }
+        addRowHolders.forEach { (id, holder) ->
+            if (id in targetAddIds && holder.root.visibility == View.VISIBLE) {
+                survivingViews.add(holder.root)
+                candidates.add(holder.root)
+            }
+        }
+        switchHeaderCol?.takeIf { it.visibility == View.VISIBLE && targetSwitchIds.isNotEmpty() }?.let {
+            survivingViews.add(it)
+            candidates.add(it)
+        }
+        switchRowHolders.forEach { (id, holder) ->
+            if (id in targetSwitchIds && holder.root.visibility == View.VISIBLE) {
+                survivingViews.add(holder.root)
+                candidates.add(holder.root)
+            }
+        }
+        val scrollY = sv.scrollY
+        val now = SystemClock.elapsedRealtime()
+        if (now <= interactionAnchorExpiresMs) {
+            val pinned = interactionAnchorPrimary?.takeIf { it in survivingViews }
+                ?: interactionAnchorFallback?.takeIf { it in survivingViews }
+            if (pinned != null) {
+                val panelOffset = sv.top + topRelativeToBody(pinned, body) - scrollY
+                return pinned to panelOffset
+            }
+        } else {
+            clearInteractionAnchor()
+        }
+        if (scrollY <= 0) return null
+        var bestVisible: Pair<View, Int>? = null
+        var bestVisibleTop = Int.MAX_VALUE
+        var bestIntersecting: Pair<View, Int>? = null
+        var bestIntersectingTop = Int.MAX_VALUE
+        for (view in candidates) {
+            val top = topRelativeToBody(view, body)
+            val bottom = top + view.height
+            if (bottom <= scrollY) continue
+            val panelOffset = sv.top + top - scrollY
+            if (top < bestIntersectingTop) {
+                bestIntersectingTop = top
+                bestIntersecting = view to panelOffset
+            }
+            if (top >= scrollY && top < bestVisibleTop) {
+                bestVisibleTop = top
+                bestVisible = view to panelOffset
+            }
+        }
+        return bestVisible ?: bestIntersecting
+    }
+
+    private fun restoreScrollAnchorOnPreDraw(anchorView: View, panelOffset: Int) {
+        val sv = scrollView ?: return
+        val body = bodyContentView ?: return
+        clearPendingScrollAnchor()
+        val listener = object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (sv.viewTreeObserver.isAlive) {
+                    sv.viewTreeObserver.removeOnPreDrawListener(this)
+                }
+                if (pendingScrollAnchorListener !== this) return true
+                pendingScrollAnchorListener = null
+                sv.clearFocusSuppression()
+                if (anchorView.visibility == View.VISIBLE && anchorView.parent != null) {
+                    val newTop = topRelativeToBody(anchorView, body)
+                    val desiredViewportOffset = panelOffset - sv.top
+                    val maxScroll = (body.height - sv.height).coerceAtLeast(0)
+                    val targetY = (newTop - desiredViewportOffset).coerceIn(0, maxScroll)
+                    if (targetY != sv.scrollY) {
+                        sv.scrollTo(0, targetY)
+                    }
+                }
+                return true
+            }
+        }
+        pendingScrollAnchorListener = listener
+        sv.viewTreeObserver.addOnPreDrawListener(listener)
     }
 
     private fun reconcileActiveRows(
@@ -1233,29 +2405,35 @@ internal class PhoneCastReceiverDialog(context: Context) :
         boundClient: RemoteMediaClient?,
         boundControllerId: String?
     ) {
-        val targetIds = speakers.map { it.id }
-        val existingIds = activeRowHolders.keys.toList()
-        val needsReorder = existingIds != targetIds
-        if (needsReorder) {
-            val toKeep = targetIds.toSet()
-            activeRowHolders.keys.filter { it !in toKeep }.forEach { evictedId ->
-                activeRowHolders.remove(evictedId)
-                boundMemberDragIdentities.remove(evictedId)
-                activeMemberDrags.remove(evictedId)
-                memberTouchInProgress.remove(evictedId)
-                memberSettleUntilMs.remove(evictedId)
-                memberPendingVolumeRunnables.remove(evictedId)?.let { mainHandler.removeCallbacks(it) }
+        val toKeep = speakers.map { it.id }.toSet()
+        activeRowHolders.keys.filter { it !in toKeep }.forEach { evictedId ->
+            activeRowHolders.remove(evictedId)?.let { holder ->
+                if (holder.root.hasFocus()) holder.root.clearFocus()
+                container.removeView(holder.root)
             }
-            container.removeAllViews()
+            boundMemberDragIdentities.remove(evictedId)
+            activeMemberDrags.remove(evictedId)
+            memberTouchInProgress.remove(evictedId)
+            memberSettleUntilMs.remove(evictedId)
+            memberPendingVolumeRunnables.remove(evictedId)?.let { mainHandler.removeCallbacks(it) }
         }
 
         speakers.forEachIndexed { idx, speaker ->
             val holder = activeRowHolders.getOrPut(speaker.id) { createActiveRowHolder(speaker) }
-            if (needsReorder) {
-                container.addView(
-                    holder.root,
-                    LinearLayout.LayoutParams(-1, -2).apply { if (idx > 0) topMargin = dp(8) }
-                )
+            val lp = (holder.root.layoutParams as? LinearLayout.LayoutParams)
+                ?: LinearLayout.LayoutParams(-1, -2)
+            val desiredTop = if (idx > 0) dp(8) else 0
+            if (lp.topMargin != desiredTop) {
+                lp.topMargin = desiredTop
+                holder.root.layoutParams = lp
+            }
+            val currentIdx = container.indexOfChild(holder.root)
+            if (currentIdx == -1) {
+                container.addView(holder.root, idx.coerceAtMost(container.childCount), lp)
+            } else if (currentIdx != idx) {
+                if (holder.root.hasFocus()) holder.root.clearFocus()
+                container.removeView(holder.root)
+                container.addView(holder.root, idx.coerceAtMost(container.childCount), lp)
             }
             bindActiveRowHolder(
                 holder = holder,
@@ -1565,6 +2743,7 @@ internal class PhoneCastReceiverDialog(context: Context) :
                             refresh()
                             return@setOnCheckedChangeListener
                         }
+                        pinInteractionAnchorForActive(speaker.id)
                         localErrorNotice = null
                         if (speaker.canDeselect) {
                             coordinator?.requestRemoveSpeaker(speaker.id, speaker.name)
@@ -1704,22 +2883,30 @@ internal class PhoneCastReceiverDialog(context: Context) :
         boundClient: RemoteMediaClient?,
         boundControllerId: String?
     ) {
-        val targetIds = speakers.map { it.id }
-        val existingIds = holders.keys.toList()
-        val needsReorder = existingIds != targetIds
-        if (needsReorder) {
-            val toKeep = targetIds.toSet()
-            holders.keys.filter { it !in toKeep }.forEach { holders.remove(it) }
-            container.removeAllViews()
+        val toKeep = speakers.map { it.id }.toSet()
+        holders.keys.filter { it !in toKeep }.forEach { evictedId ->
+            holders.remove(evictedId)?.let { holder ->
+                if (holder.root.hasFocus()) holder.root.clearFocus()
+                container.removeView(holder.root)
+            }
         }
 
         speakers.forEachIndexed { idx, speaker ->
             val holder = holders.getOrPut(speaker.id) { createAvailableRowHolder(speaker) }
-            if (needsReorder) {
-                container.addView(
-                    holder.root,
-                    LinearLayout.LayoutParams(-1, -2).apply { if (idx > 0) topMargin = dp(6) }
-                )
+            val lp = (holder.root.layoutParams as? LinearLayout.LayoutParams)
+                ?: LinearLayout.LayoutParams(-1, -2)
+            val desiredTop = if (idx > 0) dp(6) else 0
+            if (lp.topMargin != desiredTop) {
+                lp.topMargin = desiredTop
+                holder.root.layoutParams = lp
+            }
+            val currentIdx = container.indexOfChild(holder.root)
+            if (currentIdx == -1) {
+                container.addView(holder.root, idx.coerceAtMost(container.childCount), lp)
+            } else if (currentIdx != idx) {
+                if (holder.root.hasFocus()) holder.root.clearFocus()
+                container.removeView(holder.root)
+                container.addView(holder.root, idx.coerceAtMost(container.childCount), lp)
             }
             bindAvailableRowHolder(
                 holder = holder,
@@ -1830,7 +3017,8 @@ internal class PhoneCastReceiverDialog(context: Context) :
         holder.actionWrap.visibility = View.VISIBLE
 
         if (speaker.canAddToGroup) {
-            val enabled = owned && boundControllerId != null && !coordinatorBusy
+            val enabled = owned && boundControllerId != null &&
+                (!coordinatorBusy || coordinator?.canQueueAddWhileBusy() == true)
             holder.actionWrap.tag = "cast_add_speaker_${PhoneCastSpeakerState.canonicalKey(speaker.id)}"
             holder.actionWrap.contentDescription = context.getString(R.string.cast_speakers_add_desc, speaker.name)
             holder.actionWrap.isEnabled = enabled
@@ -1842,6 +3030,7 @@ internal class PhoneCastReceiverDialog(context: Context) :
                 if (verifyLiveMutationOwnership(boundSession, boundClient) != null &&
                     boundControllerId != null && Build.VERSION.SDK_INT >= 30
                 ) {
+                    pinInteractionAnchorForAdd(speaker.id)
                     localErrorNotice = null
                     coordinator?.requestAddSpeaker(speaker.id, speaker.name)
                     refresh()
@@ -1860,6 +3049,7 @@ internal class PhoneCastReceiverDialog(context: Context) :
             holder.actionPill.background = rippleSurface(PhoneUi.shape(context, MODAL_CARD, 999))
             holder.actionWrap.setOnClickListener {
                 if (verifyLiveMutationOwnership(boundSession, boundClient) != null) {
+                    pinInteractionAnchorForSwitch(speaker.id)
                     localErrorNotice = null
                     cancelPendingMemberVolumes()
                     coordinator?.requestSwitchDestination(speaker.id, speaker.name, speaker.aliases)
@@ -1890,7 +3080,9 @@ internal class PhoneCastReceiverDialog(context: Context) :
         }
         try {
             val clamped = value.coerceIn(0, 50)
-            if (clamped > 0 && receiver.isMute) receiver.setMute(false)
+            if (clamped > 0 && receiver.isMute) {
+                receiver.setMute(false)
+            }
             receiver.volume = clamped / 50.0
         } catch (error: RuntimeException) {
             android.util.Log.w("PhoneCastReceiverDialog", "Receiver volume command failed", error)
@@ -1906,7 +3098,9 @@ internal class PhoneCastReceiverDialog(context: Context) :
         }
         try {
             val clamped = value.coerceIn(0, 50)
-            if (clamped > 0 && receiver.isMute) receiver.setMute(false)
+            if (clamped > 0 && receiver.isMute) {
+                receiver.setMute(false)
+            }
             receiver.volume = clamped / 50.0
         } catch (error: RuntimeException) {
             android.util.Log.w("PhoneCastReceiverDialog", "Receiver volume command failed", error)
@@ -2161,6 +3355,86 @@ internal class PhoneCastReceiverDialog(context: Context) :
         }
     }
 
+    /**
+     * Suppresses reconciliation-induced focus-jump scrolling across the active row update and its
+     * ensuing layout pass, while preserving explicit rectangle/accessibility reveal requests
+     * (`ACTION_SHOW_ON_SCREEN` / `requestChildRectangleOnScreen`) and normal DPAD/keyboard focus
+     * scrolling once layout finishes.
+     */
+    private class AnchoredScrollView(context: Context) : ScrollView(context) {
+        var onExplicitRevealRequest: (() -> Unit)? = null
+        var onUserManualScroll: (() -> Unit)? = null
+        private var suppressFocusScrollUntilPostLayout = false
+        private var inExplicitRectRequest = false
+        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        private var downY = 0f
+        private var trackingTouch = false
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downY = ev.y
+                    trackingTouch = true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (trackingTouch && kotlin.math.abs(ev.y - downY) > touchSlop) {
+                        trackingTouch = false
+                        onUserManualScroll?.invoke()
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> trackingTouch = false
+            }
+            return super.onInterceptTouchEvent(ev)
+        }
+
+        override fun onTouchEvent(ev: MotionEvent): Boolean {
+            if (ev.actionMasked == MotionEvent.ACTION_MOVE &&
+                trackingTouch && kotlin.math.abs(ev.y - downY) > touchSlop
+            ) {
+                trackingTouch = false
+                onUserManualScroll?.invoke()
+            }
+            return super.onTouchEvent(ev)
+        }
+
+        fun beginReconcileFocusSuppression() {
+            suppressFocusScrollUntilPostLayout = true
+        }
+
+        fun finishReconcilePass() {
+            if (!isLayoutRequested) {
+                suppressFocusScrollUntilPostLayout = false
+            }
+        }
+
+        fun clearFocusSuppression() {
+            suppressFocusScrollUntilPostLayout = false
+        }
+
+        override fun requestChildRectangleOnScreen(
+            child: View,
+            rectangle: Rect,
+            immediate: Boolean
+        ): Boolean {
+            onExplicitRevealRequest?.invoke()
+            inExplicitRectRequest = true
+            return try {
+                super.requestChildRectangleOnScreen(child, rectangle, immediate)
+            } finally {
+                inExplicitRectRequest = false
+            }
+        }
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            super.onLayout(changed, l, t, r, b)
+            suppressFocusScrollUntilPostLayout = false
+        }
+
+        override fun computeScrollDeltaToGetChildRectOnScreen(rect: Rect): Int =
+            if (suppressFocusScrollUntilPostLayout && !inExplicitRectRequest) 0
+            else super.computeScrollDeltaToGetChildRectOnScreen(rect)
+    }
+
     private data class ActiveRowHolder(
         val root: LinearLayout,
         val icon: ImageView,
@@ -2186,7 +3460,7 @@ internal class PhoneCastReceiverDialog(context: Context) :
         val pendingText: TextView
     )
 
-    private companion object {
+    internal companion object {
         val MODAL_SURFACE = PhoneUi.SURFACE
         val MODAL_CARD = PhoneUi.CONTROL
         val MODAL_ROW = PhoneUi.FIELD
@@ -2196,5 +3470,129 @@ internal class PhoneCastReceiverDialog(context: Context) :
         const val RIPPLE_COLOR = 0x33ffffff
         const val VOLUME_SETTLE_MS = 700L
         const val MEMBER_VOLUME_COALESCE_MS = 80L
+        const val INTERACTION_ANCHOR_TTL_MS = 15_000L
+
+        private fun matchesRouteId(a: String, b: String): Boolean =
+            a == b || (PhoneCastSpeakerState.isVerifiedGmsCastRouteId(a) &&
+                PhoneCastSpeakerState.isVerifiedGmsCastRouteId(b) &&
+                PhoneCastSpeakerState.canonicalKey(a) == PhoneCastSpeakerState.canonicalKey(b))
+
+        /**
+         * Keeps speakers with an in-flight add/remove settlement visually anchored in their
+         * pre-settled section so GMS/MR2 optimistic membership bounces never yank rows back and
+         * forth between PLAYING NOW and ADD SPEAKERS.
+         */
+        internal fun stabilizeDisplaySnapshot(
+            raw: PhoneCastSpeakerState.Snapshot,
+            override: PhoneCastSpeakerCoordinator.PendingVisualOverride,
+            cachedActive: Map<String, PhoneCastSpeakerState.ActiveSpeaker>,
+            cachedAvailable: Map<String, PhoneCastSpeakerState.AvailableSpeaker>,
+            previousActiveOrder: List<String> = emptyList()
+        ): PhoneCastSpeakerState.Snapshot {
+            if (override.holdInAvailableIds.isEmpty() && override.holdInActiveIds.isEmpty()) {
+                return raw
+            }
+
+            val active = raw.activeSpeakers.toMutableList()
+            val addable = raw.addableSpeakers.toMutableList()
+
+            if (override.holdInAvailableIds.isNotEmpty()) {
+                val heldFromActive = active.filter { sp ->
+                    override.holdInAvailableIds.any { matchesRouteId(sp.id, it) }
+                }
+                // Never strip activeSpeakers down to empty; only hold optimistically added rows out
+                // of activeSpeakers while at least one other active speaker remains visible.
+                val removableFromActive = if (active.size > heldFromActive.size) heldFromActive else emptyList()
+                if (removableFromActive.isNotEmpty()) {
+                    active.removeAll { sp -> removableFromActive.any { it.id == sp.id } }
+                }
+                var addableModified = false
+                override.holdInAvailableIds.forEach { heldId ->
+                    val stillShownActive = active.any { matchesRouteId(it.id, heldId) }
+                    if (!stillShownActive && addable.none { matchesRouteId(it.id, heldId) }) {
+                        val moved = removableFromActive.firstOrNull { matchesRouteId(it.id, heldId) }
+                        val restored = cachedAvailable[heldId]
+                            ?: cachedAvailable.values.firstOrNull { matchesRouteId(it.id, heldId) }
+                            ?: moved?.let {
+                                PhoneCastSpeakerState.AvailableSpeaker(
+                                    id = it.id,
+                                    name = it.name,
+                                    kind = it.kind,
+                                    canAddToGroup = true,
+                                    subtitle = null,
+                                    aliases = it.aliases
+                                )
+                            }
+                        if (restored != null) {
+                            addable.add(restored)
+                            addableModified = true
+                        }
+                    }
+                }
+                if (addableModified) {
+                    addable.sortWith(
+                        compareBy<PhoneCastSpeakerState.AvailableSpeaker>(
+                            { it.name.lowercase(Locale.ROOT) },
+                            { it.id }
+                        )
+                    )
+                }
+            }
+
+            if (override.holdInActiveIds.isNotEmpty()) {
+                fun previousIndexOf(routeId: String): Int {
+                    val idx = previousActiveOrder.indexOfFirst { matchesRouteId(it, routeId) }
+                    return if (idx >= 0) idx else Int.MAX_VALUE
+                }
+                val toRestore = override.holdInActiveIds
+                    .filter { heldId -> active.none { matchesRouteId(it.id, heldId) } }
+                    .mapNotNull { heldId ->
+                        val restored = cachedActive[heldId]
+                            ?: cachedActive.values.firstOrNull { matchesRouteId(it.id, heldId) }
+                        restored?.let { previousIndexOf(it.id) to it }
+                    }
+                    .sortedBy { it.first }
+
+                var restoredAnyActive = false
+                for ((prevIdx, restored) in toRestore) {
+                    if (prevIdx == Int.MAX_VALUE) {
+                        active.add(restored)
+                    } else {
+                        val insertIdx = active.indexOfFirst { existing -> previousIndexOf(existing.id) > prevIdx }
+                        if (insertIdx >= 0) {
+                            active.add(insertIdx, restored)
+                        } else {
+                            active.add(prevIdx.coerceAtMost(active.size), restored)
+                        }
+                    }
+                    restoredAnyActive = true
+                }
+                override.holdInActiveIds.forEach { heldId ->
+                    addable.removeAll { matchesRouteId(it.id, heldId) }
+                }
+                if (restoredAnyActive) {
+                    for (i in active.indices) {
+                        val sp = active[i]
+                        if (!sp.canDeselect && sp.migrationTargetRouteId == null) {
+                            val prev = cachedActive[sp.id]
+                                ?: cachedActive.values.firstOrNull { matchesRouteId(it.id, sp.id) }
+                            if (prev?.migrationTargetRouteId != null && prev.migrationTargetName != null) {
+                                active[i] = sp.copy(
+                                    migrationTargetRouteId = prev.migrationTargetRouteId,
+                                    migrationTargetName = prev.migrationTargetName,
+                                    migrationTargetAliases = prev.migrationTargetAliases,
+                                    migrationSurvivorIds = prev.migrationSurvivorIds
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            return raw.copy(
+                activeSpeakers = active,
+                addableSpeakers = addable
+            )
+        }
     }
 }

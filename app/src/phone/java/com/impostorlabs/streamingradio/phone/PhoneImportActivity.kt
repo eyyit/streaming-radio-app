@@ -79,6 +79,7 @@ class PhoneImportActivity : PhonePlaybackActivity() {
     private lateinit var fileSummary: TextView
     private lateinit var previewRows: LinearLayout
     private lateinit var message: TextView
+    private lateinit var scrollView: ScrollView
     private lateinit var chooseInitialFileButton: Button
     private lateinit var chooseFileButton: Button
     private lateinit var importFileButton: Button
@@ -170,19 +171,23 @@ class PhoneImportActivity : PhonePlaybackActivity() {
             addView(createLocalForm())
         }
         message = label("", 14f, MUTED).apply {
-            setPadding(0, dp(12), 0, 0)
+            setPadding(0, dp(12), 0, dp(16))
             visibility = View.GONE
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             doAfterTextChanged { value ->
-                visibility = if (value.isNullOrBlank()) View.GONE else View.VISIBLE
+                val visible = !value.isNullOrBlank()
+                visibility = if (visible) View.VISIBLE else View.GONE
+                if (visible && ::scrollView.isInitialized) {
+                    scrollView.post { scrollView.smoothScrollTo(0, message.bottom) }
+                }
             }
         }
         content.addView(message)
-        val scroll = ScrollView(this).apply {
+        scrollView = ScrollView(this).apply {
             isFillViewport = true
             addView(content)
         }
-        screen.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        screen.addView(scrollView, LinearLayout.LayoutParams(-1, 0, 1f))
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         renderSelectedFile()
         return screen

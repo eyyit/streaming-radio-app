@@ -366,7 +366,7 @@ internal class PhoneCastMetadataPoller(
         // Absence preserves the current title. An empty or signaling value is a clear.
         // Null with field presence can also represent malformed syntax, so do not clear it.
         val parsedTitle = if (sample.hasStreamTitle) {
-            sample.streamTitle?.let { ProgramAnnouncement.parse(it) }
+            sample.streamTitle?.let { ProgramAnnouncement.parse(it, station.title) }
         } else null
         val titleCleared = parsedTitle?.isSignalingToken == true
         val parsedNow = parsedTitle?.takeUnless { it.isSignalingToken }

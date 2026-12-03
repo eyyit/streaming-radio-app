@@ -15,6 +15,7 @@ internal object PhoneCastSpeakerState {
         val subtitle: String? = null,
         val aliases: Set<String> = emptySet(),
         val isAggregateOrGroupRoute: Boolean = false,
+        val isDynamicGroupRoute: Boolean = false,
         val isSelectedRoute: Boolean = false,
         val hasWritableVolume: Boolean = false,
         val isVerifiedCastRoute: Boolean = true
@@ -94,6 +95,10 @@ internal object PhoneCastSpeakerState {
             }
             if (':' !in identity && '/' !in identity) {
                 rawDeviceIds.add(foldedIdentity)
+                val stripped = foldedIdentity.removeSuffix("-member")
+                if (stripped.isNotEmpty() && stripped != foldedIdentity) {
+                    rawDeviceIds.add(stripped)
+                }
             }
         }
 
@@ -106,7 +111,10 @@ internal object PhoneCastSpeakerState {
         any { it in other }
 
     fun canonicalKey(routeId: String): String =
-        routeId.trim().substringAfterLast(':').lowercase(Locale.ROOT)
+        routeId.trim()
+            .substringAfterLast(':')
+            .lowercase(Locale.ROOT)
+            .removeSuffix("-member")
 
     fun classifyKind(
         isGroup: Boolean,
@@ -465,6 +473,8 @@ internal object PhoneCastSpeakerState {
 
         val switches = mutableListOf<AvailableSpeaker>()
         for (advertised in discoveredAx) {
+            // Never surface ephemeral active Cast dynamic group routes (`...-groupRoute`) in Switch list.
+            if (advertised.isDynamicGroupRoute || advertised.id.endsWith("-groupRoute")) continue
             if (unavailableKeys.add(canonicalKey(advertised.id))) {
                 switches.add(availableSpeaker(advertised, canAdd = false))
             }

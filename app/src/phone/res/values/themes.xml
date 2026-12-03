@@ -6,6 +6,10 @@
         <item name="android:windowLightStatusBar">false</item>
         <item name="colorPrimary">#159fe0</item>
         <item name="colorOnPrimary">#07151d</item>
+        <item name="colorSecondary">#159fe0</item>
+        <item name="colorOnSecondary">#07151d</item>
+        <item name="colorControlActivated">#159fe0</item>
+        <item name="android:colorAccent">#159fe0</item>
     </style>
     <style name="Theme.StreamingRadioPhone" parent="Theme.StreamingRadioPhone.Base" />
 </resources>

@@ -934,4 +934,91 @@ class TrackArtworkResolverTest {
         }
         assertEquals(listOf(releaseUrl("first")), checked)
     }
+
+    @Test
+    fun studioAlbumsAreProbedBeforeCompilationsAndSoundtracksAcrossRecordings() = runBlocking {
+        val body = """{"recordings":[
+            {
+                "title":"Coastal Glow",
+                "artist-credit":[{"name":"Silver Lantern"}],
+                "releases":[
+                    {"id":"comp-rel","title":"Best Hits Vol. 1",
+                     "release-group":{"id":"comp-grp","title":"Best Hits Vol. 1","secondary-types":["Compilation"]}}
+                ]
+            },
+            {
+                "title":"Coastal Glow",
+                "artist-credit":[{"name":"Silver Lantern"}],
+                "releases":[
+                    {"id":"ost-rel","title":"Movie Soundtrack",
+                     "release-group":{"id":"ost-grp","title":"Movie Soundtrack","secondary-types":["Soundtrack"]}},
+                    {"id":"studio-rel","title":"Harbor Lights",
+                     "release-group":{"id":"studio-grp","title":"Harbor Lights"}}
+                ]
+            }
+        ]}"""
+        val checked = mutableListOf<String>()
+        val result = ReleaseCatalog.select(body, "Silver Lantern", "Coastal Glow") { url ->
+            checked += url
+            true
+        }
+
+        assertEquals(listOf(releaseUrl("studio-rel")), checked)
+        val candidate = (result as ReleaseCatalog.Result.Found).candidate
+        assertEquals(releaseUrl("studio-rel"), candidate.coverUrl)
+        assertEquals("Harbor Lights", candidate.releaseTitle)
+    }
+
+    @Test
+    fun compilationFallbackStillResolvesWhenNoStudioAlbumHasArtwork() = runBlocking {
+        val body = searchBody(
+            """{"id":"comp-rel","title":"Best Hits",
+                "release-group":{"id":"comp-grp","title":"Best Hits","secondary-types":["Compilation"]}},
+               {"id":"studio-rel","title":"Harbor Lights",
+                "release-group":{"id":"studio-grp","title":"Harbor Lights"}}"""
+        )
+        val checked = mutableListOf<String>()
+        val result = ReleaseCatalog.select(body, "Silver Lantern", "Coastal Glow") { url ->
+            checked += url
+            url == releaseUrl("comp-rel")
+        }
+
+        assertEquals(
+            listOf(releaseUrl("studio-rel"), groupUrl("studio-grp"), releaseUrl("comp-rel")),
+            checked
+        )
+        assertEquals(releaseUrl("comp-rel"), (result as ReleaseCatalog.Result.Found).candidate.coverUrl)
+    }
+
+    @Test
+    fun jointLeadPerformersWithFeaturedGuestsMatchMultiCreditRecordings() {
+        val candidate = info(
+            artist = "Armand Hammer & The Alchemist & Silka & Cleo Reed",
+            title = "Calypso Gene"
+        )
+        assertEquals(
+            candidate,
+            TrackArtworkResolver.matchingAlternative(
+                "ARMAND HAMMER & THE ALCHEMIST FEAT. SILKA & CLEO REED",
+                "CALYPSO GENE",
+                candidate,
+                emptySet()
+            )
+        )
+        assertNull(
+            "Missing featured guests must still be rejected",
+            TrackArtworkResolver.matchingAlternative(
+                "ARMAND HAMMER & THE ALCHEMIST FEAT. SILKA & CLEO REED",
+                "CALYPSO GENE",
+                candidate.copy(artistCredit = "Armand Hammer & The Alchemist"),
+                emptySet()
+            )
+        )
+        assertTrue(
+            CatalogSearchTerms.musicBrainzQueries(
+                "ARMAND HAMMER & THE ALCHEMIST FEAT. SILKA & CLEO REED",
+                "CALYPSO GENE"
+            ).any { it.contains("artist:\"ARMAND HAMMER\"") && it.contains("artist:\"THE ALCHEMIST\"") }
+        )
+    }
 }

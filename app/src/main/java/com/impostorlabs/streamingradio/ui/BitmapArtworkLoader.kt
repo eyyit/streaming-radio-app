@@ -133,12 +133,14 @@ object BitmapArtworkLoader {
      * changes are observed by reopening the provider on the artwork worker.
      * This check needs no Context or disk access, including for hasCachedImage.
      */
-    private fun isMutableProviderAddress(address: Uri): Boolean =
-        address.scheme == "content" &&
-            when (address.pathSegments.firstOrNull()) {
-                "station", "custom" -> true
-                else -> false
-            }
+    private fun isMutableProviderAddress(address: Uri): Boolean {
+        if (address.scheme != "content") return false
+        val bucket = address.pathSegments.firstOrNull()
+        if (bucket != "station" && bucket != "custom") return false
+        val hasFileStamp = !address.getQueryParameter("m").isNullOrBlank() &&
+            !address.getQueryParameter("s").isNullOrBlank()
+        return !hasFileStamp
+    }
 
     private fun rememberedBitmap(address: Uri): Bitmap? {
         val key = address.toString()
@@ -183,7 +185,7 @@ object BitmapArtworkLoader {
             address.authority == ArtworkContentProvider.providerAuthority(context) &&
             address.pathSegments.firstOrNull() == "track"
         if (!networkSource && !downloadedTrack) return true
-        return AppPreferences(context).onlineArtworkEnabled
+        return AppPreferences.isOnlineArtworkEnabled(context)
     }
 
     internal suspend fun downloadPublicArtworkBytes(
@@ -795,13 +797,51 @@ object BitmapArtworkLoader {
         }
     }
 
-    private suspend fun resolveBitmap(context: Context, address: Uri): Bitmap? {
+    private data class ResolvedBitmap(
+        val bitmap: Bitmap?,
+        val digest: String?,
+        val reusedExisting: Boolean = false
+    )
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+
+    private suspend fun resolveBitmap(
+        context: Context,
+        address: Uri,
+        maxEdgePx: Int = ArtworkAccessPolicy.MAX_DIMENSION,
+        cacheInMemory: Boolean = true
+    ): Bitmap? = resolveBitmapWithDigest(
+        context = context,
+        address = address,
+        maxEdgePx = maxEdgePx,
+        cacheInMemory = cacheInMemory,
+        existingDigest = null
+    )?.bitmap
+
+    private suspend fun resolveBitmapWithDigest(
+        context: Context,
+        address: Uri,
+        maxEdgePx: Int = ArtworkAccessPolicy.MAX_DIMENSION,
+        cacheInMemory: Boolean = true,
+        existingDigest: String? = null
+    ): ResolvedBitmap? {
         if (!mayRead(context, address)) return null
-        rememberedBitmap(address)?.let { return it }
+        val fullSize = maxEdgePx == ArtworkAccessPolicy.MAX_DIMENSION
+        if (cacheInMemory && fullSize) {
+            rememberedBitmap(address)?.let { return ResolvedBitmap(it, digest = null) }
+        }
 
         val encoded = readEncodedImage(context, address) ?: return null
         currentCoroutineContext().ensureActive()
-        val image = decodeBounded(encoded) ?: return null
+        val digest = if (isMutableProviderAddress(address)) sha256Hex(encoded) else null
+        if (digest != null && digest == existingDigest) {
+            return ResolvedBitmap(bitmap = null, digest = digest, reusedExisting = true)
+        }
+
+        val image = decodeBounded(encoded, maxEdgePx) ?: return null
         try {
             currentCoroutineContext().ensureActive()
             if (!mayRead(context, address)) {
@@ -812,19 +852,25 @@ object BitmapArtworkLoader {
             image.recycle()
             throw cancelled
         }
-        if (!isMutableProviderAddress(address)) {
+        if (cacheInMemory && fullSize && !isMutableProviderAddress(address)) {
             memory.put(address.toString(), image)
         }
-        return image
+        return ResolvedBitmap(image, digest)
     }
 
     /** Provider access, downloads and pixel allocation all stay on the worker. */
-    suspend fun loadStationPreview(context: Context, uri: Uri?): Drawable? {
+    suspend fun loadStationPreview(
+        context: Context,
+        uri: Uri?,
+        maxEdgePx: Int = ArtworkAccessPolicy.MAX_DIMENSION,
+        cacheInMemory: Boolean = true
+    ): Drawable? {
         if (uri == null) return null
         return withContext(ArtworkWorkScheduler.dispatcher) {
             currentCoroutineContext().ensureActive()
             try {
-                val image = resolveBitmap(context, uri) ?: return@withContext null
+                val image = resolveBitmap(context, uri, maxEdgePx, cacheInMemory)
+                    ?: return@withContext null
                 BitmapDrawable(context.resources, image)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -874,14 +920,42 @@ object BitmapArtworkLoader {
         bindings.bind(scope, request, target)
     }
 
-    private class Binding(val generation: Long) {
+    private data class RequestSignature(
+        val primary: Uri?,
+        val fallback: Uri?,
+        val placeholderResId: Int,
+        val fallbackKey: String?,
+        val onlineArtworkEnabled: Boolean
+    ) {
+        val hasMutableSource: Boolean
+            get() = (primary != null && isMutableProviderAddress(primary)) ||
+                (fallback != null && isMutableProviderAddress(fallback))
+    }
+
+    private data class ResolvedDrawable(
+        val drawable: Drawable,
+        val digest: String?,
+        val fromMutable: Boolean
+    )
+
+    private class Binding(
+        val generation: Long,
+        val signature: RequestSignature
+    ) {
         @Volatile
         var job: Job? = null
+        var completed: Boolean = false
+        var suppliedImage: Boolean = false
+        var displayedDrawable: Drawable? = null
+        var displayedDigest: String? = null
+        var displayedFromMutable: Boolean = false
     }
 
     /**
      * Main-thread ownership keeps delivery ordered without consuming caller-owned
-     * ImageView tags. Even an identical URI receives a new binding generation.
+     * ImageView tags. Identical in-flight or already-displayed requests avoid
+     * redundant decodes and placeholder flashes while mutable provider URIs still
+     * revalidate in place.
      */
     private class BindingCoordinator {
         private val currentBindings = WeakHashMap<ImageView, Binding>()
@@ -895,44 +969,96 @@ object BitmapArtworkLoader {
                 "Artwork bindings must run on the main thread"
             }
 
-            val binding = Binding(sequence.incrementAndGet())
-            currentBindings.put(target, binding)?.job?.cancel()
-            resetPresentation(target)
-
             val context = target.context
+            val signature = RequestSignature(
+                primary = request.primary,
+                fallback = request.fallback,
+                placeholderResId = request.placeholderResId,
+                fallbackKey = request.fallbackDrawable?.toString(),
+                onlineArtworkEnabled = AppPreferences.isOnlineArtworkEnabled(context)
+            )
+            val previous = currentBindings[target]
+            if (previous != null &&
+                previous.signature == signature &&
+                previous.job?.isActive == true &&
+                request.onResult == null
+            ) {
+                return
+            }
+
+            val currentDrawable = target.drawable
+            val sameDisplayed = previous != null &&
+                previous.signature == signature &&
+                previous.completed &&
+                currentDrawable != null &&
+                representsSameImage(currentDrawable, previous.displayedDrawable) &&
+                (currentDrawable !is BitmapDrawable || !currentDrawable.bitmap.isRecycled)
+
+            if (sameDisplayed && (!signature.hasMutableSource || (!previous!!.displayedFromMutable && previous.suppliedImage))) {
+                request.onResult?.invoke(previous!!.suppliedImage)
+                return
+            }
+
+            val binding = Binding(sequence.incrementAndGet(), signature)
+            currentBindings.put(target, binding)?.job?.cancel()
+
             val placeholder = request.fallbackDrawable ?:
                 placeholderResource(context, request.placeholderResId)
             val primary = cachedImage(context, request.primary)
             if (primary != null) {
-                deliverImmediately(target, primary, request, suppliedImage = true)
+                if (!sameDisplayed) resetPresentation(target)
+                deliverImmediately(target, binding, primary, request, suppliedImage = true)
                 return
             }
 
             val fallback = cachedImage(context, request.fallback)
             if (request.primary == null && fallback != null) {
-                deliverImmediately(target, fallback, request, suppliedImage = true)
+                if (!sameDisplayed) resetPresentation(target)
+                deliverImmediately(target, binding, fallback, request, suppliedImage = true)
                 return
             }
             if (request.primary == null && request.fallback == null) {
-                deliverImmediately(target, placeholder, request, suppliedImage = false)
+                resetPresentation(target)
+                deliverImmediately(target, binding, placeholder, request, suppliedImage = false)
                 return
             }
 
-            if (request.showFallbackWhileLoading || target.drawable == null) {
-                target.setImageDrawable(fallback ?: placeholder)
+            val retainDisplayed = sameDisplayed
+            if (!retainDisplayed) {
+                resetPresentation(target)
+                if (request.showFallbackWhileLoading || target.drawable == null) {
+                    target.setImageDrawable(fallback ?: placeholder)
+                }
             }
 
+            val previousDigest = if (retainDisplayed) previous?.displayedDigest else null
+            val previousDrawable = if (retainDisplayed) currentDrawable else null
+
             val work = scope.launch(Dispatchers.Main.immediate, start = CoroutineStart.LAZY) {
-                val image = resolveSources(context, request, target, binding)
+                val resolved = resolveSources(
+                    context = context,
+                    request = request,
+                    target = target,
+                    binding = binding,
+                    previousDigest = previousDigest,
+                    previousDrawable = previousDrawable
+                )
                 currentCoroutineContext().ensureActive()
                 if (!owns(target, binding)) return@launch
 
+                val image = resolved?.drawable
+                val delivered = image ?: placeholder
                 display(
                     target,
-                    image ?: placeholder,
-                    request.animate && image != null,
+                    delivered,
+                    request.animate && image != null && !representsSameImage(target.drawable, image),
                     request.slideDirection
                 )
+                binding.completed = true
+                binding.suppliedImage = image != null
+                binding.displayedDrawable = delivered
+                binding.displayedDigest = resolved?.digest
+                binding.displayedFromMutable = resolved?.fromMutable == true
                 if (owns(target, binding)) request.onResult?.invoke(image != null)
             }
             binding.job = work
@@ -942,28 +1068,74 @@ object BitmapArtworkLoader {
 
         private fun deliverImmediately(
             target: ImageView,
+            binding: Binding,
             image: Drawable?,
             request: ArtworkRequest,
             suppliedImage: Boolean
         ) {
-            target.setImageDrawable(image)
+            if (!representsSameImage(target.drawable, image)) {
+                target.setImageDrawable(image)
+            }
+            binding.completed = true
+            binding.suppliedImage = suppliedImage
+            binding.displayedDrawable = image
+            binding.displayedDigest = null
+            binding.displayedFromMutable = false
             request.onResult?.invoke(suppliedImage)
+        }
+
+        private suspend fun loadSource(
+            context: Context,
+            uri: Uri?,
+            previousDigest: String?,
+            previousDrawable: Drawable?
+        ): ResolvedDrawable? {
+            if (uri == null) return null
+            val mutable = isMutableProviderAddress(uri)
+            return withContext(ArtworkWorkScheduler.dispatcher) {
+                currentCoroutineContext().ensureActive()
+                try {
+                    val result = resolveBitmapWithDigest(
+                        context = context,
+                        address = uri,
+                        existingDigest = previousDigest
+                    ) ?: return@withContext null
+                    if (result.reusedExisting && previousDrawable != null) {
+                        ResolvedDrawable(previousDrawable, result.digest, fromMutable = mutable)
+                    } else {
+                        val bitmap = result.bitmap ?: return@withContext null
+                        ResolvedDrawable(
+                            BitmapDrawable(context.resources, bitmap),
+                            result.digest,
+                            fromMutable = mutable
+                        )
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                } catch (_: OutOfMemoryError) {
+                    null
+                }
+            }
         }
 
         private suspend fun resolveSources(
             context: Context,
             request: ArtworkRequest,
             target: ImageView,
-            binding: Binding
-        ): Drawable? {
-            val primary = loadStationPreview(context, request.primary)
+            binding: Binding,
+            previousDigest: String?,
+            previousDrawable: Drawable?
+        ): ResolvedDrawable? {
+            val primary = loadSource(context, request.primary, previousDigest, previousDrawable)
             currentCoroutineContext().ensureActive()
             if (!owns(target, binding)) return null
             if (primary != null) return primary
 
             val fallback = request.fallback
             if (fallback == null || fallback == request.primary) return null
-            return loadStationPreview(context, fallback)
+            return loadSource(context, fallback, previousDigest, previousDrawable)
         }
     }
 

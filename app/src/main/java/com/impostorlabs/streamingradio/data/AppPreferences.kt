@@ -18,6 +18,12 @@ package com.impostorlabs.streamingradio.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.BitmapFactory
+import com.impostorlabs.streamingradio.playback.ArtworkAccessPolicy
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -75,9 +81,14 @@ class AppPreferences(context: Context) {
         appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     init {
-        synchronized(operationLock) {
-            migrateLegacyPreferencesLocked()
-            mutableStarredFlow.value = starredIds
+        if (!readBoolean(KEY_LEGACY_MIGRATED, false)) {
+            migrateLegacyPreferences()
+        }
+        val current = starredIds
+        if (mutableStarredFlow.value != current) {
+            synchronized(operationLock) {
+                mutableStarredFlow.value = starredIds
+            }
         }
     }
 
@@ -218,6 +229,12 @@ class AppPreferences(context: Context) {
         }
 
         persistStarred(updated)
+        if (nowStarred) {
+            val currentOrder = presetOrder
+            if (currentOrder.isNotEmpty() && channelId !in currentOrder) {
+                presetOrder = currentOrder + channelId
+            }
+        }
         nowStarred
     }
 
@@ -322,11 +339,49 @@ class AppPreferences(context: Context) {
             null
         }
 
-    private fun migrateLegacyPreferencesLocked() {
+    private fun migrateLegacyPreferences() {
+        synchronized(migrationLock) {
+            if (readBoolean(KEY_LEGACY_MIGRATED, false)) return
+            val legacy = appContext.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+            val entries = legacy.all
+            if (entries.isEmpty()) {
+                synchronized(operationLock) {
+                    if (!readBoolean(KEY_LEGACY_MIGRATED, false)) {
+                        preferences.edit().putBoolean(KEY_LEGACY_MIGRATED, true).commit()
+                    }
+                }
+                return
+            }
+
+            // Perform bounded file copy, validation, and atomic rename under migrationLock
+            // (outside operationLock so steady-state preference writes never stall on disk I/O
+            // and concurrent startup threads never race on the same destination file).
+            val preparedArtwork = LinkedHashMap<String, LegacyArtworkMigration>()
+            for ((key, value) in entries) {
+                if (key.startsWith("logo_custom_") && value is String && value.isNotBlank()) {
+                    val channelId = key.removePrefix("logo_custom_")
+                    if (channelId.isNotBlank() && customArtworkPath(channelId) == null) {
+                        preparedArtwork[channelId] = migrateLegacyCustomArtworkFile(channelId, value)
+                    }
+                }
+            }
+
+            synchronized(operationLock) {
+                migrateLegacyPreferencesLocked(entries, preparedArtwork)
+                mutableStarredFlow.value = starredIds
+            }
+        }
+    }
+
+    private fun migrateLegacyPreferencesLocked(
+        entries: Map<String, *>,
+        preparedArtwork: Map<String, LegacyArtworkMigration>
+    ) {
         if (readBoolean(KEY_LEGACY_MIGRATED, false)) return
-        val legacy = appContext.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
-        val entries = legacy.all
-        if (entries.isEmpty()) return
+        if (entries.isEmpty()) {
+            preferences.edit().putBoolean(KEY_LEGACY_MIGRATED, true).commit()
+            return
+        }
 
         val editor = preferences.edit()
         if (!preferences.contains(KEY_ONLINE_ARTWORK) && entries["online_artwork_enabled"] is Boolean) {
@@ -343,13 +398,23 @@ class AppPreferences(context: Context) {
                 .coerceIn(0, StreamBufferTier.TIERS.lastIndex)
             editor.putInt(KEY_BUFFER_TIER, tier)
         }
-        if (!preferences.contains(KEY_MOST_LISTENED_ENABLED) && entries["most_listened_mode_enabled"] is Boolean) {
-            editor.putBoolean(KEY_MOST_LISTENED_ENABLED, entries["most_listened_mode_enabled"] as Boolean)
+        val legacyMostListenedEnabled = when {
+            entries["most_listened_mode_enabled"] is Boolean ->
+                entries["most_listened_mode_enabled"] as Boolean
+            entries["sort_by_listening_time"] == true -> true
+            else -> null
+        }
+        if (!preferences.contains(KEY_MOST_LISTENED_ENABLED) && legacyMostListenedEnabled != null) {
+            editor.putBoolean(KEY_MOST_LISTENED_ENABLED, legacyMostListenedEnabled)
         }
         if (!preferences.contains(KEY_PLAY_MODE)) {
             val rawMode = entries["play_mode"] as? String
             val parsedMode = QueuePlayMode.fromStorage(rawMode)
-                ?: if (entries["random_station_order"] == true) QueuePlayMode.SHUFFLE else null
+                ?: when {
+                    entries["sort_by_listening_time"] == true -> QueuePlayMode.MOST_LISTENED
+                    entries["random_station_order"] == true -> QueuePlayMode.SHUFFLE
+                    else -> null
+                }
             if (parsedMode != null) {
                 editor.putString(KEY_PLAY_MODE, parsedMode.storageKey)
             }
@@ -398,7 +463,14 @@ class AppPreferences(context: Context) {
             } else if (key.startsWith("logo_custom_") && value is String && value.isNotBlank()) {
                 val channelId = key.removePrefix("logo_custom_")
                 if (channelId.isNotBlank() && customArtworkPath(channelId) == null) {
-                    editor.putString(customArtworkKey(channelId), value)
+                    val outcome = preparedArtwork[channelId] ?: LegacyArtworkMigration.KeepOriginal
+                    when (outcome) {
+                        is LegacyArtworkMigration.Migrated ->
+                            editor.putString(customArtworkKey(channelId), outcome.path)
+                        LegacyArtworkMigration.KeepOriginal ->
+                            editor.putString(customArtworkKey(channelId), value)
+                        LegacyArtworkMigration.RejectCorrupt -> Unit
+                    }
                 }
             }
         }
@@ -406,10 +478,132 @@ class AppPreferences(context: Context) {
         editor.commit()
     }
 
+    private sealed interface LegacyArtworkMigration {
+        data class Migrated(val path: String) : LegacyArtworkMigration
+        object KeepOriginal : LegacyArtworkMigration
+        object RejectCorrupt : LegacyArtworkMigration
+    }
+
+    private fun migrateLegacyCustomArtworkFile(
+        channelId: String,
+        rawPath: String
+    ): LegacyArtworkMigration {
+        val baseName = rawPath.substringAfterLast('/').trim()
+        if (baseName.isEmpty() || baseName == "." || baseName == "..") {
+            return LegacyArtworkMigration.KeepOriginal
+        }
+        val ext = baseName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (ext !in setOf("jpg", "jpeg", "png")) {
+            return LegacyArtworkMigration.KeepOriginal
+        }
+        return try {
+            val filesRoot = appContext.filesDir.canonicalFile
+            val legacyDir = File(filesRoot, "logo-custom")
+            if (!legacyDir.isDirectory || legacyDir.absoluteFile != legacyDir.canonicalFile) {
+                return LegacyArtworkMigration.KeepOriginal
+            }
+            val legacyFile = File(legacyDir, baseName)
+            if (!legacyFile.exists()) {
+                return LegacyArtworkMigration.KeepOriginal
+            }
+            if (!legacyFile.isFile ||
+                legacyFile.absoluteFile != legacyFile.canonicalFile ||
+                legacyFile.parentFile?.canonicalFile != legacyDir.canonicalFile
+            ) {
+                return LegacyArtworkMigration.RejectCorrupt
+            }
+            val sourceLength = legacyFile.length()
+            if (sourceLength !in 1L..MAX_LEGACY_ARTWORK_BYTES) {
+                return LegacyArtworkMigration.RejectCorrupt
+            }
+            val customDir = File(filesRoot, "custom-art")
+            if (!customDir.exists()) customDir.mkdirs()
+            if (!customDir.isDirectory || customDir.absoluteFile != customDir.canonicalFile) {
+                return LegacyArtworkMigration.RejectCorrupt
+            }
+            val key = PlaylistM3uCodec.stableKey(channelId)
+            val destination = File(customDir, "$key.$ext")
+            if (destination.isFile &&
+                destination.length() == sourceLength &&
+                isValidLegacyImageFile(destination, ext)
+            ) {
+                return LegacyArtworkMigration.Migrated(destination.absolutePath)
+            }
+            val tempFile = File.createTempFile(".$key.", ".tmp", customDir)
+            try {
+                if (!copyBounded(legacyFile, tempFile, MAX_LEGACY_ARTWORK_BYTES)) {
+                    return LegacyArtworkMigration.RejectCorrupt
+                }
+                if (!isValidLegacyImageFile(tempFile, ext)) {
+                    return LegacyArtworkMigration.RejectCorrupt
+                }
+                val renamed = tempFile.renameTo(destination) ||
+                    ((!destination.exists() || destination.delete()) && tempFile.renameTo(destination))
+                if (!renamed) {
+                    return LegacyArtworkMigration.RejectCorrupt
+                }
+                LegacyArtworkMigration.Migrated(destination.absolutePath)
+            } finally {
+                if (tempFile.exists()) tempFile.delete()
+            }
+        } catch (_: Exception) {
+            LegacyArtworkMigration.RejectCorrupt
+        }
+    }
+
+    private fun copyBounded(source: File, target: File, maxBytes: Long): Boolean {
+        var total = 0L
+        val buffer = ByteArray(16 * 1024)
+        FileInputStream(source).use { input ->
+            FileOutputStream(target).use { output ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read.toLong()
+                    if (total > maxBytes) return false
+                    output.write(buffer, 0, read)
+                }
+                output.fd.sync()
+            }
+        }
+        return total > 0L
+    }
+
+    private fun isValidLegacyImageFile(file: File, ext: String): Boolean {
+        val length = file.length()
+        if (!file.isFile || length !in 8L..MAX_LEGACY_ARTWORK_BYTES) return false
+        val header = ByteArray(8)
+        val read = FileInputStream(file).use { it.read(header) }
+        if (read < 3) return false
+        val magicOk = when (ext) {
+            "png" -> read >= 8 &&
+                header[0] == 0x89.toByte() &&
+                header[1] == 0x50.toByte() &&
+                header[2] == 0x4E.toByte() &&
+                header[3] == 0x47.toByte() &&
+                header[4] == 0x0D.toByte() &&
+                header[5] == 0x0A.toByte() &&
+                header[6] == 0x1A.toByte() &&
+                header[7] == 0x0A.toByte()
+            "jpg", "jpeg" ->
+                header[0] == 0xFF.toByte() &&
+                header[1] == 0xD8.toByte() &&
+                header[2] == 0xFF.toByte()
+            else -> false
+        }
+        if (!magicOk) return false
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        val expectedMime = if (ext == "png") "image/png" else "image/jpeg"
+        return bounds.outWidth > 0 &&
+            bounds.outHeight > 0 &&
+            (bounds.outMimeType == null || bounds.outMimeType == expectedMime)
+    }
+
     private fun decodeLegacyStringList(raw: String?): List<String> {
         if (raw.isNullOrBlank()) return emptyList()
         decodeStringArray(raw)?.let { return it.filter { item -> item.isNotBlank() } }
-        val separator = if ('\n' in raw) '\n' else ','
+        val separator = if ('\n' in raw || "://" in raw) '\n' else ','
         return raw.split(separator).map(String::trim).filter { it.isNotEmpty() }
     }
 
@@ -422,6 +616,7 @@ class AppPreferences(context: Context) {
             raw == "/recent" -> "browse/history"
             raw == "/playlists" -> "browse/lists"
             raw.startsWith("/genre/") -> "browse/category/${raw.removePrefix("/genre/")}"
+            raw.startsWith("/playlist/") -> raw
             raw.startsWith("browse/") -> raw
             else -> null
         }
@@ -477,6 +672,7 @@ class AppPreferences(context: Context) {
         const val PREFS_NAME: String = "streaming_radio_prefs"
         private const val LEGACY_PREFS_NAME: String = "twinsen_radio"
         private const val KEY_LEGACY_MIGRATED: String = "legacy_v49_migrated"
+        private val MAX_LEGACY_ARTWORK_BYTES: Long = ArtworkAccessPolicy.ARTWORK_BYTE_LIMIT.toLong()
         const val MAX_HISTORY: Int = 25
 
         const val KEY_ONLINE_ARTWORK: String = "online_artwork_enabled"
@@ -493,9 +689,19 @@ class AppPreferences(context: Context) {
         const val KEY_CATALOG_SORT: String = "catalog_sort_mode"
         const val KEY_APPEARANCE_THEME: String = "appearance_theme"
 
+        private val migrationLock = Any()
         private val operationLock = Any()
         private val mutableStarredFlow = MutableStateFlow<Set<String>>(emptySet())
 
         val starredFlow: StateFlow<Set<String>> = mutableStarredFlow.asStateFlow()
+
+        fun isOnlineArtworkEnabled(context: Context): Boolean =
+            try {
+                context.applicationContext
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getBoolean(KEY_ONLINE_ARTWORK, true)
+            } catch (_: ClassCastException) {
+                true
+            }
     }
 }

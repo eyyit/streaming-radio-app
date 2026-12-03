@@ -76,7 +76,8 @@ class PhoneCastNativeSession(
         PhoneCastPolicy.ownsRemoteMedia(client?.mediaInfo?.customData?.optString("app"))
     },
     private val onDeviceChanged: () -> Unit = {},
-    private val onUserEndedCast: () -> Unit = {}
+    private val onUserEndedCast: () -> Unit = {},
+    private val isProcessForeground: () -> Boolean = ::defaultProcessForeground
 ) {
     internal data class DisplaySnapshot(
         val receiverName: String,
@@ -104,6 +105,7 @@ class PhoneCastNativeSession(
     private var nextArtworkAttemptMs = 0L
     private var observingPreferences = false
     private var publishedMetadata: MediaMetadata? = null
+    private var foregroundStartDenied = false
     private val artworkCache = object : LruCache<String, Bitmap>(1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
     }
@@ -210,7 +212,6 @@ class PhoneCastNativeSession(
         }
         override fun onApplicationStatusChanged() {
             sync()
-            onDeviceChanged()
         }
     }
 
@@ -273,6 +274,7 @@ class PhoneCastNativeSession(
             volume = null
             publicationRouteId = null
             pendingVolume = null
+            foregroundStartDenied = false
             runCatching { context.stopService(Intent(context, PhoneCastPlaybackService::class.java)) }
             return
         }
@@ -361,14 +363,35 @@ class PhoneCastNativeSession(
                 PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1f).build()
         media.setPlaybackState(state)
         media.isActive = true
-        try {
-            ContextCompat.startForegroundService(context, Intent(context, PhoneCastPlaybackService::class.java))
-        } catch (error: IllegalStateException) {
-            // Includes ForegroundServiceStartNotAllowedException on API 31+.
-            // Keep the owned session usable; a later foreground sync may retry.
-            android.util.Log.w("PhoneCastNativeSession", "Foreground playback start denied", error)
-        } catch (error: SecurityException) {
-            android.util.Log.w("PhoneCastNativeSession", "Foreground playback permission denied", error)
+        if (PhoneCastPlaybackService.isForegroundActive) {
+            foregroundStartDenied = false
+            runCatching {
+                context.getSystemService(NotificationManager::class.java)
+                    ?.notify(PhoneCastPlaybackService.NOTIFICATION_ID, notification())
+            }
+        } else if (!foregroundStartDenied || isProcessForeground()) {
+            try {
+                ContextCompat.startForegroundService(context, Intent(context, PhoneCastPlaybackService::class.java))
+                foregroundStartDenied = false
+            } catch (error: IllegalStateException) {
+                // Includes ForegroundServiceStartNotAllowedException on API 31+.
+                // Keep the owned session usable; retry once the app returns to foreground.
+                foregroundStartDenied = true
+                android.util.Log.w("PhoneCastNativeSession", "Foreground playback start denied", error)
+            } catch (error: SecurityException) {
+                foregroundStartDenied = true
+                android.util.Log.w("PhoneCastNativeSession", "Foreground playback permission denied", error)
+            }
+        }
+    }
+
+    private companion object {
+        fun defaultProcessForeground(): Boolean = try {
+            val info = android.app.ActivityManager.RunningAppProcessInfo()
+            android.app.ActivityManager.getMyMemoryState(info)
+            info.importance in 1..android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+        } catch (_: RuntimeException) {
+            false
         }
     }
 

@@ -74,8 +74,10 @@ function bootReceiver(options = {}) {
   const clock = createFakeClock();
   const interceptors = new Map();
   const listeners = new Map();
+  const systemListeners = new Map();
   const customListeners = new Map();
   const loads = [];
+  let senders = [];
   let playerState = 'IDLE';
   let currentTimeSec = 0;
   let mediaInformation = null;
@@ -136,9 +138,9 @@ function bootReceiver(options = {}) {
   const receiverContext = {
     getPlayerManager: () => playerManager,
     addCustomMessageListener(ns, fn) { customListeners.set(ns, fn); },
-    addEventListener() {},
+    addEventListener(type, fn) { systemListeners.set(type, fn); },
     getDeviceCapabilities: () => ({ DISPLAY_SUPPORTED: true }),
-    getSenders: () => [],
+    getSenders: () => senders,
     start() {}
   };
 
@@ -200,6 +202,7 @@ function bootReceiver(options = {}) {
     elements,
     setPlayerState(s) { playerState = s; },
     setCurrentTimeSec(t) { currentTimeSec = t; },
+    setSenders(list) { senders = list; },
     getMediaInformation: () => mediaInformation,
     sendLoad(req) {
       const out = interceptors.get('LOAD')(req);
@@ -211,6 +214,10 @@ function bootReceiver(options = {}) {
     },
     emit(eventType, payload = {}) {
       const fn = listeners.get(eventType);
+      if (fn) fn(payload);
+    },
+    emitSystem(eventType, payload = {}) {
+      const fn = systemListeners.get(eventType);
       if (fn) fn(payload);
     },
     sendTrack(senderId, data) {
@@ -431,4 +438,234 @@ test('cloned internal reload request preserves ownerSenderId for subsequent trac
   assert.equal(r.elements.get('trackTitle').textContent, 'After Reconnect');
   assert.equal(r.elements.get('trackArtist').textContent, 'Broadcast Artist');
   assert.equal(r.elements.get('artImg').src, 'https://cdn.example/after.jpg');
+});
+
+test('sender disconnect preserves track during 15s grace, allows reconnecting owner adoption, and clears stale metadata after grace', () => {
+  const r = bootReceiver();
+  r.setSenders([{ senderId: 'sender-1' }]);
+  r.sendLoad(sampleLoadRequest());
+  r.sendTrack('sender-1', {
+    stationId: 'nova',
+    stationName: 'Radio Nova',
+    title: 'Bag Lady',
+    artist: 'Erykah Badu',
+    artworkUrl: 'https://cdn.example/bag-lady.jpg',
+    artworkExplicitlyCleared: false
+  });
+  assert.equal(r.elements.get('trackTitle').textContent, 'Bag Lady');
+
+  // While original owner is connected, another sender cannot hijack metadata.
+  r.sendTrack('rogue-2', {
+    stationId: 'nova',
+    stationName: 'Radio Nova',
+    title: 'Hijacked',
+    artist: 'Rogue'
+  });
+  assert.equal(r.elements.get('trackTitle').textContent, 'Bag Lady');
+
+  // Original phone disconnects transiently (e.g. screen sleep / Wi-Fi roam).
+  r.setSenders([]);
+  r.emitSystem('SENDER_DISCONNECTED', { senderId: 'sender-1' });
+  r.clock.advance(5000);
+  assert.equal(r.elements.get('trackTitle').textContent, 'Bag Lady', 'Track must survive brief disconnect');
+
+  // Phone reconnects with a new senderId within 15s and pushes live track update.
+  r.setSenders([{ senderId: 'sender-2' }]);
+  r.sendTrack('sender-2', {
+    stationId: 'nova',
+    stationName: 'Radio Nova',
+    title: 'On & On',
+    artist: 'Erykah Badu',
+    artworkUrl: 'https://cdn.example/on-and-on.jpg',
+    artworkExplicitlyCleared: false
+  });
+  assert.equal(r.elements.get('trackTitle').textContent, 'On & On');
+  assert.equal(r.elements.get('artImg').src, 'https://cdn.example/on-and-on.jpg');
+
+  // Original 15s grace timer must not fire after sender-2 adopted ownership.
+  r.clock.advance(20000);
+  assert.equal(r.elements.get('trackTitle').textContent, 'On & On');
+
+  // If sender-2 permanently leaves, track clears cleanly after 15s grace.
+  r.setSenders([]);
+  r.emitSystem('SENDER_DISCONNECTED', { senderId: 'sender-2' });
+  r.clock.advance(14999);
+  assert.equal(r.elements.get('trackTitle').textContent, 'On & On');
+  r.clock.advance(1);
+  assert.equal(r.elements.get('trackTitle').textContent, 'Radio Nova');
+  assert.equal(r.elements.get('trackArtist').textContent, '');
+
+  // After the 15s grace window has expired, an unrelated sender cannot hijack ownership.
+  r.setSenders([{ senderId: 'late-sender-3' }]);
+  r.sendTrack('late-sender-3', {
+    stationId: 'nova',
+    stationName: 'Radio Nova',
+    title: 'Late Hijack',
+    artist: 'Unrelated',
+    artworkUrl: 'https://cdn.example/late.jpg',
+    artworkExplicitlyCleared: false
+  });
+  assert.equal(r.elements.get('trackTitle').textContent, 'Radio Nova');
+  assert.equal(r.elements.get('artImg').src, '');
+});
+
+test('takeover within grace window preserves CAST-01 sticky artwork clear', () => {
+  const r = bootReceiver();
+  r.setSenders([{ senderId: 'sender-1' }]);
+  r.sendLoad(sampleLoadRequest());
+  r.sendTrack('sender-1', {
+    stationId: 'nova',
+    stationName: 'Radio Nova',
+    title: 'Private Track',
+    artworkUrl: '',
+    artworkExplicitlyCleared: true
+  });
+  assert.equal(r.elements.get('artImg').src, '');
+
+  r.setSenders([]);
+  r.emitSystem('SENDER_DISCONNECTED', { senderId: 'sender-1' });
+  r.clock.advance(3000);
+
+  // Takeover message itself must not lift CAST-01 sticky clear.
+  r.setSenders([{ senderId: 'sender-2' }]);
+  r.sendTrack('sender-2', {
+    stationId: 'nova',
+    stationName: 'Radio Nova',
+    title: 'Takeover Track',
+    artworkUrl: 'https://cdn.example/leaked.jpg',
+    artworkExplicitlyCleared: false
+  });
+  assert.equal(r.elements.get('trackTitle').textContent, 'Takeover Track');
+  assert.equal(r.elements.get('artImg').src, '');
+});
+
+test('same-ID owner reconnecting before 15s prevents timer clear and resumes track updates', () => {
+  const r = bootReceiver();
+  r.setSenders([{ senderId: 'sender-1' }]);
+  r.sendLoad(sampleLoadRequest());
+  r.sendTrack('sender-1', {
+    stationId: 'nova',
+    stationName: 'Radio Nova',
+    title: 'Steady Track',
+    artist: 'Original Artist',
+    artworkUrl: 'https://cdn.example/steady.jpg',
+    artworkExplicitlyCleared: false
+  });
+  assert.equal(r.elements.get('trackTitle').textContent, 'Steady Track');
+
+  r.setSenders([]);
+  r.emitSystem('SENDER_DISCONNECTED', { senderId: 'sender-1' });
+  r.clock.advance(5000);
+
+  // Same sender ID returns to the CAF roster before the 15s grace timer fires.
+  r.setSenders([{ senderId: 'sender-1' }]);
+  r.clock.advance(15000);
+  assert.equal(
+    r.elements.get('trackTitle').textContent,
+    'Steady Track',
+    'Grace timer must not clear track when owner senderId is back in roster'
+  );
+
+  // Subsequent track updates from the same owner senderId must be accepted.
+  r.sendTrack('sender-1', {
+    stationId: 'nova',
+    stationName: 'Radio Nova',
+    title: 'Next Live Track',
+    artist: 'Next Artist',
+    artworkUrl: 'https://cdn.example/next.jpg',
+    artworkExplicitlyCleared: false
+  });
+  assert.equal(r.elements.get('trackTitle').textContent, 'Next Live Track');
+  assert.equal(r.elements.get('artImg').src, 'https://cdn.example/next.jpg');
+});
+
+test('ownerToken allows owner reconnect with new senderId after 15s grace without leaking token or lifting CAST-01', () => {
+  const r = bootReceiver();
+  const token = 'owner-token-1234567890abcdef';
+  r.setSenders([{ senderId: 'sender-1' }]);
+  const req = sampleLoadRequest();
+  req.media.customData.ownerToken = token;
+  r.sendLoad(req);
+
+  // Receiver must strip ownerToken from customData so CAF never exposes it to other senders.
+  assert.equal('ownerToken' in req.media.customData, false);
+
+  r.sendTrack('sender-1', {
+    stationId: 'nova',
+    stationName: 'Radio Nova',
+    title: 'Private Before Sleep',
+    artworkUrl: '',
+    artworkExplicitlyCleared: true,
+    ownerToken: token
+  });
+  assert.equal(r.elements.get('artImg').src, '');
+
+  // Phone sleeps; during the 15s grace window, an unauthenticated or wrong-token
+  // sender must STILL be rejected when session.ownerToken is set.
+  r.setSenders([]);
+  r.emitSystem('SENDER_DISCONNECTED', { senderId: 'sender-1' });
+  r.clock.advance(3000);
+  r.setSenders([{ senderId: 'rogue-in-grace' }]);
+  r.sendTrack('rogue-in-grace', {
+    stationId: 'nova',
+    stationName: 'Radio Nova',
+    title: 'In-Grace Hijack Attempt',
+    artworkUrl: 'https://cdn.example/hijacked.jpg',
+    artworkExplicitlyCleared: false
+  });
+  assert.equal(
+    r.elements.get('trackTitle').textContent,
+    'Private Before Sleep',
+    'Tokenless sender must not hijack ownership during grace window when ownerToken is set'
+  );
+  r.sendTrack('rogue-in-grace', {
+    stationId: 'nova',
+    stationName: 'Radio Nova',
+    title: 'Wrong Token In Grace',
+    ownerToken: 'wrong-token-000000000000'
+  });
+  assert.equal(r.elements.get('trackTitle').textContent, 'Private Before Sleep');
+
+  // Phone remains asleep past 15s grace (60s total); grace timer clears stale track.
+  r.setSenders([]);
+  r.clock.advance(57000);
+  assert.equal(r.elements.get('trackTitle').textContent, 'Radio Nova');
+
+  // Rogue sender with wrong token after grace is still rejected.
+  r.setSenders([{ senderId: 'rogue-9' }]);
+  r.sendTrack('rogue-9', {
+    stationId: 'nova',
+    stationName: 'Radio Nova',
+    title: 'Spoofed',
+    ownerToken: 'wrong-token-000000000000'
+  });
+  assert.equal(r.elements.get('trackTitle').textContent, 'Radio Nova');
+
+  // Original phone resumes with a brand-new senderId echoing ownerToken.
+  // Takeover succeeds even past grace, while CAST-01 sticky clear stays intact on takeover.
+  r.setSenders([{ senderId: 'sender-new-42' }]);
+  r.sendTrack('sender-new-42', {
+    stationId: 'nova',
+    stationName: 'Radio Nova',
+    title: 'Resumed After Sleep',
+    artist: 'Live DJ',
+    artworkUrl: 'https://cdn.example/should-not-leak.jpg',
+    artworkExplicitlyCleared: false,
+    ownerToken: token
+  });
+  assert.equal(r.elements.get('trackTitle').textContent, 'Resumed After Sleep');
+  assert.equal(r.elements.get('trackArtist').textContent, 'Live DJ');
+  assert.equal(r.elements.get('artImg').src, '');
+
+  // Subsequent track from the now-adopted owner works normally (and can lift clear if requested).
+  r.sendTrack('sender-new-42', {
+    stationId: 'nova',
+    stationName: 'Radio Nova',
+    title: 'Second Track After Resume',
+    artworkUrl: 'https://cdn.example/allowed.jpg',
+    artworkExplicitlyCleared: false,
+    ownerToken: token
+  });
+  assert.equal(r.elements.get('trackTitle').textContent, 'Second Track After Resume');
+  assert.equal(r.elements.get('artImg').src, 'https://cdn.example/allowed.jpg');
 });

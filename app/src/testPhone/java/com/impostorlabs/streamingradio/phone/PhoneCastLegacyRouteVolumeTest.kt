@@ -649,4 +649,870 @@ class PhoneCastLegacyRouteVolumeTest {
         }
         activityController.pause().stop().destroy()
     }
+
+    @Config(qualifiers = "w411dp-h891dp-xxhdpi")
+    @Test fun scrollAnchorPreservesViewportAndBounceStabilizerHoldsSettlingRowsInPlace() {
+        // 1. Pure bounce-stabilization check: while Adding/Removing is settling, row stays calmly in place!
+        val eastId = "com.google.android.gms/.cast:east1"
+        val kidsId = "com.google.android.gms/.cast:kids1"
+        val eastActive = PhoneCastSpeakerState.ActiveSpeaker(
+            id = eastId, name = "East Speaker", kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER,
+            canDeselect = false, volume = 25, volumeMax = 50
+        )
+        val kidsActive = PhoneCastSpeakerState.ActiveSpeaker(
+            id = kidsId, name = "Kids Speaker", kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER,
+            canDeselect = true, volume = 24, volumeMax = 50
+        )
+        val kidsAvail = PhoneCastSpeakerState.AvailableSpeaker(
+            id = kidsId, name = "Kids Speaker", kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER,
+            canAddToGroup = true, subtitle = "Nest Audio"
+        )
+        // Optimistic MR2 moved Kids to activeSpeakers while Adding is still settling -> hold Kids in addableSpeakers!
+        val optimisticAddSnap = PhoneCastSpeakerState.Snapshot(
+            activeSpeakers = listOf(eastActive, kidsActive),
+            addableSpeakers = emptyList(),
+            switchableSpeakers = emptyList(),
+            isIndividualMembershipKnown = true
+        )
+        val stabilizedAdd = PhoneCastReceiverDialog.stabilizeDisplaySnapshot(
+            raw = optimisticAddSnap,
+            override = PhoneCastSpeakerCoordinator.PendingVisualOverride(holdInAvailableIds = setOf(kidsId)),
+            cachedActive = mapOf(eastId to eastActive),
+            cachedAvailable = mapOf(kidsId to kidsAvail)
+        )
+        assertEquals(listOf(eastId), stabilizedAdd.activeSpeakers.map { it.id })
+        assertEquals(listOf(kidsId), stabilizedAdd.addableSpeakers.map { it.id })
+
+        // Optimistic MR2 removed Kids while Removing is still settling -> hold Kids in activeSpeakers!
+        val optimisticRemoveSnap = PhoneCastSpeakerState.Snapshot(
+            activeSpeakers = listOf(eastActive),
+            addableSpeakers = listOf(kidsAvail),
+            switchableSpeakers = emptyList(),
+            isIndividualMembershipKnown = true
+        )
+        val stabilizedRemove = PhoneCastReceiverDialog.stabilizeDisplaySnapshot(
+            raw = optimisticRemoveSnap,
+            override = PhoneCastSpeakerCoordinator.PendingVisualOverride(holdInActiveIds = setOf(kidsId)),
+            cachedActive = mapOf(eastId to eastActive, kidsId to kidsActive),
+            cachedAvailable = emptyMap()
+        )
+        assertEquals(listOf(eastId, kidsId), stabilizedRemove.activeSpeakers.map { it.id })
+        assertTrue(stabilizedRemove.addableSpeakers.isEmpty())
+
+        // 2. Scroll anchoring + in-place diffing check inside live PhoneCastReceiverDialog!
+        val activityController = Robolectric.buildActivity(FragmentActivity::class.java)
+        val activity = activityController.get()
+        activity.setTheme(R.style.Theme_StreamingRadioPhone)
+        activity.resources.displayMetrics.heightPixels = (700 * activity.resources.displayMetrics.density).toInt()
+        activityController.create().start().resume().visible()
+
+        val cast = mock(CastSession::class.java)
+        val castContext = mock(CastContext::class.java)
+        val manager = mock(SessionManager::class.java)
+        val remote = mock(RemoteMediaClient::class.java)
+        val info = mock(MediaInfo::class.java)
+        val status = mock(MediaStatus::class.java)
+        `when`(status.playerState).thenReturn(MediaStatus.PLAYER_STATE_PLAYING)
+        `when`(remote.mediaStatus).thenReturn(status)
+        `when`(castContext.sessionManager).thenReturn(manager)
+        `when`(manager.currentCastSession).thenReturn(cast)
+        `when`(cast.isConnected).thenReturn(true)
+        `when`(cast.volume).thenReturn(0.40)
+        `when`(cast.remoteMediaClient).thenReturn(remote)
+        `when`(remote.mediaInfo).thenReturn(info)
+        `when`(info.customData).thenReturn(JSONObject().put("app", PhoneCastPolicy.OWNER_MARKER))
+
+        val manyAvail = (1..8).map { i ->
+            PhoneCastSpeakerState.AvailableSpeaker(
+                id = "com.google.android.gms/.cast:sp$i",
+                name = "Speaker $i",
+                kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER,
+                canAddToGroup = true,
+                subtitle = "Nest Audio"
+            )
+        }
+        val state1 = PhoneCastSpeakerState.Snapshot(
+            activeSpeakers = listOf(eastActive),
+            addableSpeakers = manyAvail,
+            switchableSpeakers = emptyList(),
+            isIndividualMembershipKnown = true
+        )
+        val state2 = PhoneCastSpeakerState.Snapshot(
+            activeSpeakers = listOf(
+                eastActive,
+                PhoneCastSpeakerState.ActiveSpeaker(
+                    id = "com.google.android.gms/.cast:sp1",
+                    name = "Speaker 1",
+                    kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER,
+                    canDeselect = true,
+                    volume = 20,
+                    volumeMax = 50
+                )
+            ),
+            addableSpeakers = manyAvail.drop(1),
+            switchableSpeakers = emptyList(),
+            isIndividualMembershipKnown = true
+        )
+
+        mockStatic(CastContext::class.java).use { sdk ->
+            sdk.`when`<CastContext> { CastContext.getSharedInstance(any(Context::class.java)) }
+                .thenReturn(castContext)
+            val dialog = PhoneCastReceiverDialog(activity)
+            var currentState = state1
+            dialog.snapshotOverrideForTest = { liveSession, liveOwned ->
+                PhoneCastRouting.FullSpeakerSnapshot(
+                    owned = liveOwned,
+                    session = liveSession,
+                    controllerId = "ctrl-1",
+                    state = currentState,
+                    selectableMr2Count = currentState.addableSpeakers.size,
+                    deselectableMr2Count = currentState.activeSpeakers.count { it.canDeselect },
+                    axDiscoveredCount = 9
+                )
+            }
+            dialog.show()
+            shadowOf(Looper.getMainLooper()).idle()
+
+            val decor = dialog.window!!.decorView
+            val panel = decor.findViewWithTag<View>("cast_speakers_modal_panel")
+            val density = activity.resources.displayMetrics.density
+            fun layoutPanel() {
+                panel.measure(
+                    View.MeasureSpec.makeMeasureSpec((360 * density).toInt(), View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec((480 * density).toInt(), View.MeasureSpec.AT_MOST)
+                )
+                panel.layout(0, 0, panel.measuredWidth, panel.measuredHeight)
+            }
+            layoutPanel()
+
+            val scroll = decor.findViewWithTag<android.widget.ScrollView>("cast_speakers_scroll_body")
+            val addList = decor.findViewWithTag<android.widget.LinearLayout>("cast_available_speakers_list")
+            // Scroll down into ADD SPEAKERS so Speaker 4 is visible inside the viewport.
+            val row4Before = addList.getChildAt(3)
+            val scrollStart = (addList.top + row4Before.top - (40 * density).toInt()).coerceAtLeast(1)
+            scroll.scrollTo(0, scrollStart)
+            val offsetBefore = (addList.top + row4Before.top) - scroll.scrollY
+
+            // Now Speaker 1 settles into PLAYING NOW (growing PLAYING NOW above viewport + enabling sliders!)
+            currentState = state2
+            dialog.applySpeakerSnapshotForTest(dialog.snapshotOverrideForTest!!.invoke(cast, true))
+            layoutPanel()
+            scroll.viewTreeObserver.dispatchOnPreDraw()
+
+            // Surviving row instance must be reused in-place (not recreated) AND stay at the same viewport offset!
+            assertEquals("Surviving row must remain the exact same View instance", row4Before, addList.getChildAt(2))
+            val offsetAfter = (addList.top + row4Before.top) - scroll.scrollY
+            assertEquals("Viewport scroll anchor must keep surviving row stationary when PLAYING NOW grows above", offsetBefore, offsetAfter)
+
+            dialog.dismiss()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        activityController.pause().stop().destroy()
+    }
+
+    @Config(qualifiers = "w411dp-h891dp-xxhdpi")
+    @Test fun middleMemberRemovalBouncePreservesOrderFocusAndViewportOffset() {
+        val idA = "com.google.android.gms/.cast:spA"
+        val idB = "com.google.android.gms/.cast:spB"
+        val idC = "com.google.android.gms/.cast:spC"
+        val spA = PhoneCastSpeakerState.ActiveSpeaker(
+            id = idA, name = "East Speaker", kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER,
+            canDeselect = false, volume = 25, volumeMax = 50
+        )
+        val spB = PhoneCastSpeakerState.ActiveSpeaker(
+            id = idB, name = "Kids Speaker", kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER,
+            canDeselect = true, volume = 24, volumeMax = 50
+        )
+        val spC = PhoneCastSpeakerState.ActiveSpeaker(
+            id = idC, name = "North Speaker", kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER,
+            canDeselect = true, volume = 26, volumeMax = 50
+        )
+        val availB = PhoneCastSpeakerState.AvailableSpeaker(
+            id = idB, name = "Kids Speaker", kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER,
+            canAddToGroup = true, subtitle = "Nest Audio"
+        )
+        val manyAvail = (1..6).map { i ->
+            PhoneCastSpeakerState.AvailableSpeaker(
+                id = "com.google.android.gms/.cast:avail$i",
+                name = "Extra Speaker $i",
+                kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER,
+                canAddToGroup = true,
+                subtitle = "Nest Audio"
+            )
+        }
+
+        // Pure stabilizer check: [A, B, C] removing B keeps exact index 1 even when raw drops B!
+        val stabilizedMid = PhoneCastReceiverDialog.stabilizeDisplaySnapshot(
+            raw = PhoneCastSpeakerState.Snapshot(
+                activeSpeakers = listOf(spA, spC),
+                addableSpeakers = listOf(availB) + manyAvail,
+                switchableSpeakers = emptyList(),
+                isIndividualMembershipKnown = true
+            ),
+            override = PhoneCastSpeakerCoordinator.PendingVisualOverride(holdInActiveIds = setOf(idB)),
+            cachedActive = mapOf(idA to spA, idB to spB, idC to spC),
+            cachedAvailable = emptyMap(),
+            previousActiveOrder = listOf(idA, idB, idC)
+        )
+        assertEquals(listOf(idA, idB, idC), stabilizedMid.activeSpeakers.map { it.id })
+
+        // Live dialog check: middle-row view identity, focus, and scroll offset stay undisturbed through MR2 bounce!
+        val activityController = Robolectric.buildActivity(FragmentActivity::class.java)
+        val activity = activityController.get()
+        activity.setTheme(R.style.Theme_StreamingRadioPhone)
+        activity.resources.displayMetrics.heightPixels = (700 * activity.resources.displayMetrics.density).toInt()
+        activityController.create().start().resume().visible()
+
+        val cast = mock(CastSession::class.java)
+        val castContext = mock(CastContext::class.java)
+        val manager = mock(SessionManager::class.java)
+        val remote = mock(RemoteMediaClient::class.java)
+        val info = mock(MediaInfo::class.java)
+        val status = mock(MediaStatus::class.java)
+        `when`(status.playerState).thenReturn(MediaStatus.PLAYER_STATE_PLAYING)
+        `when`(remote.mediaStatus).thenReturn(status)
+        `when`(castContext.sessionManager).thenReturn(manager)
+        `when`(manager.currentCastSession).thenReturn(cast)
+        `when`(cast.isConnected).thenReturn(true)
+        `when`(cast.volume).thenReturn(0.40)
+        `when`(cast.remoteMediaClient).thenReturn(remote)
+        `when`(remote.mediaInfo).thenReturn(info)
+        `when`(info.customData).thenReturn(JSONObject().put("app", PhoneCastPolicy.OWNER_MARKER))
+
+        var currentActive = listOf(spA, spB, spC)
+        var currentAddable = manyAvail
+        var nowMs = 1_000L
+        val coordinator = PhoneCastSpeakerCoordinator(
+            gateway = object : PhoneCastSpeakerCoordinator.Gateway {
+                override fun readSnapshot() = PhoneCastSpeakerCoordinator.EnvironmentSnapshot(
+                    owned = true,
+                    sessionToken = 1,
+                    deviceId = "dev-a",
+                    isRemotePlaying = true,
+                    controllerId = "ctrl-1",
+                    activeSpeakers = currentActive,
+                    addableSpeakers = currentAddable,
+                    isMigrationTargetSession = false,
+                    isIndividualMembershipKnown = true
+                )
+                override fun selectMr2Route(controllerId: String, routeId: String) = true
+                override fun deselectMr2Route(controllerId: String, routeId: String) = true
+                override fun preparePlannedMigration(targetAliases: Set<String>, targetName: String, deadlineMs: Long) = true
+                override fun cancelPlannedMigration() = Unit
+                override fun selectAxRoute(routeId: String) = true
+                override fun endCastForLocalHandoff() = true
+                override fun startLocalPlayback(stationId: String) = true
+                override fun setActiveDiscoveryEnabled(enabled: Boolean) = Unit
+                override fun onStateChanged() = Unit
+                override fun onUserNotice(message: String, isError: Boolean) = Unit
+            },
+            clockMs = { nowMs },
+            scheduleDelayed = { _, _ -> {} },
+            memberSettleMs = PhoneCastSpeakerCoordinator.MEMBER_SETTLE_MS
+        )
+
+        mockStatic(CastContext::class.java).use { sdk ->
+            sdk.`when`<CastContext> { CastContext.getSharedInstance(any(Context::class.java)) }
+                .thenReturn(castContext)
+            val dialog = PhoneCastReceiverDialog(activity)
+            fun makeFull() = PhoneCastRouting.FullSpeakerSnapshot(
+                owned = true,
+                session = cast,
+                controllerId = "ctrl-1",
+                state = PhoneCastSpeakerState.Snapshot(
+                    activeSpeakers = currentActive,
+                    addableSpeakers = currentAddable,
+                    switchableSpeakers = emptyList(),
+                    isIndividualMembershipKnown = true
+                ),
+                selectableMr2Count = currentAddable.size,
+                deselectableMr2Count = currentActive.count { it.canDeselect },
+                axDiscoveredCount = 9
+            )
+            dialog.snapshotOverrideForTest = { _, _ -> makeFull() }
+            dialog.show()
+            shadowOf(Looper.getMainLooper()).idle()
+
+            val decor = dialog.window!!.decorView
+            val panel = decor.findViewWithTag<View>("cast_speakers_modal_panel")
+            val density = activity.resources.displayMetrics.density
+            fun layoutPanel() {
+                panel.measure(
+                    View.MeasureSpec.makeMeasureSpec((360 * density).toInt(), View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec((480 * density).toInt(), View.MeasureSpec.AT_MOST)
+                )
+                panel.layout(0, 0, panel.measuredWidth, panel.measuredHeight)
+            }
+            layoutPanel()
+
+            val scroll = decor.findViewWithTag<android.widget.ScrollView>("cast_speakers_scroll_body")
+            val activeList = decor.findViewWithTag<android.widget.LinearLayout>("cast_active_speakers_list")
+            val rowABefore = activeList.getChildAt(0)
+            val rowBBefore = activeList.getChildAt(1)
+            val rowCBefore = activeList.getChildAt(2)
+            rowCBefore.isFocusable = true
+            rowCBefore.isFocusableInTouchMode = true
+            assertTrue(rowCBefore.requestFocus())
+            scroll.scrollTo(0, (40 * density).toInt())
+            val scrollBefore = scroll.scrollY
+
+            // Start removing middle speaker B; MR2 optimistically drops B -> [A, C]!
+            assertTrue(coordinator.requestRemoveSpeaker(idB, "Kids Speaker"))
+            nowMs += 150L
+            currentActive = listOf(spA, spC)
+            currentAddable = listOf(availB) + manyAvail
+            coordinator.onEnvironmentChanged()
+            dialog.applySpeakerSnapshotForTest(makeFull(), coordinator)
+            layoutPanel()
+            scroll.viewTreeObserver.dispatchOnPreDraw()
+
+            assertEquals(3, activeList.childCount)
+            assertEquals("Row A must stay at index 0", rowABefore, activeList.getChildAt(0))
+            assertEquals("Middle Row B must remain at index 1 while settling", rowBBefore, activeList.getChildAt(1))
+            assertEquals("Row C must remain at index 2 (no reorder)", rowCBefore, activeList.getChildAt(2))
+            assertTrue("Row C must retain focus without detachment", rowCBefore.hasFocus())
+            assertEquals("Scroll offset must stay unchanged during held bounce", scrollBefore, scroll.scrollY)
+
+            // MR2 bounces B back -> [A, B, C]; still zero reorder and focus preserved!
+            nowMs += 100L
+            currentActive = listOf(spA, spB, spC)
+            currentAddable = manyAvail
+            coordinator.onEnvironmentChanged()
+            dialog.applySpeakerSnapshotForTest(makeFull(), coordinator)
+            layoutPanel()
+            assertEquals(rowBBefore, activeList.getChildAt(1))
+            assertEquals(rowCBefore, activeList.getChildAt(2))
+            assertTrue(rowCBefore.hasFocus())
+            assertEquals(scrollBefore, scroll.scrollY)
+
+            dialog.dismiss()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        activityController.pause().stop().destroy()
+    }
+
+    @Config(qualifiers = "w411dp-h891dp-xxhdpi")
+    @Test fun accessibilityShowOnScreenInTouchModeAndDpadNavigationAfterMembershipChangeWork() {
+        val activityController = Robolectric.buildActivity(FragmentActivity::class.java)
+        val activity = activityController.get()
+        activity.setTheme(R.style.Theme_StreamingRadioPhone)
+        activity.resources.displayMetrics.heightPixels = (700 * activity.resources.displayMetrics.density).toInt()
+        activityController.create().start().resume().visible()
+
+        val cast = mock(CastSession::class.java)
+        val castContext = mock(CastContext::class.java)
+        val manager = mock(SessionManager::class.java)
+        val remote = mock(RemoteMediaClient::class.java)
+        val info = mock(MediaInfo::class.java)
+        val status = mock(MediaStatus::class.java)
+        `when`(status.playerState).thenReturn(MediaStatus.PLAYER_STATE_PLAYING)
+        `when`(remote.mediaStatus).thenReturn(status)
+        `when`(castContext.sessionManager).thenReturn(manager)
+        `when`(manager.currentCastSession).thenReturn(cast)
+        `when`(cast.isConnected).thenReturn(true)
+        `when`(cast.volume).thenReturn(0.40)
+        `when`(cast.remoteMediaClient).thenReturn(remote)
+        `when`(remote.mediaInfo).thenReturn(info)
+        `when`(info.customData).thenReturn(JSONObject().put("app", PhoneCastPolicy.OWNER_MARKER))
+
+        val eastActive = PhoneCastSpeakerState.ActiveSpeaker(
+            id = "com.google.android.gms/.cast:east1",
+            name = "East Speaker",
+            kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER,
+            canDeselect = false,
+            volume = 25,
+            volumeMax = 50
+        )
+        val manyAvail = (1..10).map { i ->
+            PhoneCastSpeakerState.AvailableSpeaker(
+                id = "com.google.android.gms/.cast:sp$i",
+                name = "Speaker $i",
+                kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER,
+                canAddToGroup = true,
+                subtitle = "Nest Audio"
+            )
+        }
+        var currentState = PhoneCastSpeakerState.Snapshot(
+            activeSpeakers = listOf(eastActive),
+            addableSpeakers = manyAvail,
+            switchableSpeakers = emptyList(),
+            isIndividualMembershipKnown = true
+        )
+
+        mockStatic(CastContext::class.java).use { sdk ->
+            sdk.`when`<CastContext> { CastContext.getSharedInstance(any(Context::class.java)) }
+                .thenReturn(castContext)
+            val dialog = PhoneCastReceiverDialog(activity)
+            dialog.snapshotOverrideForTest = { liveSession, liveOwned ->
+                PhoneCastRouting.FullSpeakerSnapshot(
+                    owned = liveOwned,
+                    session = liveSession,
+                    controllerId = "ctrl-1",
+                    state = currentState,
+                    selectableMr2Count = currentState.addableSpeakers.size,
+                    deselectableMr2Count = currentState.activeSpeakers.count { it.canDeselect },
+                    axDiscoveredCount = 11
+                )
+            }
+            dialog.show()
+            shadowOf(Looper.getMainLooper()).idle()
+
+            val decor = dialog.window!!.decorView
+            val panel = decor.findViewWithTag<View>("cast_speakers_modal_panel")
+            val density = activity.resources.displayMetrics.density
+            fun layoutPanel() {
+                panel.measure(
+                    View.MeasureSpec.makeMeasureSpec((360 * density).toInt(), View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec((460 * density).toInt(), View.MeasureSpec.AT_MOST)
+                )
+                panel.layout(0, 0, panel.measuredWidth, panel.measuredHeight)
+            }
+            layoutPanel()
+
+            val scroll = decor.findViewWithTag<android.widget.ScrollView>("cast_speakers_scroll_body")
+            val addList = decor.findViewWithTag<android.widget.LinearLayout>("cast_available_speakers_list")
+            assertEquals(0, scroll.scrollY)
+            // Explicitly ensure touch mode is active so we verify accessibility reveal in touch mode.
+            val attachInfoField = View::class.java.getDeclaredField("mAttachInfo").apply { isAccessible = true }
+            val attachInfo = attachInfoField.get(scroll)
+            if (attachInfo != null) {
+                attachInfo.javaClass.getDeclaredField("mInTouchMode").apply { isAccessible = true }.setBoolean(attachInfo, true)
+            }
+            assertTrue("Dialog is in touch mode", scroll.isInTouchMode)
+
+            // 1. Accessibility ACTION_SHOW_ON_SCREEN on an off-screen row MUST scroll it into view even in touch mode!
+            val offscreenLastRow = addList.getChildAt(addList.childCount - 1)
+            assertTrue(
+                offscreenLastRow.performAccessibilityAction(
+                    android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id,
+                    null
+                )
+            )
+            assertTrue(
+                "Accessibility ACTION_SHOW_ON_SCREEN must reveal off-screen row in touch mode",
+                scroll.scrollY > 0
+            )
+
+            // 2. Scroll back to top, apply a membership change (triggers reconciliation + layout),
+            //    verify reconciliation suppresses focus-jump BEFORE layout completes, and confirm
+            //    DPAD focus navigation scrolls an off-screen row into view AFTER layout finishes!
+            scroll.scrollTo(0, 0)
+            currentState = PhoneCastSpeakerState.Snapshot(
+                activeSpeakers = listOf(
+                    eastActive,
+                    PhoneCastSpeakerState.ActiveSpeaker(
+                        id = "com.google.android.gms/.cast:sp1",
+                        name = "Speaker 1",
+                        kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER,
+                        canDeselect = true,
+                        volume = 20,
+                        volumeMax = 50
+                    )
+                ),
+                addableSpeakers = manyAvail.drop(1),
+                switchableSpeakers = emptyList(),
+                isIndividualMembershipKnown = true
+            )
+            dialog.applySpeakerSnapshotForTest(dialog.snapshotOverrideForTest!!.invoke(cast, true))
+            layoutPanel()
+            scroll.viewTreeObserver.dispatchOnPreDraw()
+
+            if (attachInfo != null) {
+                attachInfo.javaClass.getDeclaredField("mInTouchMode").apply { isAccessible = true }.setBoolean(attachInfo, false)
+            }
+            val lastRowAfter = addList.getChildAt(addList.childCount - 1)
+            lastRowAfter.isFocusable = true
+            scroll.requestChildFocus(addList, lastRowAfter)
+            assertTrue(
+                "DPAD/keyboard focus scrolling must remain active after membership reconciliation",
+                scroll.scrollY > 0
+            )
+
+            // 3. Explicit reveal issued while a scroll-anchor pre-draw is pending MUST cancel the pending
+            //    anchor restoration so pre-draw never scrolls back and hides the requested row!
+            if (attachInfo != null) {
+                attachInfo.javaClass.getDeclaredField("mInTouchMode").apply { isAccessible = true }.setBoolean(attachInfo, true)
+            }
+            scroll.scrollTo(0, (30 * density).toInt())
+            assertTrue(scroll.scrollY > 0)
+            currentState = PhoneCastSpeakerState.Snapshot(
+                activeSpeakers = currentState.activeSpeakers + PhoneCastSpeakerState.ActiveSpeaker(
+                    id = "com.google.android.gms/.cast:sp2",
+                    name = "Speaker 2",
+                    kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER,
+                    canDeselect = true,
+                    volume = 20,
+                    volumeMax = 50
+                ),
+                addableSpeakers = currentState.addableSpeakers.drop(1),
+                switchableSpeakers = emptyList(),
+                isIndividualMembershipKnown = true
+            )
+            // Triggers structureChanged + schedules pending scroll-anchor OnPreDrawListener!
+            dialog.applySpeakerSnapshotForTest(dialog.snapshotOverrideForTest!!.invoke(cast, true))
+            layoutPanel()
+
+            // Before dispatchOnPreDraw(), issue an immediate explicit accessibility reveal for the bottom row!
+            val bottomRow = addList.getChildAt(addList.childCount - 1)
+            assertTrue(
+                bottomRow.performAccessibilityAction(
+                    android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id,
+                    null
+                )
+            )
+            val scrollAfterReveal = scroll.scrollY
+            assertTrue("Immediate reveal must scroll to show bottom row", scrollAfterReveal > (30 * density).toInt())
+
+            // Now pre-draw runs — pending anchor MUST have been cancelled so bottom row stays visible!
+            scroll.viewTreeObserver.dispatchOnPreDraw()
+            assertEquals(
+                "Pending scroll anchor must not undo an explicit accessibility reveal on pre-draw",
+                scrollAfterReveal,
+                scroll.scrollY
+            )
+            val bottomRowTop = addList.top + bottomRow.top
+            val bottomRowBottom = bottomRowTop + bottomRow.height
+            assertTrue(
+                "Revealed row must remain visible in viewport after pre-draw",
+                bottomRowTop >= scroll.scrollY && bottomRowBottom <= scroll.scrollY + scroll.height
+            )
+
+            // 4. Reveal issued INSIDE an earlier OnPreDrawListener during copy-on-write dispatchOnPreDraw():
+            //    cancelled anchor listener runs later in the same pre-draw pass and MUST early-return!
+            scroll.scrollTo(0, (30 * density).toInt())
+            var scrollAfterInPassReveal = -1
+            val earlierRevealListener = object : android.view.ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    scroll.viewTreeObserver.removeOnPreDrawListener(this)
+                    val targetRow = addList.getChildAt(addList.childCount - 1)
+                    assertTrue(
+                        targetRow.performAccessibilityAction(
+                            android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id,
+                            null
+                        )
+                    )
+                    scrollAfterInPassReveal = scroll.scrollY
+                    return true
+                }
+            }
+            scroll.viewTreeObserver.addOnPreDrawListener(earlierRevealListener)
+            currentState = PhoneCastSpeakerState.Snapshot(
+                activeSpeakers = currentState.activeSpeakers + PhoneCastSpeakerState.ActiveSpeaker(
+                    id = "com.google.android.gms/.cast:sp3",
+                    name = "Speaker 3",
+                    kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER,
+                    canDeselect = true,
+                    volume = 20,
+                    volumeMax = 50
+                ),
+                addableSpeakers = currentState.addableSpeakers.drop(1),
+                switchableSpeakers = emptyList(),
+                isIndividualMembershipKnown = true
+            )
+            // Registers anchor listener AFTER earlierRevealListener; both sit in ViewTreeObserver's copy-on-write snapshot.
+            dialog.applySpeakerSnapshotForTest(dialog.snapshotOverrideForTest!!.invoke(cast, true))
+            layoutPanel()
+            scroll.viewTreeObserver.dispatchOnPreDraw()
+
+            assertTrue("Earlier pre-draw listener must have scrolled to reveal bottom row", scrollAfterInPassReveal > (30 * density).toInt())
+            assertEquals(
+                "Cancelled anchor listener invoked later in the same pre-draw pass must not undo reveal",
+                scrollAfterInPassReveal,
+                scroll.scrollY
+            )
+            val bottomRowAfter = addList.getChildAt(addList.childCount - 1)
+            val bottomAfterTop = addList.top + bottomRowAfter.top
+            val bottomAfterBottom = bottomAfterTop + bottomRowAfter.height
+            assertTrue(
+                "Row revealed inside earlier pre-draw listener must stay visible after same-pass anchor callback",
+                bottomAfterTop >= scroll.scrollY && bottomAfterBottom <= scroll.scrollY + scroll.height
+            )
+
+            dialog.dismiss()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        activityController.pause().stop().destroy()
+    }
+
+    @Test fun stopCastingRemainsEnabledForConnectedIdleOwnReceiverAndDisabledForForeignMedia() {
+        val activityController = Robolectric.buildActivity(FragmentActivity::class.java)
+        val activity = activityController.get()
+        activity.setTheme(R.style.Theme_StreamingRadioPhone)
+        activityController.create().start().resume().visible()
+
+        val cast = mock(CastSession::class.java)
+        val castContext = mock(CastContext::class.java)
+        val manager = mock(SessionManager::class.java)
+        val remote = mock(RemoteMediaClient::class.java)
+        val foreignInfo = mock(MediaInfo::class.java)
+        `when`(castContext.sessionManager).thenReturn(manager)
+        `when`(manager.currentCastSession).thenReturn(cast)
+        `when`(cast.isConnected).thenReturn(true)
+        `when`(cast.volume).thenReturn(0.30)
+        `when`(cast.remoteMediaClient).thenReturn(remote)
+        `when`(remote.mediaInfo).thenReturn(null)
+        `when`(remote.hasMediaSession()).thenReturn(false)
+        `when`(foreignInfo.customData).thenReturn(JSONObject().put("app", "foreign-sender"))
+
+        mockStatic(CastContext::class.java).use { sdk ->
+            sdk.`when`<CastContext> { CastContext.getSharedInstance(any(Context::class.java)) }
+                .thenReturn(castContext)
+            val dialog = PhoneCastReceiverDialog(activity)
+            dialog.show()
+            shadowOf(Looper.getMainLooper()).idle()
+
+            val stopBtn = dialog.window!!.decorView.findViewWithTag<View>("cast_stop_casting_btn")
+            val mediaEvents = org.mockito.ArgumentCaptor.forClass(RemoteMediaClient.Callback::class.java)
+            verify(remote).registerCallback(mediaEvents.capture())
+
+            assertFalse(
+                "Stop Casting must stay disabled until initial receiver media status is confirmed",
+                stopBtn.isEnabled
+            )
+            mediaEvents.value.onStatusUpdated()
+            assertTrue("Idle connected own receiver must allow Stop Casting once status is confirmed", stopBtn.isEnabled)
+            assertTrue("Clicking Stop Casting on idle own receiver must succeed", stopBtn.performClick())
+            verify(manager).endCurrentSession(true)
+
+            // Reopen with idle owned receiver media: Stop Casting must be enabled so user is never trapped.
+            val ownedIdleInfo = mock(MediaInfo::class.java)
+            val idleStatus = mock(MediaStatus::class.java)
+            `when`(ownedIdleInfo.customData).thenReturn(JSONObject().put("app", PhoneCastPolicy.OWNER_MARKER))
+            `when`(idleStatus.playerState).thenReturn(MediaStatus.PLAYER_STATE_IDLE)
+            `when`(remote.mediaInfo).thenReturn(ownedIdleInfo)
+            `when`(remote.mediaStatus).thenReturn(idleStatus)
+            `when`(remote.hasMediaSession()).thenReturn(true)
+            val dialogIdleOwned = PhoneCastReceiverDialog(activity)
+            dialogIdleOwned.show()
+            shadowOf(Looper.getMainLooper()).idle()
+            val idleOwnedStopBtn = dialogIdleOwned.window!!.decorView.findViewWithTag<View>("cast_stop_casting_btn")
+            assertTrue("Idle owned receiver media must keep Stop Casting enabled", idleOwnedStopBtn.isEnabled)
+            dialogIdleOwned.dismiss()
+
+            // Reopen with foreign media active: Stop Casting must stay disabled,
+            // while Disconnect must allow safely detaching without stopping foreign playback.
+            val dialogForeign = PhoneCastReceiverDialog(activity)
+            `when`(remote.mediaInfo).thenReturn(foreignInfo)
+            `when`(remote.mediaStatus).thenReturn(null)
+            `when`(remote.hasMediaSession()).thenReturn(true)
+            dialogForeign.show()
+            shadowOf(Looper.getMainLooper()).idle()
+            val foreignStopBtn = dialogForeign.window!!.decorView.findViewWithTag<View>("cast_stop_casting_btn")
+            val foreignDiscBtn = dialogForeign.window!!.decorView.findViewWithTag<View>("cast_disconnect_btn")
+            assertFalse("Foreign receiver media must disable Stop Casting", foreignStopBtn.isEnabled)
+            assertEquals("Foreign receiver media must show Disconnect", View.VISIBLE, foreignDiscBtn.visibility)
+            assertTrue("Foreign receiver media must enable Disconnect", foreignDiscBtn.isEnabled)
+            assertTrue("Clicking Disconnect on foreign media must succeed", foreignDiscBtn.performClick())
+            verify(manager).endCurrentSession(false)
+            dialogForeign.dismiss()
+        }
+        activityController.pause().stop().destroy()
+    }
+
+    @Test fun mutedReceiverDisplaysZeroAndUnmutesWhenVolumeRaised() {
+        val activityController = Robolectric.buildActivity(FragmentActivity::class.java)
+        val activity = activityController.get()
+        activity.setTheme(R.style.Theme_StreamingRadioPhone)
+        activityController.create().start().resume().visible()
+
+        val cast = mock(CastSession::class.java)
+        val castContext = mock(CastContext::class.java)
+        val manager = mock(SessionManager::class.java)
+        val remote = mock(RemoteMediaClient::class.java)
+        val info = mock(MediaInfo::class.java)
+        val status = mock(MediaStatus::class.java)
+        `when`(status.playerState).thenReturn(MediaStatus.PLAYER_STATE_PLAYING)
+        `when`(remote.mediaStatus).thenReturn(status)
+        `when`(castContext.sessionManager).thenReturn(manager)
+        `when`(manager.currentCastSession).thenReturn(cast)
+        `when`(cast.isConnected).thenReturn(true)
+        `when`(cast.isMute).thenReturn(true)
+        `when`(cast.volume).thenReturn(0.40)
+        `when`(cast.remoteMediaClient).thenReturn(remote)
+        `when`(remote.mediaInfo).thenReturn(info)
+        `when`(info.customData).thenReturn(JSONObject().put("app", PhoneCastPolicy.OWNER_MARKER))
+
+        mockStatic(CastContext::class.java).use { sdk ->
+            sdk.`when`<CastContext> { CastContext.getSharedInstance(any(Context::class.java)) }
+                .thenReturn(castContext)
+            val dialog = PhoneCastReceiverDialog(activity)
+            dialog.show()
+            shadowOf(Looper.getMainLooper()).idle()
+
+            val slider = dialog.window!!.decorView.findViewWithTag<SeekBar>("cast_receiver_volume")
+            assertEquals("Muted receiver must show 0 on slider", 0, slider.progress)
+
+            dialog.onKeyDown(
+                android.view.KeyEvent.KEYCODE_VOLUME_UP,
+                android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_VOLUME_UP)
+            )
+            verify(cast).setMute(false)
+            verify(cast).setVolume(0.02)
+            dialog.dismiss()
+        }
+        activityController.pause().stop().destroy()
+    }
+
+    @Test fun dialogBlocksAndroidXRouteUnselectAutoDismissButAllowsExplicitClose() {
+        val activityController = Robolectric.buildActivity(FragmentActivity::class.java)
+        val activity = activityController.get()
+        activity.setTheme(R.style.Theme_StreamingRadioPhone)
+        activityController.create().start().resume().visible()
+
+        val cast = mock(CastSession::class.java)
+        val castContext = mock(CastContext::class.java)
+        val manager = mock(SessionManager::class.java)
+        val remote = mock(RemoteMediaClient::class.java)
+        val info = mock(MediaInfo::class.java)
+        val status = mock(MediaStatus::class.java)
+        `when`(status.playerState).thenReturn(MediaStatus.PLAYER_STATE_PLAYING)
+        `when`(remote.mediaStatus).thenReturn(status)
+        `when`(castContext.sessionManager).thenReturn(manager)
+        `when`(manager.currentCastSession).thenReturn(cast)
+        `when`(cast.isConnected).thenReturn(true)
+        `when`(cast.volume).thenReturn(0.40)
+        `when`(cast.remoteMediaClient).thenReturn(remote)
+        `when`(remote.mediaInfo).thenReturn(info)
+        `when`(info.customData).thenReturn(JSONObject().put("app", PhoneCastPolicy.OWNER_MARKER))
+
+        mockStatic(CastContext::class.java).use { sdk ->
+            sdk.`when`<CastContext> { CastContext.getSharedInstance(any(Context::class.java)) }
+                .thenReturn(castContext)
+            val dialog = PhoneCastReceiverDialog(activity)
+            dialog.show()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue("Dialog must be showing initially", dialog.isShowing)
+
+            // Trigger AndroidX MediaRouteControllerDialog.update(false) on an unselected route
+            // (exact code path invoked when switching speakers or migrating off a lead speaker).
+            val updateMethod = androidx.mediarouter.app.MediaRouteControllerDialog::class.java
+                .getDeclaredMethod("update", Boolean::class.javaPrimitiveType)
+            updateMethod.isAccessible = true
+            updateMethod.invoke(dialog, false)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(
+                "Switching speakers / route unselect must NOT auto-dismiss the Cast dialog",
+                dialog.isShowing
+            )
+
+            // Explicit Close X button MUST dismiss the dialog.
+            val closeBtn = dialog.window!!.decorView.findViewWithTag<View>("cast_dialog_close_btn")
+            assertTrue(closeBtn.performClick())
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse("Explicit Close button must dismiss the Cast dialog", dialog.isShowing)
+        }
+        activityController.pause().stop().destroy()
+    }
+
+    @Test fun initialCastChooserGroupsDevicesShowsConnectingAndTransitionsToSpeakers() {
+        val activityController = Robolectric.buildActivity(FragmentActivity::class.java)
+        val activity = activityController.get()
+        activity.setTheme(R.style.Theme_StreamingRadioPhone)
+        activityController.create().start().resume().visible()
+
+        assertTrue(
+            "Factory must return custom dark rounded chooser fragment",
+            PhoneCastReceiverDialogFactory.onCreateChooserDialogFragment() is PhoneCastChooserDialogFragment
+        )
+
+        val eastId = "com.google.android.gms/.cast.media.CastMediaRouteProviderService:east-1"
+        val groupId = "com.google.android.gms/.cast.media.CastMediaRouteProviderService:grp-all"
+        val dialog = PhoneCastChooserDialog(activity)
+        val selectedIds = mutableListOf<String>()
+        var ready = false
+        var transitioned = false
+        dialog.routesOverrideForTest = {
+            listOf(
+                PhoneCastSpeakerState.AvailableSpeaker(
+                    id = eastId,
+                    name = "East Speaker",
+                    kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER,
+                    canAddToGroup = false,
+                    subtitle = "Google Home"
+                ),
+                PhoneCastSpeakerState.AvailableSpeaker(
+                    id = groupId,
+                    name = "- All Speakers",
+                    kind = PhoneCastSpeakerState.SpeakerKind.GROUP,
+                    canAddToGroup = false,
+                    subtitle = "Speaker group"
+                )
+            )
+        }
+        dialog.selectRouteHandlerForTest = { id ->
+            selectedIds.add(id)
+            true
+        }
+        dialog.isSessionReadyForTest = { ready }
+        dialog.onConnectedTransitionToSpeakers = { transitioned = true }
+
+        dialog.show()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val decor = dialog.window!!.decorView
+        assertNotNull(decor.findViewWithTag<View>("cast_chooser_modal_panel"))
+        val devList = decor.findViewWithTag<android.view.ViewGroup>("cast_chooser_devices_list")
+        val grpList = decor.findViewWithTag<android.view.ViewGroup>("cast_chooser_groups_list")
+        assertEquals(1, devList.childCount)
+        assertEquals(1, grpList.childCount)
+
+        val castEastBtn = decor.findViewWithTag<View>("cast_chooser_item_east-1")
+        assertNotNull(castEastBtn)
+        assertTrue(castEastBtn.performClick())
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(listOf(eastId), selectedIds)
+        assertTrue("Chooser must stay open while connecting", dialog.isShowing)
+        assertFalse(transitioned)
+        val banner = decor.findViewWithTag<View>("cast_chooser_status_banner")
+        assertEquals(View.VISIBLE, banner.visibility)
+
+        // Once Cast session is ready, chooser dismisses and triggers transition to Speakers!
+        ready = true
+        dialog.checkReadyForSpeakersTransition()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue("Chooser must transition to Speakers once connected", transitioned)
+        assertFalse("Chooser must dismiss after handing off to Speakers", dialog.isShowing)
+
+        activityController.pause().stop().destroy()
+    }
+
+    @Test fun castChooserFailsClosedWhenSelectorIsNull() {
+        val activityController = Robolectric.buildActivity(FragmentActivity::class.java)
+        val activity = activityController.get()
+        activity.setTheme(R.style.Theme_StreamingRadioPhone)
+        activityController.create().start().resume().visible()
+
+        val castContext = mock(CastContext::class.java)
+        val manager = mock(SessionManager::class.java)
+        val router = mock(MediaRouter::class.java)
+        val nonCastRoute = mock(MediaRouter.RouteInfo::class.java)
+        `when`(castContext.sessionManager).thenReturn(manager)
+        `when`(castContext.mergedSelector).thenReturn(null)
+        `when`(nonCastRoute.isDefault).thenReturn(false)
+        `when`(nonCastRoute.isEnabled).thenReturn(true)
+        `when`(nonCastRoute.id).thenReturn("bluetooth-speaker-1")
+        `when`(nonCastRoute.name).thenReturn("Bluetooth Speaker")
+        `when`(router.routes).thenReturn(listOf(nonCastRoute))
+
+        mockStatic(CastContext::class.java).use { sdk ->
+            sdk.`when`<CastContext> { CastContext.getSharedInstance(any(Context::class.java)) }
+                .thenReturn(castContext)
+            mockStatic(MediaRouter::class.java).use { mr ->
+                mr.`when`<MediaRouter> { MediaRouter.getInstance(any(Context::class.java)) }
+                    .thenReturn(router)
+                val dialog = PhoneCastChooserDialog(activity)
+                dialog.show()
+                shadowOf(Looper.getMainLooper()).idle()
+
+                val decor = dialog.window!!.decorView
+                val devList = decor.findViewWithTag<android.view.ViewGroup>("cast_chooser_devices_list")
+                val grpList = decor.findViewWithTag<android.view.ViewGroup>("cast_chooser_groups_list")
+                assertEquals("Chooser must fail closed when Cast selector is null", 0, devList.childCount)
+                assertEquals(0, grpList.childCount)
+                dialog.dismiss()
+            }
+        }
+        activityController.pause().stop().destroy()
+    }
 }

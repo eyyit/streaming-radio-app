@@ -10,9 +10,22 @@ class StreamArtworkPolicyTest {
     private val hosts = StreamArtworkPolicy.allowedHosts
 
     @Test fun acceptsExactHttpsHostsAndDefaultPort() {
-        for (url in listOf("https://nova.fr/a.jpg", "https://www.nova.fr:443/b.jpg",
-            "https://www.lesinrocks.com/wp-content/uploads/cover.jpg")) {
+        for (url in listOf(
+            "https://nova.fr/a.jpg",
+            "https://www.nova.fr:443/b.jpg",
+            "https://medias.nova.fr/radio-media/track.jpg",
+            "https://www.lesinrocks.com/wp-content/uploads/cover.jpg",
+            "https://www.radiofrance.fr/pikapi/images/cover/600x600"
+        )) {
             assertEquals(url, SafeHttp.checkedUrl(url, false, hosts).toString())
+        }
+        for (rejected in listOf(
+            "https://medias.nova.fr.evil.example/track.jpg",
+            "http://medias.nova.fr/track.jpg",
+            "https://radiofrance.fr/cover.jpg",
+            "https://www.radiofrance.fr.evil.example/cover.jpg"
+        )) {
+            reject { SafeHttp.checkedUrl(rejected, true, hosts) }
         }
     }
 

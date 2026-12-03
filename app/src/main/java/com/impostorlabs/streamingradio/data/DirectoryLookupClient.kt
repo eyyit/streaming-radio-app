@@ -108,11 +108,11 @@ object DirectoryLookupClient {
         return logos
     }
 
-    private fun endpointSnapshot(): List<String> =
+    internal fun endpointSnapshot(): List<String> =
         listOf(
+            "https://all.api.radio-browser.info",
             "https://de1.api.radio-browser.info",
-            "https://fi1.api.radio-browser.info",
-            "https://at1.api.radio-browser.info"
+            "https://de2.api.radio-browser.info"
         ).distinct().take(MAX_ENDPOINT_ATTEMPTS)
 
     private fun buildSearchPath(query: String, limit: Int): String {

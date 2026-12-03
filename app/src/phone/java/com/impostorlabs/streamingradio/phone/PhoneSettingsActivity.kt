@@ -165,9 +165,25 @@ class PhoneSettingsActivity : AppCompatActivity() {
             getString(R.string.phone_settings_artwork_local)
         )
         val selected = if (prefs.onlineArtworkEnabled) 0 else 1
-        MaterialAlertDialogBuilder(this)
+        val builder = MaterialAlertDialogBuilder(this, R.style.ThemeOverlay_StreamingRadioPhone_BufferDialog)
+        val indicatorTint = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(AppearanceTheme.current(this).accent, PhoneUi.MUTED)
+        )
+        val adapter = object : ArrayAdapter<String>(
+            builder.context,
+            com.google.android.material.R.layout.mtrl_alert_select_dialog_singlechoice,
+            choices
+        ) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+                (super.getView(position, convertView, parent) as TextView).apply {
+                    setTextColor(PhoneUi.TEXT)
+                    compoundDrawableTintList = indicatorTint
+                }
+        }
+        builder
             .setTitle(R.string.phone_settings_artwork)
-            .setSingleChoiceItems(choices, selected) { dialog, which ->
+            .setSingleChoiceItems(adapter, selected) { dialog, which ->
                 prefs.onlineArtworkEnabled = which == 0
                 dialog.dismiss()
             }
@@ -185,8 +201,17 @@ class PhoneSettingsActivity : AppCompatActivity() {
             addView(PhoneUi.text(this@PhoneSettingsActivity, getString(R.string.phone_settings_enable_most_listened_summary), 12f, muted = true))
         }
         row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
+        val accent = AppearanceTheme.current(this).accent
         val toggle = Switch(this).apply {
             contentDescription = getString(R.string.phone_settings_enable_most_listened)
+            thumbTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(accent, PhoneUi.MUTED)
+            )
+            trackTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf((accent and 0x00ffffff) or 0x66000000, PhoneUi.CONTROL)
+            )
             isChecked = prefs.mostListenedModeEnabled
             jumpDrawablesToCurrentState()
             setOnCheckedChangeListener { _, enabled ->
@@ -240,7 +265,7 @@ class PhoneSettingsActivity : AppCompatActivity() {
     private fun showPrivacyPolicy() {
         val policy = assets.open("legal/privacy-policy.txt")
             .bufferedReader().use { it.readText() }
-        MaterialAlertDialogBuilder(this)
+        MaterialAlertDialogBuilder(this, R.style.ThemeOverlay_StreamingRadioPhone_BufferDialog)
             .setTitle(R.string.privacy_policy)
             .setMessage(policy)
             .setPositiveButton(android.R.string.ok, null)
@@ -258,7 +283,7 @@ class PhoneSettingsActivity : AppCompatActivity() {
         ).joinToString("\n\n") { path ->
             assets.open(path).bufferedReader().use { it.readText() }
         }
-        MaterialAlertDialogBuilder(this)
+        MaterialAlertDialogBuilder(this, R.style.ThemeOverlay_StreamingRadioPhone_BufferDialog)
             .setTitle(R.string.phone_settings_licenses)
             .setMessage(documents)
             .setPositiveButton(android.R.string.ok, null)

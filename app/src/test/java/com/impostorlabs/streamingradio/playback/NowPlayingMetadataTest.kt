@@ -445,4 +445,27 @@ class NowPlayingMetadataTest {
             extras.getString(SessionMetadataComposer.EXTRA_STREAM_QUALITY)
         )
     }
+
+    @Test
+    fun dashDividerTakesPrecedenceOverSlashAndStationSelfBannerIsRecognized() {
+        val slashArtist = ProgramAnnouncement.parse("Shimza / AR/CO - Miracle")
+        assertTrue(slashArtist.isMusicTrack)
+        assertEquals("Shimza / AR/CO", slashArtist.performer)
+        assertEquals("Miracle", slashArtist.trackTitle)
+
+        val selfBanner = ProgramAnnouncement.parse("Harbor Radio - All Day Hits", stationName = "Harbor Radio")
+        assertTrue(selfBanner.isStationBanner)
+        assertFalse(selfBanner.isMusicTrack)
+
+        val placeholder = ProgramAnnouncement.parse("Now playing info goes here")
+        assertTrue(placeholder.isSignalingToken)
+
+        val metadata = compose()
+        assertEquals("Harbor Radio", metadata.station.toString())
+        val extras = requireNotNull(metadata.extras)
+        assertEquals("Harbor Radio", extras.getString(SessionMetadataComposer.EXTRA_STATION_NAME))
+        assertEquals("AAC", extras.getString(SessionMetadataComposer.EXTRA_CODEC))
+        assertEquals(48_000, extras.getInt(SessionMetadataComposer.EXTRA_SAMPLE_RATE_HZ))
+        assertEquals(2, extras.getInt(SessionMetadataComposer.EXTRA_CHANNELS))
+    }
 }

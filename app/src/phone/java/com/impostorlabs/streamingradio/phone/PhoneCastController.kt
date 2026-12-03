@@ -58,7 +58,8 @@ class PhoneCastController(
         val subtitle: String?,
         val artworkUrl: String?,
         val streamQuality: String? = null,
-        val artworkExplicitlyCleared: Boolean = false
+        val artworkExplicitlyCleared: Boolean = false,
+        val ownerToken: String? = null
     ) {
         fun toJson(): String = JSONObject().apply {
             put("stationId", stationId)
@@ -69,11 +70,12 @@ class PhoneCastController(
             put("streamQuality", streamQuality.orEmpty())
             put("artworkUrl", if (artworkExplicitlyCleared) "" else artworkUrl?.takeIf(::isSafeHttpsUrl).orEmpty())
             put("artworkExplicitlyCleared", artworkExplicitlyCleared)
+            if (!ownerToken.isNullOrBlank()) put(CUSTOM_OWNER_TOKEN, ownerToken)
         }.toString()
     }
 
     internal enum class ReconcileTrigger {
-        DEVICE_OR_APP_CHANGED, ROUTE_CHANGED, TRANSFER_COMPLETED, TRANSFER_FAILED
+        DEVICE_OR_APP_CHANGED, APP_STATUS_CHANGED, ROUTE_CHANGED, TRANSFER_COMPLETED, TRANSFER_FAILED
     }
 
     private enum class LoadAuthSource {
@@ -176,6 +178,8 @@ class PhoneCastController(
     private var currentStatusAttempt: StatusAttempt? = null
     private var cancelStatusTimer: (() -> Unit)? = null
     private var statusResolvedGeneration: Int? = null
+    private var statusFailedGeneration: Int? = null
+    private var passiveResumeAttachment: Boolean = false
     private var initialLoadAllowedGeneration: Int? = null
     private var recoveryLoadAllowedGeneration: Int? = null
     private var explicitPlayRequestedGeneration: Int? = null
@@ -186,8 +190,45 @@ class PhoneCastController(
     private var mayLoadForSession = false
     private var castButton: WeakReference<MediaRouteButton>? = null
     private var failedUri: String? = null
+    private data class IssuedOwnerToken(
+        val token: String,
+        val sessionRef: WeakReference<CastSession>,
+        val sessionId: String?,
+        val deviceId: String?,
+        val stationId: String
+    ) {
+        fun matchesSession(session: CastSession?): Boolean {
+            if (session == null) return false
+            if (sessionRef.get() === session) return true
+            val currentSessionId = runCatching { session.sessionId }.getOrNull()?.takeIf { it.isNotBlank() }
+            if (sessionId != null && currentSessionId == sessionId) return true
+            val currentDeviceId = runCatching { session.castDevice?.deviceId }.getOrNull()?.takeIf { it.isNotBlank() }
+            return deviceId != null && currentDeviceId == deviceId
+        }
+    }
+
     private var lastLoggedRemoteStatus: String? = null
     private var lastSentNowPlayingJson: String? = null
+    private var activeOwnerToken: String? = null
+    private var issuedOwnerToken: IssuedOwnerToken? = null
+
+    private fun commitOwnerToken(session: CastSession?, stationId: String, token: String) {
+        activeOwnerToken = token
+        issuedOwnerToken = session?.let {
+            IssuedOwnerToken(
+                token = token,
+                sessionRef = WeakReference(it),
+                sessionId = runCatching { it.sessionId }.getOrNull()?.takeIf { id -> id.isNotBlank() },
+                deviceId = runCatching { it.castDevice?.deviceId }.getOrNull()?.takeIf { id -> id.isNotBlank() },
+                stationId = stationId
+            )
+        }
+    }
+
+    private fun clearOwnerTokens() {
+        activeOwnerToken = null
+        issuedOwnerToken = null
+    }
 
     private data class PlaybackTarget(val mediaId: String?, val uri: String?)
 
@@ -199,7 +240,7 @@ class PhoneCastController(
             reconcileCurrentSession(ReconcileTrigger.DEVICE_OR_APP_CHANGED)
         }
         override fun onApplicationStatusChanged() {
-            reconcileCurrentSession(ReconcileTrigger.DEVICE_OR_APP_CHANGED)
+            reconcileCurrentSession(ReconcileTrigger.APP_STATUS_CHANGED)
         }
     }
 
@@ -227,11 +268,14 @@ class PhoneCastController(
 
     private val sessionListener = object : SessionManagerListener<CastSession> {
         override fun onSessionStarting(session: CastSession) {
-            PhoneDiagnosticLog.record("Cast", "onSessionStarting device=${session.castDevice?.friendlyName}")
+            PhoneDiagnosticLog.record("Cast", "onSessionStarting device=${PhoneDiagnosticLog.redactIdentity(session.castDevice?.friendlyName)}")
         }
 
         override fun onSessionStarted(session: CastSession, sessionId: String) {
-            PhoneDiagnosticLog.record("Cast", "onSessionStarted device=${session.castDevice?.friendlyName} id=$sessionId")
+            PhoneDiagnosticLog.record(
+                "Cast",
+                "onSessionStarted device=${PhoneDiagnosticLog.redactIdentity(session.castDevice?.friendlyName)} id=${PhoneDiagnosticLog.redactIdentity(sessionId)}"
+            )
             unmarkEndedSession(session)
             val planned = freshPlannedMigration()
             if (planned != null) {
@@ -254,7 +298,7 @@ class PhoneCastController(
         }
 
         override fun onSessionStartFailed(session: CastSession, error: Int) {
-            PhoneDiagnosticLog.record("Cast", "onSessionStartFailed device=${session.castDevice?.friendlyName} error=$error")
+            PhoneDiagnosticLog.record("Cast", "onSessionStartFailed device=${PhoneDiagnosticLog.redactIdentity(session.castDevice?.friendlyName)} error=$error")
             android.util.Log.w("PhoneCastController", "Cast session start failed: code=$error")
             if (freshPlannedMigration() != null) {
                 revokePlannedMigration(recordTombstone = true)
@@ -266,20 +310,20 @@ class PhoneCastController(
         }
 
         override fun onSessionEnding(session: CastSession) {
-            PhoneDiagnosticLog.record("Cast", "onSessionEnding device=${session.castDevice?.friendlyName}")
+            PhoneDiagnosticLog.record("Cast", "onSessionEnding device=${PhoneDiagnosticLog.redactIdentity(session.castDevice?.friendlyName)}")
         }
 
         override fun onSessionEnded(session: CastSession, error: Int) {
-            PhoneDiagnosticLog.record("Cast", "onSessionEnded device=${session.castDevice?.friendlyName} error=$error")
+            PhoneDiagnosticLog.record("Cast", "onSessionEnded device=${PhoneDiagnosticLog.redactIdentity(session.castDevice?.friendlyName)} error=$error")
             endSession(session)
         }
 
         override fun onSessionResuming(session: CastSession, sessionId: String) {
-            PhoneDiagnosticLog.record("Cast", "onSessionResuming id=$sessionId")
+            PhoneDiagnosticLog.record("Cast", "onSessionResuming id=${PhoneDiagnosticLog.redactIdentity(sessionId)}")
         }
 
         override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {
-            PhoneDiagnosticLog.record("Cast", "onSessionResumed device=${session.castDevice?.friendlyName} wasSuspended=$wasSuspended")
+            PhoneDiagnosticLog.record("Cast", "onSessionResumed device=${PhoneDiagnosticLog.redactIdentity(session.castDevice?.friendlyName)} wasSuspended=$wasSuspended")
             unmarkEndedSession(session)
             val planned = freshPlannedMigration()
             if (planned != null && session !== planned.sourceSession) {
@@ -287,30 +331,43 @@ class PhoneCastController(
                     attach(session, authSource = LoadAuthSource.CORRELATED_TRANSITION, matchedMigration = planned)
                 } else {
                     revokePlannedMigration(recordTombstone = true, rejectedSession = session)
-                    attach(session, authSource = LoadAuthSource.NONE)
+                    attach(session, authSource = LoadAuthSource.NONE, passiveResume = true)
                 }
                 return
             }
             if (isRevokedMigrationSession(session)) {
-                attach(session, authSource = LoadAuthSource.NONE)
+                attach(session, authSource = LoadAuthSource.NONE, passiveResume = true)
                 return
             }
             val transition = freshCorrelatedTransition()
             val authSource = if (transition != null && (wasSuspended || transition.allowResumeInitialLoad)) {
                 LoadAuthSource.CORRELATED_TRANSITION
             } else LoadAuthSource.NONE
-            attach(session, authSource = authSource)
+            attach(session, authSource = authSource, passiveResume = authSource == LoadAuthSource.NONE)
         }
 
         override fun onSessionResumeFailed(session: CastSession, error: Int) {
             PhoneDiagnosticLog.record("Cast", "onSessionResumeFailed error=$error")
-            if (freshPlannedMigration() != null) {
+            val hadPlannedMigration = freshPlannedMigration() != null
+            if (hadPlannedMigration) {
                 revokePlannedMigration(recordTombstone = true)
                 onPlaybackChanged()
             }
+            // Discard dead saved sessions in GMS only if no other Cast session is active,
+            // so subsequent foreground transitions do not loop retrying a stale receiver
+            // session (for example error 2152 TIMEOUT hours later).
+            val current = runCatching { castContext.sessionManager.currentCastSession }.getOrNull()
+            if ((attachedSession == null || attachedSession === session) &&
+                (current == null || current === session)
+            ) {
+                runCatching { castContext.sessionManager.endCurrentSession(false) }
+            }
             if (attachedSession != null && session !== attachedSession) return
+            val wasAttached = attachedSession != null
             clearRemote()
-            onMessage("Could not resume Cast session (error $error).")
+            if (hadPlannedMigration || wasAttached) {
+                onMessage("Could not resume Cast session (error $error).")
+            }
         }
 
         override fun onSessionSuspended(session: CastSession, reason: Int) {
@@ -328,6 +385,8 @@ class PhoneCastController(
             remoteClient?.let { old -> remoteCallback?.let(old::unregisterCallback) }
             remoteCallback = null
             statusResolvedGeneration = null
+            statusFailedGeneration = null
+            passiveResumeAttachment = false
             initialLoadAllowedGeneration = null
             recoveryLoadAllowedGeneration = null
             explicitPlayRequestedGeneration = null
@@ -371,7 +430,8 @@ class PhoneCastController(
                 sessionListenerRegistered = true
             }
             val session = castContext.sessionManager.currentCastSession
-            if (session == null) clearRemote() else attach(session, authSource = LoadAuthSource.NONE)
+            if (session == null) clearRemote()
+            else attach(session, authSource = LoadAuthSource.NONE, passiveResume = attachedSession == null)
         }.onFailure {
             markUnavailable()
             onPlaybackChanged()
@@ -398,6 +458,7 @@ class PhoneCastController(
         cancelPlaybackCommand()
         intentEpoch += 1
         userEndedSession = attachedSession
+        clearOwnerTokens()
         resetNowPlayingDelivery()
         correlatedTransition = null
         clearPlannedMigrationState()
@@ -662,6 +723,8 @@ class PhoneCastController(
             receiverLoadStationId = null
             receiverLoadMigrationOpId = null
             statusResolvedGeneration = null
+            statusFailedGeneration = null
+            passiveResumeAttachment = false
             initialLoadAllowedGeneration = null
             recoveryLoadAllowedGeneration = null
             explicitPlayRequestedGeneration = null
@@ -855,6 +918,16 @@ class PhoneCastController(
             (receiverLoadAwaitingFormat != null && loadedUri != null)
         ) remoteShouldPlay else remoteInPlayMode()
 
+    internal fun isSessionStatusConfirmed(session: CastSession, client: RemoteMediaClient): Boolean =
+        attachedSession === session &&
+            remoteClient === client &&
+            statusResolvedGeneration == attachmentGeneration
+
+    internal fun isSessionStatusFailed(session: CastSession, client: RemoteMediaClient): Boolean =
+        attachedSession === session &&
+            remoteClient === client &&
+            statusFailedGeneration == attachmentGeneration
+
     internal fun isOwnedRemoteMedia(client: RemoteMediaClient, info: MediaInfo? = client.mediaInfo): Boolean =
         PhoneCastPolicy.ownsRemoteMedia(info?.customData?.optString(CUSTOM_OWNER))
 
@@ -884,10 +957,13 @@ class PhoneCastController(
                 artworkExplicitlyCleared = true
             )
         } else return
-        val sanitized = if (onlineArt) effectivePayload else effectivePayload.copy(
+        val sanitized = (if (onlineArt) effectivePayload else effectivePayload.copy(
             artworkUrl = null,
             artworkExplicitlyCleared = true
-        )
+        )).let { base ->
+            val token = activeOwnerToken
+            if (token != null && base.ownerToken == null) base.copy(ownerToken = token) else base
+        }
         val json = sanitized.toJson()
         if (inFlightNowPlayingJson != null) {
             queuedNowPlayingPayload = sanitized.takeUnless { json == inFlightNowPlayingJson }
@@ -1129,7 +1205,8 @@ class PhoneCastController(
     private fun attach(
         session: CastSession,
         authSource: LoadAuthSource = LoadAuthSource.NONE,
-        matchedMigration: PlannedMigration? = null
+        matchedMigration: PlannedMigration? = null,
+        passiveResume: Boolean = false
     ) {
         if (!active) return
         if (session === userEndedSession) userEndedSession = null
@@ -1154,6 +1231,10 @@ class PhoneCastController(
         remoteClient = client
         loadedUri = null
         loadedStationId = null
+        activeOwnerToken = null
+        if (issuedOwnerToken?.matchesSession(session) != true) {
+            issuedOwnerToken = null
+        }
         resetNowPlayingDelivery()
         receiverLoadUri = null
         receiverLoadStationId = null
@@ -1173,6 +1254,8 @@ class PhoneCastController(
         remoteShouldPlay = remoteInPlayMode()
         val statusGeneration = attachmentGeneration
         statusResolvedGeneration = null
+        statusFailedGeneration = null
+        passiveResumeAttachment = passiveResume
         initialLoadAllowedGeneration = null
         recoveryLoadAllowedGeneration = null
         explicitPlayRequestedGeneration = null
@@ -1201,6 +1284,9 @@ class PhoneCastController(
                     val receiverIdle = status?.playerState == MediaStatus.PLAYER_STATE_IDLE ||
                         (status == null && client.mediaInfo == null &&
                             runCatching { !client.hasMediaSession() }.getOrDefault(false))
+                    val recoverableTransferIdle = status == null ||
+                        status.idleReason == MediaStatus.IDLE_REASON_NONE ||
+                        status.idleReason == MediaStatus.IDLE_REASON_INTERRUPTED
                     if (unconfirmedStop && receiverLoadUri == null && !pendingStop && receiverIdle &&
                         status?.idleReason != MediaStatus.IDLE_REASON_ERROR
                     ) {
@@ -1211,7 +1297,7 @@ class PhoneCastController(
                         val transition = freshCorrelatedTransition()
                         if (transition != null && transition.allowResumeInitialLoad &&
                             isCurrentActiveAttachment(client) && receiverLoadUri == null &&
-                            !pendingStop && receiverIdle && status?.idleReason != MediaStatus.IDLE_REASON_ERROR
+                            !pendingStop && receiverIdle && recoverableTransferIdle
                         ) {
                             loadedUri = null
                             loadedStationId = null
@@ -1261,7 +1347,7 @@ class PhoneCastController(
         }.also(client::registerCallback)
         PhoneDiagnosticLog.record(
             "Cast",
-            "attach gen=$statusGeneration auth=$authSource device=${session.castDevice?.friendlyName}"
+            "attach gen=$statusGeneration auth=$authSource device=${PhoneDiagnosticLog.redactIdentity(session.castDevice?.friendlyName)}"
         )
         requestInitialReceiverStatus(client, statusGeneration, authSource)
         onPlaybackChanged()
@@ -1375,6 +1461,22 @@ class PhoneCastController(
             return
         }
         currentStatusAttempt = null
+        if (passiveResumeAttachment &&
+            attempt.authSource == LoadAuthSource.NONE &&
+            attachedSession != null &&
+            client.mediaStatus == null &&
+            client.mediaInfo == null
+        ) {
+            PhoneDiagnosticLog.record(
+                "Cast",
+                "discardUnresponsiveResumedSession gen=${attempt.attachmentGeneration}"
+            )
+            runCatching { castContext.sessionManager.endCurrentSession(false) }
+            clearRemote()
+            return
+        }
+        statusFailedGeneration = attempt.attachmentGeneration
+        onPlaybackChanged()
         onMessage("Could not check the Cast device. Reconnect to retry.")
     }
 
@@ -1486,7 +1588,11 @@ class PhoneCastController(
                 adoptOwnedRemoteMedia(client, requestGeneration)
                 if (loadedUri != null) remoteShouldPlay = remoteInPlayMode()
             }
+            if (loadedUri == null) {
+                clearOwnerTokens()
+            }
             statusResolvedGeneration = attachmentGeneration
+            statusFailedGeneration = null
             val allowPauseLocal = effectiveAuth == LoadAuthSource.USER_SELECTED_RECEIVER ||
                 effectiveAuth == LoadAuthSource.CORRELATED_TRANSITION
             if (allowPauseLocal && loadedUri != null && remoteInPlayMode()) {
@@ -1503,8 +1609,10 @@ class PhoneCastController(
 
         loadedUri = null
         loadedStationId = null
+        clearOwnerTokens()
         remoteShouldPlay = false
         statusResolvedGeneration = attachmentGeneration
+        statusFailedGeneration = null
         when (effectiveAuth) {
             LoadAuthSource.USER_SELECTED_RECEIVER, LoadAuthSource.EXPLICIT_USER_ACTION -> {
                 mayLoadForSession = true
@@ -1581,6 +1689,15 @@ class PhoneCastController(
         }
         loadedUri = uri
         loadedStationId = stationId
+        val preservedToken = issuedOwnerToken
+        if (preservedToken != null &&
+            preservedToken.matchesSession(attachedSession) &&
+            preservedToken.stationId == stationId
+        ) {
+            activeOwnerToken = preservedToken.token
+        } else {
+            clearOwnerTokens()
+        }
         resetNowPlayingDelivery()
         failedUri = null
         mayLoadForSession = true
@@ -1596,6 +1713,7 @@ class PhoneCastController(
         cancelPlaybackCommand()
         loadedUri = null
         loadedStationId = null
+        clearOwnerTokens()
         resetNowPlayingDelivery()
         mayLoadForSession = false
         return true
@@ -1801,8 +1919,11 @@ class PhoneCastController(
                 }
                 .map { it.endpointUrl }.distinct().forEach { put(it) }
         }
+        val candidateOwnerToken = java.util.UUID.randomUUID().toString()
+        val loadSession = attachedSession
         val customData = JSONObject()
             .put(CUSTOM_OWNER, PhoneCastPolicy.OWNER_MARKER)
+            .put(CUSTOM_OWNER_TOKEN, candidateOwnerToken)
             .put(CUSTOM_STATION_ID, station.channelId)
             .put(CUSTOM_STATION_NAME, station.title)
         val quality = snap?.streamQuality?.takeIf { it.isNotBlank() }
@@ -1860,6 +1981,7 @@ class PhoneCastController(
                 receiverLoadMigrationOpId = null
                 correlatedTransition = null
                 if (result.status.isSuccess) {
+                    commitOwnerToken(loadSession, station.channelId, candidateOwnerToken)
                     if (lease != null) lease.confirm(uri, station.channelId) { phoneWantsPlay ->
                         val shouldPlay = shouldPlayAfterLoad(phoneWantsPlay)
                         if (shouldPlay && token == requestGeneration && remoteClient === client &&
@@ -1887,6 +2009,7 @@ class PhoneCastController(
                 loadedUri = uri
                 loadedStationId = station.channelId
                 failedUri = null
+                var loadCommitted = true
                 val confirmingMigration = plannedForLoad != null &&
                     plannedMigrationAttachmentGeneration == attachmentGeneration
                 val current = localController()
@@ -1906,6 +2029,7 @@ class PhoneCastController(
                         intentEpoch != receiverLoadIntentEpoch
                     ) return@setResultCallback
                     if (!localPaused) {
+                        loadCommitted = false
                         loadedUri = null
                         loadedStationId = null
                         failedUri = uri
@@ -1935,7 +2059,12 @@ class PhoneCastController(
                         reconcileMigrationPlayback(client)
                     }
                 } else if (current != null && currentStationId != null && currentStationId != station.channelId) {
+                    commitOwnerToken(loadSession, station.channelId, candidateOwnerToken)
                     loadCurrentStation()
+                    loadCommitted = false
+                }
+                if (loadCommitted) {
+                    commitOwnerToken(loadSession, station.channelId, candidateOwnerToken)
                 }
             } else {
                 PhoneDiagnosticLog.record("Cast", "loadResult ok=false code=${result.status.statusCode}")
@@ -2166,6 +2295,7 @@ class PhoneCastController(
                 if (result.status.isSuccess) {
                     loadedUri = null
                     loadedStationId = null
+                    clearOwnerTokens()
                     remoteShouldPlay = false
                     if (!active) {
                         if (resumePhone) lease?.resume(requestedUri, stationId) else lease?.close()
@@ -2236,9 +2366,12 @@ class PhoneCastController(
         attachmentGeneration += 1
         loadedUri = null
         loadedStationId = null
+        clearOwnerTokens()
         resetNowPlayingDelivery()
         failedUri = null
         statusResolvedGeneration = null
+        statusFailedGeneration = null
+        passiveResumeAttachment = false
         initialLoadAllowedGeneration = null
         recoveryLoadAllowedGeneration = null
         explicitPlayRequestedGeneration = null
@@ -2279,6 +2412,7 @@ class PhoneCastController(
 
     internal companion object {
         const val CUSTOM_OWNER = "app"
+        const val CUSTOM_OWNER_TOKEN = "ownerToken"
         const val CUSTOM_STATION_ID = "stationId"
         const val CUSTOM_STATION_NAME = "stationName"
         const val CUSTOM_STREAM_QUALITY = "streamQuality"
@@ -2291,7 +2425,7 @@ class PhoneCastController(
         const val STATUS_WATCHDOG_MS = 2_500L
         const val STATUS_REQUEST_TIMEOUT_MS = 5_000L
         const val MAX_STATUS_RETRIES = 1
-        const val PLAYBACK_COMMAND_TIMEOUT_MS = 5_000L
+        const val PLAYBACK_COMMAND_TIMEOUT_MS = 12_000L
         const val METADATA_SEND_TIMEOUT_MS = 5_000L
         private const val MAX_ENDED_SESSION_HISTORY = 16
 

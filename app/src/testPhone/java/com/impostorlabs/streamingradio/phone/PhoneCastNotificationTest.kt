@@ -204,4 +204,65 @@ class PhoneCastNotificationTest {
             assertTrue(rig.endedSessions.isEmpty())
         }
     }
+
+    @Test
+    fun deniedForegroundStartBacksOffInBackgroundAndRetriesInForeground() {
+        PhoneCastPlaybackService.isForegroundActive = false
+        try {
+            var inForeground = false
+            var allowFgs = false
+            var startAttempts = 0
+            val wrapped = object : android.content.ContextWrapper(RuntimeEnvironment.getApplication()) {
+                override fun startForegroundService(service: android.content.Intent?): android.content.ComponentName? {
+                    startAttempts += 1
+                    if (!allowFgs) throw IllegalStateException("Background FGS start denied")
+                    return android.content.ComponentName(this, PhoneCastPlaybackService::class.java)
+                }
+
+                override fun startService(service: android.content.Intent?): android.content.ComponentName? =
+                    startForegroundService(service)
+            }
+            val cast = mock(CastSession::class.java)
+            val device = mock(CastDevice::class.java)
+            val remote = mock(RemoteMediaClient::class.java)
+            val info = mock(MediaInfo::class.java)
+            `when`(cast.isConnected).thenReturn(true)
+            `when`(device.friendlyName).thenReturn("East Speaker")
+            `when`(cast.castDevice).thenReturn(device)
+            `when`(cast.remoteMediaClient).thenReturn(remote)
+            `when`(remote.mediaInfo).thenReturn(info)
+            `when`(info.customData).thenAnswer {
+                JSONObject().put("app", PhoneCastPolicy.OWNER_MARKER).put("stationId", "station-id")
+            }
+            mockConstruction(MediaSession::class.java).use {
+                val native = PhoneCastNativeSession(
+                    context = wrapped,
+                    ownsMedia = { true },
+                    playing = { true },
+                    toggle = {},
+                    current = { cast },
+                    routingId = { null },
+                    isProcessForeground = { inForeground }
+                )
+                // Denied once in background; repeated syncs must not spam startForegroundService.
+                native.sync()
+                native.sync()
+                native.sync()
+                assertEquals(1, startAttempts)
+
+                // Returning to foreground retries startForegroundService once.
+                inForeground = true
+                allowFgs = true
+                native.sync()
+                assertEquals(2, startAttempts)
+
+                // Once active in foreground, sync updates notification without re-starting FGS.
+                PhoneCastPlaybackService.isForegroundActive = true
+                native.sync()
+                assertEquals(2, startAttempts)
+            }
+        } finally {
+            PhoneCastPlaybackService.isForegroundActive = false
+        }
+    }
 }

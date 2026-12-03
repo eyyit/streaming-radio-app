@@ -22,6 +22,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
+import android.database.MatrixCursor
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -31,6 +32,7 @@ import android.net.Uri
 import android.os.Binder
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
 import com.impostorlabs.streamingradio.BuildConfig
 import com.impostorlabs.streamingradio.data.AppPreferences
 import java.io.File
@@ -49,7 +51,33 @@ class ArtworkContentProvider() : ContentProvider() {
         s: String?,
         sa: Array<out String>?,
         so: String?
-    ): Cursor? = null
+    ): Cursor? {
+        val app = context?.applicationContext ?: return null
+        authorizeCaller(app, u)
+        val address = ArtworkAccessPolicy.parseAddress(
+            u.toString(),
+            providerAuthority(app)
+        ) ?: return null
+        val file = try {
+            resolveArtwork(app, address)
+        } catch (_: IOException) {
+            return null
+        } catch (_: SecurityException) {
+            return null
+        }
+        val columns = p?.takeIf { it.isNotEmpty() } ?: arrayOf(
+            OpenableColumns.DISPLAY_NAME,
+            OpenableColumns.SIZE
+        )
+        val row = Array<Any?>(columns.size) { idx ->
+            when (columns[idx]) {
+                OpenableColumns.DISPLAY_NAME -> file.name
+                OpenableColumns.SIZE -> file.length()
+                else -> null
+            }
+        }
+        return MatrixCursor(columns, 1).apply { addRow(row) }
+    }
 
     override fun insert(
         uri: Uri,

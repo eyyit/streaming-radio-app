@@ -30,6 +30,7 @@ import java.util.ArrayList
 import java.util.Collections
 import java.util.LinkedHashMap
 import java.util.LinkedHashSet
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CancellationException
@@ -157,12 +158,27 @@ class StationCatalog internal constructor(
             savedValues.containsKey(KEY_LEGACY_IDENTITIES) ||
                 savedValues.containsKey(KEY_LEGACY_EXCLUSIONS) ||
                 savedValues.containsKey(KEY_LEGACY_SNAPSHOTS) ||
+                savedValues.containsKey(KEY_LEGACY_FAVORITE_ORDER) ||
+                savedValues.containsKey(KEY_LEGACY_ALL_ORDER_CUSTOM) ||
                 (savedValues[KEY_ALL_ORDER] as? String)?.let {
                     it.isNotBlank() && !it.trimStart().startsWith("[")
                 } == true
             )
-        val savedState = readSavedState(savedValues, preferLegacyIdentities = hasLegacyKeys)
+        val rawSavedState = readSavedState(savedValues, preferLegacyIdentities = hasLegacyKeys)
+        val savedState = if (hasLegacyKeys && savedValues[KEY_LEGACY_ALL_ORDER_CUSTOM] == false) {
+            rawSavedState.copy(allOrder = emptyList())
+        } else {
+            rawSavedState
+        }
         if (hasLegacyKeys) {
+            (savedValues[KEY_LEGACY_FAVORITE_ORDER] as? String)?.let { legacyFavOrder ->
+                if (preferences.presetOrder.isEmpty() && legacyFavOrder.isNotBlank()) {
+                    val migratedFavOrder = decodeOrder(legacyFavOrder)
+                    if (migratedFavOrder.isNotEmpty()) {
+                        preferences.presetOrder = migratedFavOrder
+                    }
+                }
+            }
             runCatching {
                 writeMetadata(encodeMetadata(savedState))
                 libraryPreferences.edit().putBoolean(KEY_LEGACY_CATALOG_MIGRATED, true).commit()
@@ -241,13 +257,33 @@ class StationCatalog internal constructor(
     }
 
     fun findByMediaIds(mediaIds: List<String>): List<RadioStation> {
-        val snapshot = state
-        val available = snapshot.byChannelId
+        val available = state.byChannelId
         return immutableList(
             mediaIds.mapNotNull { mediaId ->
                 RadioStation.parseChannelId(mediaId)?.let(available::get)
             }
         )
+    }
+
+    fun search(query: String): List<RadioStation> {
+        val needle = query.trim().lowercase(Locale.ROOT)
+        if (needle.isEmpty()) return emptyList()
+        val rows = all()
+        val exact = ArrayList<RadioStation>()
+        val prefix = ArrayList<RadioStation>()
+        val containsTitle = ArrayList<RadioStation>()
+        val containsCategory = ArrayList<RadioStation>()
+        for (station in rows) {
+            val title = station.title.lowercase(Locale.ROOT)
+            val category = station.category.lowercase(Locale.ROOT)
+            when {
+                title == needle -> exact += station
+                title.startsWith(needle) -> prefix += station
+                title.contains(needle) -> containsTitle += station
+                category.contains(needle) -> containsCategory += station
+            }
+        }
+        return immutableList(exact + prefix + containsTitle + containsCategory)
     }
 
     fun sourceStations(sourceId: String): List<RadioStation> {
@@ -457,6 +493,9 @@ class StationCatalog internal constructor(
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
+                        synchronized(mutationLock) {
+                            refreshAttempts.remove(request.source.url)
+                        }
                         failures += 1
                     }
                 }
@@ -1486,7 +1525,9 @@ class StationCatalog internal constructor(
             val record = array.optJSONObject(index) ?: continue
             val id = (record.opt("id") as? String)?.trim().orEmpty()
             val name = (record.opt("name") as? String)?.trim().orEmpty()
-            val stream = httpUrlOrNull(record.opt("streamUrl") as? String) ?: continue
+            val stream = httpUrlOrNull(
+                (record.opt("streamUrl") as? String) ?: (record.opt("stream") as? String)
+            ) ?: continue
             if (id.isEmpty() || name.isEmpty()) continue
             val genre = (record.opt("genre") as? String)?.trim().orEmpty()
             val logo = httpUrlOrNull(record.opt("logoUrl") as? String)
@@ -1496,10 +1537,29 @@ class StationCatalog internal constructor(
                 for (feedIndex in 0 until feedsArray.length()) {
                     val feedObj = feedsArray.optJSONObject(feedIndex) ?: continue
                     val endpoint = httpUrlOrNull(feedObj.opt("url") as? String) ?: continue
+                    val kbps = if (feedObj.has("bitrate")) {
+                        feedObj.optInt("bitrate", 0)
+                    } else {
+                        feedObj.optInt("kbps", 0)
+                    }
                     feeds += AudioFeed(
                         endpointUrl = endpoint,
-                        bitrateKbps = feedObj.optInt("bitrate", 0).coerceAtLeast(0),
+                        bitrateKbps = kbps.coerceAtLeast(0),
                         descriptor = (feedObj.opt("label") as? String)?.trim().orEmpty()
+                    )
+                }
+            }
+            if (feeds.isEmpty()) {
+                val topKbps = if (record.has("bitrate")) {
+                    record.optInt("bitrate", 0)
+                } else {
+                    record.optInt("kbps", 0)
+                }.coerceAtLeast(0)
+                if (topKbps > 0) {
+                    feeds += AudioFeed(
+                        endpointUrl = stream,
+                        bitrateKbps = topKbps,
+                        descriptor = ""
                     )
                 }
             }
@@ -1838,6 +1898,8 @@ class StationCatalog internal constructor(
         private const val KEY_LEGACY_IDENTITIES = "stream_ids"
         private const val KEY_LEGACY_EXCLUSIONS = "station_exclusions"
         private const val KEY_LEGACY_SNAPSHOTS = "detached_favorites"
+        private const val KEY_LEGACY_FAVORITE_ORDER = "favorite_order"
+        private const val KEY_LEGACY_ALL_ORDER_CUSTOM = "all_order_custom"
         private const val KEY_LEGACY_CATALOG_MIGRATED = "legacy_v49_catalog_migrated"
 
         private val OWNED_KEYS = listOf(
