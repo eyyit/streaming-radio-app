@@ -53,6 +53,8 @@ class PhoneFlowUiTest {
         context.getSharedPreferences("playlist_library", Context.MODE_PRIVATE).edit().clear().putString("sources", "[]").commit()
         context.getSharedPreferences("phone_player", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("phone_player_gesture_guide", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("phone_help_walkthrough", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("phone_cast_intro_tip", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("station_navigation", Context.MODE_PRIVATE).edit().clear().commit()
         prefs = AppPreferences(context).apply {
             onlineArtworkEnabled = false
@@ -342,6 +344,7 @@ class PhoneFlowUiTest {
     }
 
     @Test fun largeTextLibraryTabsCanBeReachedAboveDock() {
+        runBlocking { repo.saveLocalPlaylist("Test list", "#EXTM3U\n#EXTINF:-1,Alpha\nhttps://radio.example/a\n") }
         RuntimeEnvironment.setFontScale(1.8f)
         try {
             withActivity(PhoneLibraryActivity::class.java) { activity, root ->
@@ -354,6 +357,115 @@ class PhoneFlowUiTest {
                     absoluteTop(tab) + tab.height <= absoluteTop(dock))
             }
         } finally { RuntimeEnvironment.setFontScale(1f) }
+    }
+
+    @Test fun freshInstallEmptyLibraryShowsWelcomeCardAndOpensImportAndSettings() {
+        withActivity(PhoneLibraryActivity::class.java) { activity, root ->
+            measureCompact(root)
+            val welcome = root.findViewWithTag<View>("phone_library_empty_welcome")
+            assertEquals(View.VISIBLE, welcome.visibility)
+            val addBtn = root.findViewWithTag<Button>("phone_empty_add_playlist_btn")
+            val manageBtn = root.findViewWithTag<Button>("phone_empty_manage_settings_btn")
+            assertEquals("+ Add Playlist", addBtn.text.toString())
+            assertTrue(addBtn.performClick())
+            assertEquals(
+                PhoneImportActivity::class.java.name,
+                org.robolectric.Shadows.shadowOf(activity).nextStartedActivity.component?.className
+            )
+            assertTrue(manageBtn.performClick())
+            assertEquals(
+                PhonePlaylistCatalogActivity::class.java.name,
+                org.robolectric.Shadows.shadowOf(activity).nextStartedActivity.component?.className
+            )
+        }
+        withActivity(PhoneImportActivity::class.java) { _, root ->
+            val banner = root.findViewWithTag<View>("phone_import_welcome_banner")
+            assertEquals(View.VISIBLE, banner.visibility)
+        }
+    }
+
+    @Test fun largeTextEmptyWelcomeCardFitsAboveDock() {
+        RuntimeEnvironment.setFontScale(1.8f)
+        try {
+            withActivity(PhoneLibraryActivity::class.java) { activity, root ->
+                assertEquals(1.8f, activity.resources.configuration.fontScale, .01f)
+                measureCompact(root)
+                val welcome = root.findViewWithTag<View>("phone_library_empty_welcome")
+                val dock = root.findViewWithTag<View>("phone_secondary_actions")
+                assertEquals(View.VISIBLE, welcome.visibility)
+                assertTrue(
+                    "Empty welcome card scroll container must stay above the dock at 1.8x font scale",
+                    absoluteTop(welcome) + welcome.height <= absoluteTop(dock)
+                )
+            }
+        } finally { RuntimeEnvironment.setFontScale(1f) }
+    }
+
+    @Test fun helpWalkthroughRunsAfterFirstPlaylistPersistsAndReplaysFromSettings() {
+        fun visitLibrary(check: (PhoneLibraryActivity, ViewGroup) -> Unit) {
+            val host = Robolectric.buildActivity(PhoneLibraryActivity::class.java)
+            host.get().setTheme(R.style.Theme_StreamingRadioPhone)
+            try {
+                val activity = host.setup().get()
+                val root = activity.findViewById<ViewGroup>(android.R.id.content)
+                measureCompact(root)
+                org.robolectric.shadows.ShadowLooper.idleMainLooper(80, java.util.concurrent.TimeUnit.MILLISECONDS)
+                measureCompact(root)
+                check(activity, root)
+            } finally {
+                host.pause().stop().destroy()
+            }
+        }
+
+        // 1. Fresh install (0 playlists): walkthrough must NOT fire on top of empty library welcome card!
+        visitLibrary { _, root ->
+            assertFalse(descendants(root).any { it is PhoneHelpWalkthroughOverlay })
+            assertEquals(View.VISIBLE, root.findViewWithTag<View>("phone_library_empty_welcome").visibility)
+        }
+
+        // 2. After adding first playlist: 2-step walkthrough fires automatically!
+        runBlocking {
+            repo.saveLocalPlaylist("Test list", "#EXTM3U\n#EXTINF:-1,Night Signal\nhttps://radio.example/a\n")
+        }
+        visitLibrary { _, root ->
+            val overlay = descendants(root).filterIsInstance<PhoneHelpWalkthroughOverlay>().single()
+            val badge = overlay.findViewWithTag<TextView>("phone_walkthrough_step_badge")
+            assertEquals("1 of 2", badge.text.toString())
+            // Pause without clicking Skip/Start listening must NOT falsely mark completed.
+        }
+        assertFalse(PhoneHelpWalkthrough.isCompleted(context))
+
+        // 3. Reopening Library shows walkthrough again; stepping Next -> Start listening marks completed.
+        visitLibrary { _, root ->
+            val overlay = descendants(root).filterIsInstance<PhoneHelpWalkthroughOverlay>().single()
+            assertTrue(overlay.findViewWithTag<Button>("phone_walkthrough_next_btn").performClick())
+            assertEquals("2 of 2", overlay.findViewWithTag<TextView>("phone_walkthrough_step_badge").text.toString())
+            assertTrue(overlay.findViewWithTag<Button>("phone_walkthrough_done_btn").performClick())
+            assertFalse(descendants(root).any { it is PhoneHelpWalkthroughOverlay })
+        }
+        assertTrue(PhoneHelpWalkthrough.isCompleted(context))
+
+        // 4. Subsequent visits stay clean.
+        visitLibrary { _, root ->
+            assertFalse(descendants(root).any { it is PhoneHelpWalkthroughOverlay })
+        }
+
+        // 5. Tapping Quick guide in Settings queues replay and brings walkthrough back cleanly.
+        withActivity(PhoneSettingsActivity::class.java) { activity, root ->
+            val quickGuide = root.findViewWithTag<View>("phone_settings_quick_guide_row")
+            assertNotNull(quickGuide)
+            assertTrue(quickGuide.performClick())
+            assertTrue(PhoneHelpWalkthrough.hasPendingReplay(context))
+            assertEquals(
+                PhoneLibraryActivity::class.java.name,
+                org.robolectric.Shadows.shadowOf(activity).nextStartedActivity.component?.className
+            )
+            assertTrue(activity.isFinishing)
+        }
+        visitLibrary { _, root ->
+            assertTrue(descendants(root).any { it is PhoneHelpWalkthroughOverlay })
+            assertFalse(PhoneHelpWalkthrough.hasPendingReplay(context))
+        }
     }
 
     @Test fun largeTextImportHeadingIsNotClipped() {

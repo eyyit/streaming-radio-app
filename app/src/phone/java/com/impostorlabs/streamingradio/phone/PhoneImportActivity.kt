@@ -72,6 +72,7 @@ class PhoneImportActivity : PhonePlaybackActivity() {
     private lateinit var headerTitle: TextView
     private lateinit var urlGroup: LinearLayout
     private lateinit var localGroup: LinearLayout
+    private var welcomeBanner: View? = null
     private lateinit var urlField: EditText
     private lateinit var urlNameField: EditText
     private lateinit var localNameField: EditText
@@ -255,41 +256,83 @@ class PhoneImportActivity : PhonePlaybackActivity() {
 
     private fun createHostedForm(): LinearLayout {
         urlGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        val theme = AppearanceTheme.current(this)
+        val banner = PhoneUi.row(this).apply {
+            tag = "phone_import_welcome_banner"
+            background = rounded(CARD_SURFACE, CARD_BORDER, 16)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            gravity = Gravity.TOP
+            visibility = if (repo.all().isEmpty()) View.VISIBLE else View.GONE
+        }
+        val infoBadge = TextView(this).apply {
+            text = "i"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(theme.onAccent)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(theme.accent)
+            }
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        banner.addView(infoBadge, LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+            topMargin = dp(2)
+            marginEnd = dp(10)
+        })
+        banner.addView(
+            label(getString(R.string.phone_import_welcome_banner), 13.5f, MUTED).apply {
+                setLineSpacing(0f, 1.2f)
+            },
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
+        welcomeBanner = banner
+        urlGroup.addView(banner, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+
+        val hostedCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(CARD_SURFACE, CARD_BORDER, 18)
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+        }
         val urlCaption = label("Playlist URL", 14f, MUTED, true)
-        urlGroup.addView(urlCaption)
+        hostedCard.addView(urlCaption)
         urlField = field("https://example.com/playlist.m3u", "Playlist URL", CatalogLimits.MAX_URL).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             imeOptions = EditorInfo.IME_ACTION_NEXT
             setText(restoredUrl)
         }
         urlCaption.labelFor = urlField.id
-        urlGroup.addView(urlField, fieldParams())
+        hostedCard.addView(urlField, fieldParams())
         val nameCaption = label("Name (optional)", 14f, MUTED, true).apply {
-            setPadding(0, dp(10), 0, 0)
+            setPadding(0, dp(12), 0, 0)
         }
-        urlGroup.addView(nameCaption)
+        hostedCard.addView(nameCaption)
         urlNameField = field("", "Hosted playlist name", CatalogLimits.MAX_NAME).apply {
             imeOptions = EditorInfo.IME_ACTION_DONE
             setText(restoredUrlName)
         }
         nameCaption.labelFor = urlNameField.id
-        urlGroup.addView(urlNameField, fieldParams())
+        hostedCard.addView(urlNameField, fieldParams())
         addUrlButton = textButton("Add playlist", primary = true) { saveUrlPlaylist() }
-        urlGroup.addView(addUrlButton, actionParams(top = 12))
-        urlGroup.addView(label(
-            "Hosted playlists refresh. A saved copy stays available if refresh fails.", 14f, MUTED
-        ).apply { setPadding(0, dp(8), 0, 0) })
-        urlGroup.addView(View(this).apply { setBackgroundColor(BORDER) },
-            LinearLayout.LayoutParams(-1, dp(1)).apply {
-                topMargin = dp(14)
-                bottomMargin = dp(12)
-            })
-        urlGroup.addView(label("Or import a local file", 18f, TEXT, true))
+        hostedCard.addView(addUrlButton, actionParams(top = 14))
+        hostedCard.addView(label(
+            "Hosted playlists refresh. A saved copy stays available if refresh fails.", 13.5f, MUTED
+        ).apply { setPadding(0, dp(10), 0, 0) })
+        urlGroup.addView(hostedCard, LinearLayout.LayoutParams(-1, -2))
+
+        val localCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(CARD_SURFACE, CARD_BORDER, 18)
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+        }
+        localCard.addView(label("Or import a local file", 17f, TEXT, true))
         chooseInitialFileButton = textButton("Choose M3U file", primary = false, outlined = true) { openPicker() }
-        urlGroup.addView(chooseInitialFileButton, actionParams(top = 10))
-        urlGroup.addView(label("Saved on this device. Original file changes are not synced.", 14f, MUTED).apply {
-            setPadding(0, dp(8), 0, 0)
+        localCard.addView(chooseInitialFileButton, actionParams(top = 12))
+        localCard.addView(label("Saved on this device. Original file changes are not synced.", 13.5f, MUTED).apply {
+            setPadding(0, dp(10), 0, 0)
         })
+        urlGroup.addView(localCard, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
         return urlGroup
     }
 
@@ -723,9 +766,9 @@ class PhoneImportActivity : PhonePlaybackActivity() {
         val theme = AppearanceTheme.current(this@PhoneImportActivity)
         backgroundTintList = null
         background = when {
-            primary -> rounded(theme.accent, theme.accent, 12)
-            outlined -> rounded(FIELD, BORDER, 12)
-            else -> rounded(CONTROL, BORDER, 12)
+            primary -> rounded(theme.accent, theme.accent, 24)
+            outlined -> rounded(FIELD, BORDER, 24)
+            else -> rounded(CONTROL, BORDER, 24)
         }
         setTextColor(if (primary) theme.onAccent else TEXT)
     }
@@ -748,6 +791,8 @@ class PhoneImportActivity : PhonePlaybackActivity() {
         private const val STATE_DOCUMENT_URI = "phone_import_document_uri"
         private const val CANVAS = 0xff0d0e12.toInt()
         private const val SURFACE = 0xff20252c.toInt()
+        private const val CARD_SURFACE = 0xff1c1f24.toInt()
+        private const val CARD_BORDER = 0xff2e343e.toInt()
         private const val CONTROL = 0xff333a43.toInt()
         private const val FIELD = 0xff15191e.toInt()
         private const val TEXT = 0xfff4f5f7.toInt()

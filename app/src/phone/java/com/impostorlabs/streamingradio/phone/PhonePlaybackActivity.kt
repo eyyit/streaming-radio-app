@@ -102,6 +102,11 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
     private var stationArea: View? = null
     private var browseControls: View? = null
     protected var playerTransitionViews: List<View> = emptyList()
+    protected var settingsActionView: View? = null
+    protected var castButtonView: View? = null
+    protected var headerRestoreView: View? = null
+    protected var headerTitleBrandView: TextView? = null
+    protected var artRefreshBoxView: View? = null
     private val displayPreferences by lazy { getSharedPreferences("phone_player", MODE_PRIVATE) }
     protected val artworkHidden get() = displayPreferences.getBoolean("hide_art", false)
     private var frameRefreshQueued = false
@@ -319,14 +324,16 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
         explicitCollectionSelection: Boolean = false
     ) {
         val c = controller ?: return message("Playback is connecting. Try again.")
-        castController.onExplicitStationSelection(station.channelId)
+        val castWillHandle = castController.isCasting() || castController.hasOwnableCastSession()
+        castController.onExplicitStationSelection(station.channelId, wantPlay = castWillHandle)
         val scopedId = RadioStation.scopedMediaId(station.sessionItemId, browseParent)
         val mediaId = if (explicitCollectionSelection) {
             StreamingRadioService.PHONE_SELECTION_PREFIX + scopedId
         } else scopedId
+        if (castWillHandle) c.playWhenReady = false
         c.setMediaItem(MediaItem.Builder().setMediaId(mediaId).build())
         c.prepare()
-        if (!castController.isCasting()) c.play()
+        if (!castWillHandle) c.play()
     }
 
     protected fun chooseCollection(parent: String): Boolean {
@@ -632,6 +639,15 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
             }
         } else {
             row.addView(restore, LinearLayout.LayoutParams(0, dp(48), 1f))
+            headerRestoreView = restore
+            val brand = PhoneUi.text(this, getString(R.string.app_name), 20f).apply {
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                visibility = View.GONE
+            }
+            headerTitleBrandView = brand
+            row.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
             row
         }
         artVisibility = PhoneUi.icon(this, R.drawable.phone_ic_track_art_hide, "Hide artwork").apply {
@@ -642,6 +658,7 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
         }
         artworkActions.addView(artVisibility)
         val refreshBox = FrameLayout(this)
+        artRefreshBoxView = refreshBox
         artRefresh = PhoneUi.icon(this, R.drawable.phone_ic_artwork_refresh, "Refresh track artwork").apply {
             setPadding(dp(8), dp(8), dp(8), dp(8))
             setOnClickListener { refreshArtwork() }
@@ -654,7 +671,9 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
         }
         refreshBox.addView(artLoading, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER))
         artworkActions.addView(refreshBox, LinearLayout.LayoutParams(dp(48), dp(48)))
-        PhoneCastUi.introduce(this, castController.createButton(artworkActions))
+        val castBtn = castController.createButton(artworkActions)
+        castButtonView = castBtn
+        PhoneCastUi.introduce(this, castBtn)
         return row
     }
 
@@ -776,9 +795,10 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
             request.stationName,
             prefs.artworkTransitionsEnabled && hasWindowFocus()
         )
+        val allowArtworkFade = request.images.animate && (carousel == null || !carousel.isMoving)
         BitmapArtworkLoader.into(
             scope = lifecycleScope,
-            request = request.images.copy(animate = request.images.animate && carousel == null),
+            request = request.images.copy(animate = allowArtworkFade),
             target = target
         )
     }
@@ -818,7 +838,9 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
             setOnClickListener { openExpandedPlayer() }
         }
         miniArt = PhoneCarouselArtwork(this).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = PhoneUi.shape(context, PhoneUi.SURFACE, 10)
+            clipToOutline = true
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         miniArt?.let { enableArtworkStationSwipe(it, expandOnTap = true) }
@@ -851,9 +873,13 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
         }
         fun actionParams() = if (compact) LinearLayout.LayoutParams(dp(48), dp(48))
             else LinearLayout.LayoutParams(0, -2, 1f)
-        secondary.addView(action(R.drawable.phone_ic_settings_gear, "Settings") {
+        val settingsAction = action(R.drawable.phone_ic_settings_gear, "Settings") {
             startActivity(Intent(this, PhoneSettingsActivity::class.java))
-        }, actionParams())
+        }.apply {
+            tag = "phone_dock_settings_action"
+        }
+        settingsActionView = settingsAction
+        secondary.addView(settingsAction, actionParams())
         val shuffleAction = action(R.drawable.ic_play_mode_ordered_phone, prefs.playMode.label) { toggleShuffle() }
         shuffle = shuffleAction.getChildAt(0) as ImageButton
         shuffleLabel = shuffleAction.getChildAt(1) as? TextView
@@ -930,12 +956,15 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
         }
         val c = controller
         if (c == null) {
-            if (castController.canRetryCast()) castController.toggleRemotePlayback()
+            if (castController.canRetryCast() || castController.hasOwnableCastSession()) {
+                castController.toggleRemotePlayback()
+            }
             return
         }
         when {
             c.playWhenReady -> c.pause()
-            castController.canRetryCast() -> castController.toggleRemotePlayback()
+            castController.canRetryCast() || castController.hasOwnableCastSession() ->
+                castController.toggleRemotePlayback()
             c.currentMediaItem != null -> c.play()
             else -> shownStation()?.let { playStation(it, prefs.activeBrowseParent.ifBlank { StreamingRadioService.ROUTE_CATALOG }) }
         }
@@ -991,6 +1020,7 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
         play.setImageResource(if (playing) R.drawable.ic_transport_pause else R.drawable.ic_transport_play)
         play.contentDescription = if (playing) "Pause" else "Play"
         play.isEnabled = castController.isCasting() || castController.canRetryCast() ||
+            castController.hasOwnableCastSession() ||
             (playback != null && (playback.currentMediaItem != null || station != null))
         if (needsCastStationSelection()) {
             val canSelect = canSelectArtworkStation()
@@ -1006,6 +1036,13 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
             button.alpha = if (button.isEnabled) 1f else .35f
             (button.parent as? View)?.isEnabled = button.isEnabled
         }
+    }
+
+    protected fun setEmptyLibraryHeaderMode(empty: Boolean) {
+        headerRestoreView?.visibility = if (empty) View.GONE else View.VISIBLE
+        headerTitleBrandView?.visibility = if (empty) View.VISIBLE else View.GONE
+        artVisibility?.visibility = if (empty) View.GONE else View.VISIBLE
+        artRefreshBoxView?.visibility = if (empty) View.GONE else View.VISIBLE
     }
 
     private fun renderArtworkActions(playback: MediaController?, session: PlaybackSessionState) {

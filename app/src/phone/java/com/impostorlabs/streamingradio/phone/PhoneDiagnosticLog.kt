@@ -72,8 +72,10 @@ internal object PhoneDiagnosticLog {
     fun record(tag: String, message: String) {
         val ts = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
         if (events.size >= MAX_EVENTS) events.removeFirst()
-        events.addLast(sanitize("$ts [$tag] $message").replace('\n', ' ').replace('\r', ' ')
-            .take(MAX_EVENT_CHARS))
+        val entry = sanitize("$ts [$tag] $message").replace('\n', ' ').replace('\r', ' ')
+            .take(MAX_EVENT_CHARS)
+        events.addLast(entry)
+        PhoneCastVerboseLog.log("Diag/$tag", message)
     }
 
     @Synchronized

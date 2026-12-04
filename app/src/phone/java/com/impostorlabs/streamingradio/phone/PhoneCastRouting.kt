@@ -80,7 +80,12 @@ class PhoneCastRouting private constructor(private val context: Context) {
     private var local: MediaController? = null
     private var lastVerifiedSessionRef: java.lang.ref.WeakReference<CastSession>? = null
     private val lastVerifiedMemberIds = linkedSetOf<String>()
+    private var lastVerboseSnapshotSig: String? = null
     private var localConnection: ListenableFuture<MediaController>? = null
+
+    init {
+        PhoneCastVerboseLog.init(context)
+    }
     private var localRetryScheduled = false
     private var localRetryDelayMs = 1_000L
     private val localRetry = Runnable {
@@ -120,7 +125,20 @@ class PhoneCastRouting private constructor(private val context: Context) {
         handoffLease = { PhoneCastHandoffLease.connect(context) },
         nowPlayingSnapshot = ::nowPlayingPayload,
         stationById = repo::findById,
-        isOnlineArtworkEnabled = { prefs.onlineArtworkEnabled }
+        isOnlineArtworkEnabled = { prefs.onlineArtworkEnabled },
+        fallbackStation = ::currentStationForDisplay,
+        prepareLocalForFormatProbe = { station ->
+            val ctrl = local
+            if (ctrl == null) null
+            else runCatching {
+                val parent = prefs.activeBrowseParent.ifBlank { StreamingRadioService.ROUTE_CATALOG }
+                val mediaId = RadioStation.scopedMediaId(station.sessionItemId, parent)
+                ctrl.playWhenReady = false
+                ctrl.setMediaItem(androidx.media3.common.MediaItem.Builder().setMediaId(mediaId).build())
+                ctrl.prepare()
+                mediaId
+            }.getOrNull()
+        }
     )
     private val native = PhoneCastNativeSession(
         context = context,
@@ -160,6 +178,59 @@ class PhoneCastRouting private constructor(private val context: Context) {
         val axDiscoveredCount: Int,
         val selectedAxId: String? = null
     )
+
+    internal data class CachedDiscoveredRoute(
+        val canonicalKey: String,
+        val id: String,
+        val name: String,
+        val kind: PhoneCastSpeakerState.SpeakerKind,
+        val subtitle: String?,
+        val aliases: Set<String>
+    )
+
+    private val discoveredRouteCache = linkedMapOf<String, CachedDiscoveredRoute>()
+    private val memberVolumeCache = mutableMapOf<String, Pair<Int, Int>>()
+    private var lastGroupPurgeRefreshMs = 0L
+    private var groupPurgeRefreshScheduled = false
+    private val groupPurgeRefreshRunnable = Runnable {
+        groupPurgeRefreshScheduled = false
+        if (dialogObserverCount > 0 || coordinatorActiveDiscovery) {
+            PhoneCastVerboseLog.log("Routing", "autoRefreshDiscovery reason=staticGroupsPurged")
+            refreshDiscovery()
+        }
+    }
+
+    internal fun rememberDiscoveredRoute(
+        id: String,
+        name: String,
+        kind: PhoneCastSpeakerState.SpeakerKind,
+        subtitle: String?,
+        aliases: Set<String>
+    ) {
+        if (id.isBlank() || name.isBlank()) return
+        if (id.endsWith("-groupRoute") || PhoneCastSpeakerState.isEphemeralDynamicGroupName(name)) return
+        val key = PhoneCastSpeakerState.canonicalKey(id)
+        if (key.isBlank()) return
+        val cleanName = if (kind == PhoneCastSpeakerState.SpeakerKind.SPEAKER) {
+            PhoneCastSpeakerState.cleanIndividualSpeakerName(name, discoveredRouteCache[key]?.name)
+        } else {
+            name.trim()
+        }
+        val prev = discoveredRouteCache[key]
+        discoveredRouteCache[key] = CachedDiscoveredRoute(
+            canonicalKey = key,
+            id = id,
+            name = cleanName,
+            kind = kind,
+            subtitle = subtitle?.takeIf { it.isNotBlank() } ?: prev?.subtitle,
+            aliases = PhoneCastSpeakerState.normalizedAliases(id, (prev?.aliases.orEmpty() + aliases))
+        )
+    }
+
+    internal fun cachedDiscoveredRoutes(): List<CachedDiscoveredRoute> = discoveredRouteCache.values.toList()
+
+    internal fun cachedMemberVolume(routeId: String): Pair<Int, Int>? =
+        memberVolumeCache[PhoneCastSpeakerState.canonicalKey(routeId)]
 
     private var dialogObserverCount = 0
     private var coordinatorActiveDiscovery = false
@@ -274,6 +345,10 @@ class PhoneCastRouting private constructor(private val context: Context) {
             override fun setActiveDiscoveryEnabled(enabled: Boolean) {
                 coordinatorActiveDiscovery = enabled
                 syncDiscoveryObservers()
+            }
+
+            override fun refreshDiscovery() {
+                this@PhoneCastRouting.refreshDiscovery()
             }
 
             override fun onStateChanged() {
@@ -436,6 +511,23 @@ class PhoneCastRouting private constructor(private val context: Context) {
         syncDiscoveryObservers()
     }
 
+    internal fun refreshDiscovery() {
+        runCatching {
+            val selector = CastContext.getSharedInstance(context).mergedSelector
+            if (selector != null) {
+                val router = MediaRouter.getInstance(context)
+                if (activeScanCallbackRegistered) {
+                    router.removeCallback(activeScanCallback)
+                }
+                router.addCallback(selector, activeScanCallback, MediaRouter.CALLBACK_FLAG_PERFORM_ACTIVE_SCAN)
+                activeScanCallbackRegistered = true
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            runCatching { (mr2Bridge as? SharedMr2Bridge)?.refreshDiscovery() }
+        }
+    }
+
     private fun syncDiscoveryObservers() {
         syncLocalController()
         val needDiscovery = dialogObserverCount > 0 || coordinatorActiveDiscovery
@@ -481,14 +573,20 @@ class PhoneCastRouting private constructor(private val context: Context) {
         val state = remote.mediaStatus?.playerState
         val owns = PhoneCastPolicy.ownsRemoteMedia(remote.mediaInfo?.customData?.optString("app")) ||
             controller.isOwnedRemoteMedia(remote)
+        val statusConfirmed = remote.mediaStatus != null ||
+            controller.isSessionStatusConfirmed(session, remote)
+        val statusFailed = controller.isSessionStatusFailed(session, remote)
+        val activeOwned = owns && state in listOf(
+            MediaStatus.PLAYER_STATE_PLAYING,
+            MediaStatus.PLAYER_STATE_PAUSED,
+            MediaStatus.PLAYER_STATE_BUFFERING,
+            MediaStatus.PLAYER_STATE_LOADING
+        )
+        val idleOwned = (owns && state == MediaStatus.PLAYER_STATE_IDLE) ||
+            (statusConfirmed && !statusFailed && remote.mediaInfo == null && !remote.hasMediaSession())
         session.takeIf {
             it.isConnected &&
-                state in listOf(
-                    MediaStatus.PLAYER_STATE_PLAYING,
-                    MediaStatus.PLAYER_STATE_PAUSED,
-                    MediaStatus.PLAYER_STATE_BUFFERING
-                ) &&
-                owns &&
+                (activeOwned || idleOwned) &&
                 it.volume.isFinite()
         }
     }.getOrNull()
@@ -573,7 +671,39 @@ class PhoneCastRouting private constructor(private val context: Context) {
             fallbackActiveName = deviceName,
             fallbackActiveId = deviceId
         )
-        return FullSpeakerSnapshot(
+        discoveredAx.forEach { rec ->
+            if (!PhoneCastSpeakerState.isEphemeralDynamicGroupRoute(rec)) {
+                rememberDiscoveredRoute(rec.id, rec.name, rec.kind, rec.subtitle, rec.aliases)
+            }
+        }
+        state.activeSpeakers.forEach { sp ->
+            if (sp.kind != PhoneCastSpeakerState.SpeakerKind.GROUP || !PhoneCastSpeakerState.isEphemeralDynamicGroupName(sp.name)) {
+                rememberDiscoveredRoute(sp.id, sp.name, sp.kind, sp.subtitle, sp.aliases)
+            }
+            val volMax = if (sp.writableAxRouteId != null && sp.writableVolumeMax > 0) sp.writableVolumeMax else sp.volumeMax
+            if (sp.volume != null && volMax > 0) {
+                memberVolumeCache[PhoneCastSpeakerState.canonicalKey(sp.id)] = sp.volume to volMax
+            }
+        }
+        state.addableSpeakers.forEach { avail ->
+            rememberDiscoveredRoute(avail.id, avail.name, avail.kind, avail.subtitle, avail.aliases)
+        }
+        state.switchableSpeakers.forEach { sw ->
+            rememberDiscoveredRoute(sw.id, sw.name, sw.kind, sw.subtitle, sw.aliases)
+        }
+        val cachedHasGroups = discoveredRouteCache.values.any { it.kind == PhoneCastSpeakerState.SpeakerKind.GROUP }
+        val liveHasGroups = discoveredAx.any {
+            it.kind == PhoneCastSpeakerState.SpeakerKind.GROUP && !PhoneCastSpeakerState.isEphemeralDynamicGroupRoute(it)
+        }
+        if (cachedHasGroups && !liveHasGroups && dialogObserverCount > 0 && !groupPurgeRefreshScheduled) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastGroupPurgeRefreshMs >= GROUP_PURGE_REFRESH_THROTTLE_MS) {
+                lastGroupPurgeRefreshMs = now
+                groupPurgeRefreshScheduled = true
+                mainHandler.postDelayed(groupPurgeRefreshRunnable, GROUP_PURGE_REFRESH_DELAY_MS)
+            }
+        }
+        val result = FullSpeakerSnapshot(
             owned = owned,
             session = session,
             controllerId = activeMr2ControllerId,
@@ -583,16 +713,41 @@ class PhoneCastRouting private constructor(private val context: Context) {
             axDiscoveredCount = discoveredAx.size,
             selectedAxId = selectedAxId
         )
+        val activeDesc = state.activeSpeakers.joinToString(",") {
+            "${it.name}(${PhoneCastSpeakerState.canonicalKey(it.id).take(8)},desel=${it.canDeselect},vol=${it.volume}/${it.volumeMax})"
+        }
+        val addableDesc = state.addableSpeakers.joinToString(",") {
+            "${it.name}(${PhoneCastSpeakerState.canonicalKey(it.id).take(8)})"
+        }
+        val switchDesc = state.switchableSpeakers.joinToString(",") {
+            "${it.name}[${it.kind.name.first()}]"
+        }
+        val sig = "owned=$owned dev=$deviceName(${deviceId?.take(8)}) ctrl=${activeMr2ControllerId?.takeLast(12)} " +
+            "axSel=${selectedAxId?.substringAfterLast(':')?.take(10)} " +
+            "active=[$activeDesc] addable=[$addableDesc] switch=[$switchDesc]"
+        if (sig != lastVerboseSnapshotSig) {
+            lastVerboseSnapshotSig = sig
+            PhoneCastVerboseLog.log("Snapshot", sig)
+        }
+        return result
     }
 
     internal fun selectVerifiedAxRoute(routeId: String): Boolean = runCatching {
         val router = MediaRouter.getInstance(context)
         val selector = CastContext.getSharedInstance(context).mergedSelector ?: return false
-        val matches = router.routes.filter {
-            !it.isDefault && it.isEnabled && it.matchesSelector(selector) && it.id == routeId
+        val targetKey = PhoneCastSpeakerState.canonicalKey(routeId)
+        val eligible = router.routes.filter {
+            !it.isDefault && it.isEnabled && it.matchesSelector(selector)
         }
-        val target = matches.singleOrNull() ?: return false
+        val exactMatches = eligible.filter { it.id == routeId }
+        val target = exactMatches.singleOrNull()
+            ?: eligible.filter { PhoneCastSpeakerState.canonicalKey(it.id) == targetKey }.singleOrNull()
+        if (target == null) {
+            refreshDiscovery()
+            return false
+        }
         PhoneDiagnosticLog.record("CastSpeakers", "switchTo=${PhoneDiagnosticLog.redactIdentity(target.id)}")
+        PhoneCastVerboseLog.log("Routing", "selectVerifiedAxRoute name='${target.name}' id=${target.id}")
         target.select()
         true
     }.getOrDefault(false)
@@ -755,6 +910,42 @@ class PhoneCastRouting private constructor(private val context: Context) {
     fun notification(): Notification = native.notification()
     internal fun nowPlayingSummary(): PhoneCastController.NowPlayingCastPayload? = nowPlayingPayload()
 
+    internal fun isLocalPlaying(): Boolean {
+        val player = local
+        if (player != null) {
+            return runCatching { player.playWhenReady || player.isPlaying }.getOrDefault(false)
+        }
+        return LivePlaybackHub.snapshot().playbackRequested
+    }
+
+    internal fun toggleLocalPlayback(): Boolean {
+        val player = local ?: return false
+        return runCatching {
+            if (player.playWhenReady || player.isPlaying) {
+                player.pause()
+                true
+            } else {
+                val stationId = player.currentMediaItem?.mediaId?.let(RadioStation::parseChannelId)
+                    ?: LivePlaybackHub.snapshot().activeChannelId
+                    ?: prefs.historyIds.firstOrNull()
+                    ?: repo.all().firstOrNull()?.channelId
+                    ?: return false
+                val target = repo.findById(stationId) ?: return false
+                val browseParent = prefs.activeBrowseParent.ifBlank { StreamingRadioService.ROUTE_CATALOG }
+                startLocalStationPlayback(target, player, browseParent)
+            }
+        }.getOrDefault(false)
+    }
+
+    internal fun currentStationForDisplay(): RadioStation? {
+        val id = controller.activeLoadedStationId()
+            ?: LivePlaybackHub.snapshot().activeChannelId
+            ?: local?.currentMediaItem?.mediaId?.let(RadioStation::parseChannelId)
+            ?: prefs.historyIds.firstOrNull()
+            ?: repo.all().firstOrNull()?.channelId
+        return id?.let(repo::findById)
+    }
+
     internal fun playLocallyFromCast(): Boolean {
         val targetStationId = displaySnapshot()?.stationId ?: controller.activeLoadedStationId()
         val targetStation = targetStationId?.let(repo::findById) ?: return false
@@ -815,6 +1006,12 @@ class PhoneCastRouting private constructor(private val context: Context) {
                     "onTransfer oldController=${PhoneDiagnosticLog.redactIdentity(oldController.id)} " +
                         "newController=${PhoneDiagnosticLog.redactIdentity(newController.id)} selected=$sel"
                 )
+                PhoneCastVerboseLog.log(
+                    "MR2",
+                    "onTransfer old=${oldController.id} new=${newController.id} " +
+                        "selected=[${newController.selectedRoutes.joinToString(",") { "${it.name}(${it.id.substringAfterLast(':').take(10)})" }}] " +
+                        "selectable=[${newController.selectableRoutes.joinToString(",") { "${it.name}(${it.id.substringAfterLast(':').take(10)})" }}]"
+                )
                 lastLoggedControllerSig = null
                 onChanged()
             }
@@ -824,6 +1021,7 @@ class PhoneCastRouting private constructor(private val context: Context) {
                     "MR2",
                     "onTransferFailure route=${PhoneDiagnosticLog.redactIdentity(requestedRoute.id)}"
                 )
+                PhoneCastVerboseLog.log("MR2", "onTransferFailure name='${requestedRoute.name}' id=${requestedRoute.id}")
                 onChanged()
             }
 
@@ -832,6 +1030,7 @@ class PhoneCastRouting private constructor(private val context: Context) {
                     "MR2",
                     "onStop stoppedController=${PhoneDiagnosticLog.redactIdentity(controller.id)}"
                 )
+                PhoneCastVerboseLog.log("MR2", "onStop controller=${controller.id}")
                 lastLoggedControllerSig = null
                 onChanged()
             }
@@ -850,6 +1049,13 @@ class PhoneCastRouting private constructor(private val context: Context) {
                 "$event controller=${PhoneDiagnosticLog.redactIdentity(ctrl.id)} selected=${PhoneDiagnosticLog.redactIdList(selIds)} " +
                     "deselectable=${PhoneDiagnosticLog.redactIdList(deselIds)} selectableCount=$selCount"
             )
+            PhoneCastVerboseLog.log(
+                "MR2",
+                "$event ctrl=${ctrl.id} " +
+                    "selected=[${ctrl.selectedRoutes.joinToString(",") { "${it.name}(${it.id.substringAfterLast(':').take(10)},vol=${it.volume}/${it.volumeMax})" }}] " +
+                    "deselectable=[${ctrl.deselectableRoutes.joinToString(",") { it.name.toString() }}] " +
+                    "selectable=[${ctrl.selectableRoutes.joinToString(",") { it.name.toString() }}]"
+            )
         }
 
         fun start() {
@@ -860,6 +1066,16 @@ class PhoneCastRouting private constructor(private val context: Context) {
             router.registerRouteCallback(executor, routeCallback, pref)
             router.registerControllerCallback(executor, controllerCallback)
             router.registerTransferCallback(executor, transferCallback)
+        }
+
+        fun refreshDiscovery() {
+            val features = listOf("com.google.android.gms.cast.CATEGORY_CAST/${PhoneCastOptionsProvider.RECEIVER_APPLICATION_ID}")
+            val passive = RouteDiscoveryPreference.Builder(features, false).build()
+            val active = RouteDiscoveryPreference.Builder(features, true).build()
+            runCatching {
+                router.registerRouteCallback(executor, routeCallback, passive)
+                router.registerRouteCallback(executor, routeCallback, active)
+            }
         }
 
         fun stop() {
@@ -922,6 +1138,10 @@ class PhoneCastRouting private constructor(private val context: Context) {
                     "MR2",
                     "selectRoute failed reason=controllerNotFound controller=${PhoneDiagnosticLog.redactIdentity(controllerId)} route=${PhoneDiagnosticLog.redactIdentity(routeId)}"
                 )
+                PhoneCastVerboseLog.log(
+                    "MR2",
+                    "addSpeaker FAIL controllerNotFound ctrl=$controllerId route=$routeId activeCtrls=${router.controllers.map { "${it.id}(rel=${it.isReleased})" }}"
+                )
                 return false
             }
             val matches = ctrl.selectableRoutes.filter {
@@ -936,11 +1156,20 @@ class PhoneCastRouting private constructor(private val context: Context) {
                     "selectRoute failed reason=${if (matches.isEmpty()) "notSelectable" else "ambiguous:${matches.size}"} " +
                         "controller=${PhoneDiagnosticLog.redactIdentity(controllerId)} route=${PhoneDiagnosticLog.redactIdentity(routeId)} selectableCount=${ctrl.selectableRoutes.size}"
                 )
+                PhoneCastVerboseLog.log(
+                    "MR2",
+                    "addSpeaker FAIL reason=${if (matches.isEmpty()) "notSelectable" else "ambiguous:${matches.size}"} " +
+                        "ctrl=$controllerId route=$routeId selectable=[${ctrl.selectableRoutes.joinToString(",") { "${it.name}(${it.id.substringAfterLast(':').take(10)})" }}]"
+                )
                 return false
             }
             PhoneDiagnosticLog.record(
                 "CastSpeakers",
                 "selectRoute=${PhoneDiagnosticLog.redactIdentity(target.id)} controller=${PhoneDiagnosticLog.redactIdentity(controllerId)} selectableCount=${ctrl.selectableRoutes.size}"
+            )
+            PhoneCastVerboseLog.log(
+                "MR2",
+                "addSpeaker CALL ctrl.selectRoute('${target.name}', ${target.id}) ctrl=$controllerId"
             )
             ctrl.selectRoute(target)
             return true
@@ -1000,6 +1229,8 @@ class PhoneCastRouting private constructor(private val context: Context) {
 
     companion object {
         private const val LISTENING_CHECKPOINT_MS = 60_000L
+        private const val GROUP_PURGE_REFRESH_DELAY_MS = 900L
+        private const val GROUP_PURGE_REFRESH_THROTTLE_MS = 5_000L
         private var instance: PhoneCastRouting? = null
         internal fun currentOrNull(): PhoneCastRouting? = instance
         fun get(context: Context): PhoneCastRouting = instance ?: PhoneCastRouting(context.applicationContext)

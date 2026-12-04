@@ -48,7 +48,9 @@ class PhoneCastController(
     private val stationById: (String) -> RadioStation? = { null },
     private val isOnlineArtworkEnabled: () -> Boolean = {
         activity.applicationContext?.let { AppPreferences(it).onlineArtworkEnabled } ?: false
-    }
+    },
+    private val fallbackStation: () -> RadioStation? = { null },
+    private val prepareLocalForFormatProbe: (RadioStation) -> String? = { null }
 ) {
     data class NowPlayingCastPayload(
         val stationId: String,
@@ -234,28 +236,34 @@ class PhoneCastController(
 
     private val castListener = object : Cast.Listener() {
         override fun onDeviceNameChanged() {
+            PhoneCastVerboseLog.log("CastSession", "Cast.Listener.onDeviceNameChanged device='${attachedSession?.castDevice?.friendlyName}' id=${attachedSession?.castDevice?.deviceId}")
             reconcileCurrentSession(ReconcileTrigger.DEVICE_OR_APP_CHANGED)
         }
         override fun onApplicationMetadataChanged(applicationMetadata: ApplicationMetadata?) {
+            PhoneCastVerboseLog.log("CastSession", "Cast.Listener.onApplicationMetadataChanged appId=${applicationMetadata?.applicationId} name='${applicationMetadata?.name}'")
             reconcileCurrentSession(ReconcileTrigger.DEVICE_OR_APP_CHANGED)
         }
         override fun onApplicationStatusChanged() {
+            PhoneCastVerboseLog.log("CastSession", "Cast.Listener.onApplicationStatusChanged status='${attachedSession?.applicationStatus}'")
             reconcileCurrentSession(ReconcileTrigger.APP_STATUS_CHANGED)
         }
     }
 
     private val transferCallback = object : SessionTransferCallback() {
         override fun onTransferring(transferType: Int) {
+            PhoneCastVerboseLog.log("CastSession", "SessionTransferCallback.onTransferring type=$transferType active=$active")
             if (!active) return
             captureCorrelatedTransition(allowResumeInitialLoad = true)
         }
 
         override fun onTransferred(transferType: Int, sessionState: SessionState) {
+            PhoneCastVerboseLog.log("CastSession", "SessionTransferCallback.onTransferred type=$transferType active=$active")
             if (!active) return
             reconcileCurrentSession(ReconcileTrigger.TRANSFER_COMPLETED)
         }
 
         override fun onTransferFailed(transferType: Int, reason: Int) {
+            PhoneCastVerboseLog.log("CastSession", "SessionTransferCallback.onTransferFailed type=$transferType reason=$reason active=$active")
             if (!active) return
             correlatedTransition = null
             recoveryLoadAllowedGeneration = null
@@ -269,12 +277,17 @@ class PhoneCastController(
     private val sessionListener = object : SessionManagerListener<CastSession> {
         override fun onSessionStarting(session: CastSession) {
             PhoneDiagnosticLog.record("Cast", "onSessionStarting device=${PhoneDiagnosticLog.redactIdentity(session.castDevice?.friendlyName)}")
+            PhoneCastVerboseLog.log("CastSession", "onSessionStarting device='${session.castDevice?.friendlyName}' devId=${session.castDevice?.deviceId}")
         }
 
         override fun onSessionStarted(session: CastSession, sessionId: String) {
             PhoneDiagnosticLog.record(
                 "Cast",
                 "onSessionStarted device=${PhoneDiagnosticLog.redactIdentity(session.castDevice?.friendlyName)} id=${PhoneDiagnosticLog.redactIdentity(sessionId)}"
+            )
+            PhoneCastVerboseLog.log(
+                "CastSession",
+                "onSessionStarted device='${session.castDevice?.friendlyName}' devId=${session.castDevice?.deviceId} sessionId=$sessionId token=${System.identityHashCode(session)}"
             )
             unmarkEndedSession(session)
             val planned = freshPlannedMigration()
@@ -315,15 +328,24 @@ class PhoneCastController(
 
         override fun onSessionEnded(session: CastSession, error: Int) {
             PhoneDiagnosticLog.record("Cast", "onSessionEnded device=${PhoneDiagnosticLog.redactIdentity(session.castDevice?.friendlyName)} error=$error")
+            PhoneCastVerboseLog.log(
+                "CastSession",
+                "onSessionEnded device='${session.castDevice?.friendlyName}' devId=${session.castDevice?.deviceId} error=$error token=${System.identityHashCode(session)}"
+            )
             endSession(session)
         }
 
         override fun onSessionResuming(session: CastSession, sessionId: String) {
             PhoneDiagnosticLog.record("Cast", "onSessionResuming id=${PhoneDiagnosticLog.redactIdentity(sessionId)}")
+            PhoneCastVerboseLog.log("CastSession", "onSessionResuming device='${session.castDevice?.friendlyName}' sessionId=$sessionId")
         }
 
         override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {
             PhoneDiagnosticLog.record("Cast", "onSessionResumed device=${PhoneDiagnosticLog.redactIdentity(session.castDevice?.friendlyName)} wasSuspended=$wasSuspended")
+            PhoneCastVerboseLog.log(
+                "CastSession",
+                "onSessionResumed device='${session.castDevice?.friendlyName}' devId=${session.castDevice?.deviceId} wasSuspended=$wasSuspended token=${System.identityHashCode(session)}"
+            )
             unmarkEndedSession(session)
             val planned = freshPlannedMigration()
             if (planned != null && session !== planned.sourceSession) {
@@ -372,6 +394,10 @@ class PhoneCastController(
 
         override fun onSessionSuspended(session: CastSession, reason: Int) {
             PhoneDiagnosticLog.record("Cast", "onSessionSuspended reason=$reason")
+            PhoneCastVerboseLog.log(
+                "CastSession",
+                "onSessionSuspended device='${session.castDevice?.friendlyName}' reason=$reason token=${System.identityHashCode(session)} active=$active"
+            )
             if (!active) return
             if (attachedSession != null && session !== attachedSession) return
             captureCorrelatedTransition(allowResumeInitialLoad = true)
@@ -814,7 +840,7 @@ class PhoneCastController(
         }
     }
 
-    fun onExplicitStationSelection(stationId: String) {
+    fun onExplicitStationSelection(stationId: String, wantPlay: Boolean = false) {
         cancelPlaybackCommand()
         intentEpoch += 1
         correlatedTransition = null
@@ -826,7 +852,10 @@ class PhoneCastController(
         explicitStationSelection = stationId
         explicitQueueTarget = null
         explicitQueueNavigationPending = false
-        ensureStatusAttemptForExplicitAction(requestedPlayState = null)
+        if (wantPlay) {
+            explicitPlayRequestedGeneration = attachmentGeneration
+        }
+        ensureStatusAttemptForExplicitAction(requestedPlayState = if (wantPlay) true else null)
         onPlaybackChanged()
     }
 
@@ -911,6 +940,27 @@ class PhoneCastController(
         val info = client.mediaInfo
         if (info != null && !isOwnedRemoteMedia(client, info)) return false
         return isCurrentActiveAttachment(client)
+    }
+
+    /**
+     * True when connected to our own Cast receiver session (even while idle/empty before the first
+     * station is loaded, or while initial receiver status is still resolving) and not blocked by
+     * foreign media. Routes explicit Play and station taps straight to Cast with zero local speaker bleed.
+     */
+    fun hasOwnableCastSession(): Boolean {
+        val client = remoteClient ?: return false
+        if (!active || !isCurrentActiveAttachment(client)) return false
+        if (attachedSession === userEndedSession) return false
+        if (statusResolvedGeneration != attachmentGeneration) {
+            if (currentStatusAttempt?.attachmentGeneration == attachmentGeneration) return true
+            return statusFailedGeneration == attachmentGeneration &&
+                mayLoadForSession &&
+                client.mediaInfo == null
+        }
+        val info = client.mediaInfo
+        val hasSession = runCatching { client.hasMediaSession() }.getOrDefault(false)
+        if ((info != null || hasSession) && !isOwnedRemoteMedia(client, info)) return false
+        return loadedUri != null || mayLoadForSession || failedUri != null
     }
 
     fun isRemotePlaying(): Boolean =
@@ -1091,10 +1141,21 @@ class PhoneCastController(
             onPlaybackChanged()
             return
         }
+        if (receiverLoadAwaitingFormat != null && loadedUri == null) {
+            if (desiredPlay) {
+                explicitPlayRequestedGeneration = attachmentGeneration
+                remoteShouldPlay = true
+            } else {
+                explicitPlayRequestedGeneration = null
+                remoteShouldPlay = false
+            }
+            onPlaybackChanged()
+            return
+        }
         val remoteInfo = client.mediaInfo
         if (remoteInfo != null && !isOwnedRemoteMedia(client, remoteInfo)) return
         if (loadedUri == null) {
-            if (desiredPlay && failedUri != null) {
+            if (desiredPlay && (failedUri != null || mayLoadForSession)) {
                 failedUri = null
                 mayLoadForSession = true
                 explicitPlayRequestedGeneration = attachmentGeneration
@@ -1133,6 +1194,7 @@ class PhoneCastController(
             val localNeedsExactItemRecovery = local.playWhenReady && matches
             if (unloaded || localNeedsExactItemRecovery) {
                 failedUri = null
+                explicitPlayRequestedGeneration = attachmentGeneration
                 loadCurrentStation(forceReload = true, explicitAction = true)
                 onPlaybackChanged()
                 return
@@ -1145,6 +1207,7 @@ class PhoneCastController(
     private fun ensureStatusAttemptForExplicitAction(requestedPlayState: Boolean?) {
         val client = remoteClient ?: return
         if (statusResolvedGeneration == attachmentGeneration) return
+        statusFailedGeneration = null
         val existing = currentStatusAttempt
         if (existing != null && existing.attachmentGeneration == attachmentGeneration) {
             existing.intentEpoch = intentEpoch
@@ -1273,6 +1336,16 @@ class PhoneCastController(
                 if (attempt != null && attempt.attachmentGeneration == statusGeneration) {
                     attempt.callbackObserved = true
                     if (attempt.resultSucceeded) resolveInitialReceiverStatus(client, attempt)
+                } else if (statusFailedGeneration == statusGeneration &&
+                    statusResolvedGeneration != statusGeneration &&
+                    mayLoadForSession
+                ) {
+                    statusFailedGeneration = null
+                    requestInitialReceiverStatus(
+                        client = client,
+                        generation = statusGeneration,
+                        authSource = LoadAuthSource.USER_SELECTED_RECEIVER
+                    )
                 }
                 if (statusResolvedGeneration == statusGeneration) {
                     val status = client.mediaStatus
@@ -1439,9 +1512,12 @@ class PhoneCastController(
         if (currentStatusAttempt?.attemptToken != attempt.attemptToken) return
         cancelStatusTimer?.invoke()
         cancelStatusTimer = null
-        val canRetry = attempt.retryCount < MAX_STATUS_RETRIES &&
-            attempt.authSource == LoadAuthSource.CORRELATED_TRANSITION &&
-            freshCorrelatedTransition()?.allowResumeInitialLoad == true
+        val canRetry = attempt.retryCount < MAX_STATUS_RETRIES && (
+            attempt.authSource == LoadAuthSource.USER_SELECTED_RECEIVER ||
+                attempt.authSource == LoadAuthSource.EXPLICIT_USER_ACTION ||
+                (attempt.authSource == LoadAuthSource.CORRELATED_TRANSITION &&
+                    freshCorrelatedTransition()?.allowResumeInitialLoad == true)
+            )
         if (canRetry) {
             val expectedGeneration = attempt.attachmentGeneration
             val expectedToken = attempt.attemptToken
@@ -1639,6 +1715,7 @@ class PhoneCastController(
             return
         }
         onLocalPlaybackChanged()
+        onPlaybackChanged()
     }
 
     private fun adoptOwnedRemoteMedia(client: RemoteMediaClient, generation: Int) {
@@ -1751,10 +1828,12 @@ class PhoneCastController(
                 recoveryLoadAllowedGeneration == attachmentGeneration &&
                 isCurrentActiveAttachment(client) && matchesPlannedTarget(attachedSession, it)
         }
+        val hasExplicitPlayGrant = explicitPlayRequestedGeneration == attachmentGeneration
         val local = localController()
         val localItem = local?.currentMediaItem
         val station: RadioStation
         val uri: String
+        var localMatchesStation = false
         if (plannedForLoad != null) {
             val resolvedStation = plannedForLoad.stationId?.let(stationById)
                 ?: currentStation()?.takeIf { plannedForLoad.stationId == null || it.channelId == plannedForLoad.stationId }
@@ -1765,20 +1844,28 @@ class PhoneCastController(
             station = resolvedStation
             uri = plannedForLoad.uri
         } else {
-            station = currentStation() ?: run {
-                PhoneDiagnosticLog.record("Cast", "loadSkip reason=noCurrentStation")
-                return
+            val explicitTarget = explicitAction || hasExplicitPlayGrant
+            station = currentStation()
+                ?: (if (explicitTarget) fallbackStation() else null)
+                ?: run {
+                    PhoneDiagnosticLog.record("Cast", "loadSkip reason=noCurrentStation")
+                    return
+                }
+            val itemStation = localItem?.mediaId?.let(RadioStation::parseChannelId)
+            localMatchesStation = local != null && localItem != null && itemStation == station.channelId
+            if (!localMatchesStation) {
+                if (!explicitTarget) {
+                    PhoneDiagnosticLog.record(
+                        "Cast",
+                        if (local == null || localItem == null) "loadSkip reason=noLocalItem hasLocal=${local != null}"
+                        else "loadSkip reason=stationMismatch"
+                    )
+                    return
+                }
+                uri = station.streamUri
+            } else {
+                uri = resolvedItemUri(localItem, station.channelId) ?: station.streamUri
             }
-            if (local == null || localItem == null) {
-                PhoneDiagnosticLog.record("Cast", "loadSkip reason=noLocalItem hasLocal=${local != null}")
-                return
-            }
-            val itemStation = localItem.mediaId.let(RadioStation::parseChannelId)
-            if (itemStation != station.channelId) {
-                PhoneDiagnosticLog.record("Cast", "loadSkip reason=stationMismatch")
-                return
-            }
-            uri = resolvedItemUri(localItem, station.channelId) ?: station.streamUri
         }
         if (failedUri == uri && !forceReload) return
         if (failedUri != null && failedUri != uri) failedUri = null
@@ -1792,7 +1879,8 @@ class PhoneCastController(
             requestedStationId = station.channelId
         )
         val hasInitialPickerGrant = initialLoadAllowedGeneration == attachmentGeneration
-        val isExplicitOrPickerLoad = forceReload || explicitAction || requestedChange || hasInitialPickerGrant
+        val isExplicitOrPickerLoad = forceReload || explicitAction || requestedChange ||
+            hasInitialPickerGrant || hasExplicitPlayGrant
         val matchingTransition = freshCorrelatedTransition()?.takeIf {
             it.intentEpoch == intentEpoch && it.uri == uri &&
                 (it.stationId == null || it.stationId == station.channelId)
@@ -1809,13 +1897,17 @@ class PhoneCastController(
         }
 
         val variantLabel = station.availableFeeds().firstOrNull { it.endpointUrl == uri }?.descriptor.orEmpty()
-        val selectedAudio = local?.currentTracks?.groups.orEmpty().firstNotNullOfOrNull { group ->
-            (0 until group.length).firstNotNullOfOrNull { index ->
-                group.getTrackFormat(index)
-                    .takeIf { group.isTrackSelected(index) && it.sampleMimeType?.startsWith("audio/") == true }
+        val selectedAudio = if (localMatchesStation) {
+            local?.currentTracks?.groups.orEmpty().firstNotNullOfOrNull { group ->
+                (0 until group.length).firstNotNullOfOrNull { index ->
+                    group.getTrackFormat(index)
+                        .takeIf { group.isTrackSelected(index) && it.sampleMimeType?.startsWith("audio/") == true }
+                }
             }
-        }
-        val measuredCodec = if (selectedAudio == null && local?.playbackState == Player.STATE_READY) {
+        } else null
+        val measuredCodec = if (selectedAudio == null && localMatchesStation &&
+            (local?.playbackState == Player.STATE_READY || local?.playbackState == Player.STATE_BUFFERING)
+        ) {
             com.impostorlabs.streamingradio.playback.LivePlaybackHub.snapshot()
                 .takeIf { it.activeChannelId == station.channelId }
                 ?.audioSpecs?.formatName
@@ -1827,31 +1919,50 @@ class PhoneCastController(
         )
         val ambiguousLiveFlac = contentType == "audio/flac" && selectedAudio == null &&
             !uri.substringBefore('?').lowercase(java.util.Locale.ROOT).endsWith(".flac")
-        if ((contentType == null || ambiguousLiveFlac) && selectedAudio == null &&
-            local != null && localItem != null &&
-            local.playerError == null && local.playbackState != Player.STATE_ENDED
-        ) {
-            if (receiverLoadUri != null) {
-                receiverLoadLease?.close()
-                receiverLoadLease = null
-                receiverLoadUri = null
-                receiverLoadStationId = null
-                cancelPlaybackCommand()
-                cancelStopTimer?.invoke()
-                cancelStopTimer = null
-                requestGeneration += 1
+        if ((contentType == null || ambiguousLiveFlac) && selectedAudio == null && local != null) {
+            val canProbeExistingLocal = localMatchesStation && localItem != null &&
+                local.playerError == null && local.playbackState != Player.STATE_ENDED
+            if (canProbeExistingLocal) {
+                if (receiverLoadUri != null) {
+                    receiverLoadLease?.close()
+                    receiverLoadLease = null
+                    receiverLoadUri = null
+                    receiverLoadStationId = null
+                    cancelPlaybackCommand()
+                    cancelStopTimer?.invoke()
+                    cancelStopTimer = null
+                    requestGeneration += 1
+                }
+                if (local.playbackState == Player.STATE_IDLE) local.prepare()
+                receiverLoadAwaitingFormat = PlaybackTarget(
+                    localItem!!.mediaId,
+                    resolvedItemUri(localItem, station.channelId)
+                )
+                PhoneDiagnosticLog.record(
+                    "Cast",
+                    "loadWaitFormat state=${local.playbackState} codec=$measuredCodec"
+                )
+                onPlaybackChanged()
+                return
+            } else if (explicitAction || hasExplicitPlayGrant) {
+                val probedMediaId = prepareLocalForFormatProbe(station)
+                if (!probedMediaId.isNullOrBlank()) {
+                    if (receiverLoadUri != null) {
+                        receiverLoadLease?.close()
+                        receiverLoadLease = null
+                        receiverLoadUri = null
+                        receiverLoadStationId = null
+                        cancelPlaybackCommand()
+                        cancelStopTimer?.invoke()
+                        cancelStopTimer = null
+                        requestGeneration += 1
+                    }
+                    receiverLoadAwaitingFormat = PlaybackTarget(probedMediaId, uri)
+                    PhoneDiagnosticLog.record("Cast", "loadWaitFormat silentProbe=true")
+                    onPlaybackChanged()
+                    return
+                }
             }
-            if (local.playbackState == Player.STATE_IDLE) local.prepare()
-            receiverLoadAwaitingFormat = PlaybackTarget(
-                localItem.mediaId,
-                resolvedItemUri(localItem, station.channelId)
-            )
-            PhoneDiagnosticLog.record(
-                "Cast",
-                "loadWaitFormat state=${local.playbackState} codec=$measuredCodec"
-            )
-            onPlaybackChanged()
-            return
         }
         receiverLoadAwaitingFormat = null
         if (contentType == null) {
@@ -2057,6 +2168,23 @@ class PhoneCastController(
                         migrationPlaybackTarget = false
                         migrationPlaybackCommandInFlight = false
                         reconcileMigrationPlayback(client)
+                    }
+                } else if (explicitPlay && (current == null || currentStationId == null)) {
+                    val shouldPlay = shouldPlayAfterLoad(false)
+                    remoteShouldPlay = shouldPlay
+                    val localPaused = pauseLocalBeforeRemotePlay(localPauseConfirmedByLease = false)
+                    if (token != requestGeneration || remoteClient !== client ||
+                        intentEpoch != receiverLoadIntentEpoch
+                    ) return@setResultCallback
+                    if (!localPaused) {
+                        loadCommitted = false
+                        loadedUri = null
+                        loadedStationId = null
+                        failedUri = uri
+                        remoteShouldPlay = false
+                    } else if (shouldPlay) {
+                        receiverPlayPending = true
+                        issuePlaybackCommand(client, attachmentGeneration, wantPlay = true)
                     }
                 } else if (current != null && currentStationId != null && currentStationId != station.channelId) {
                     commitOwnerToken(loadSession, station.channelId, candidateOwnerToken)
@@ -2424,7 +2552,7 @@ class PhoneCastController(
         const val STATUS_RETRY_DELAY_MS = 1_000L
         const val STATUS_WATCHDOG_MS = 2_500L
         const val STATUS_REQUEST_TIMEOUT_MS = 5_000L
-        const val MAX_STATUS_RETRIES = 1
+        const val MAX_STATUS_RETRIES = 2
         const val PLAYBACK_COMMAND_TIMEOUT_MS = 12_000L
         const val METADATA_SEND_TIMEOUT_MS = 5_000L
         private const val MAX_ENDED_SESSION_HISTORY = 16

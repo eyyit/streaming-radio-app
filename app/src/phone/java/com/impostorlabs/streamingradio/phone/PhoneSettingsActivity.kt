@@ -107,6 +107,24 @@ class PhoneSettingsActivity : AppCompatActivity() {
             startActivity(android.content.Intent(this, PhonePlaylistCatalogActivity::class.java))
         }
         content.addView(PhoneUi.divider(this))
+        addPreferenceRowWithSummary(
+            parent = content,
+            label = R.string.phone_settings_quick_guide,
+            summary = R.string.phone_settings_quick_guide_summary,
+            rowTag = "phone_settings_quick_guide_row"
+        ) {
+            PhoneHelpWalkthrough.requestReplay(this)
+            startActivity(
+                android.content.Intent(this, PhoneLibraryActivity::class.java).apply {
+                    addFlags(
+                        android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    )
+                }
+            )
+            finish()
+        }
+        content.addView(PhoneUi.divider(this))
         addPreferenceRow(content, R.string.privacy_policy) {
             showPrivacyPolicy()
         }
@@ -156,6 +174,38 @@ class PhoneSettingsActivity : AppCompatActivity() {
             })
         }
         row.addView(PhoneUi.text(this, getString(label), 16f))
+        parent.addView(row)
+    }
+
+    private fun addPreferenceRowWithSummary(
+        parent: LinearLayout,
+        label: Int,
+        summary: Int,
+        rowTag: String? = null,
+        action: () -> Unit
+    ) {
+        val row = PhoneUi.row(this).apply {
+            tag = rowTag
+            minimumHeight = dp(56)
+            setPadding(0, dp(8), 0, dp(8))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { action() }
+            ViewCompat.setAccessibilityDelegate(this, object : AccessibilityDelegateCompat() {
+                override fun onInitializeAccessibilityNodeInfo(
+                    host: View,
+                    info: AccessibilityNodeInfoCompat
+                ) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = Button::class.java.name
+                }
+            })
+        }
+        val labels = PhoneUi.column(this).apply {
+            addView(PhoneUi.text(this@PhoneSettingsActivity, getString(label), 16f))
+            addView(PhoneUi.text(this@PhoneSettingsActivity, getString(summary), 12f, muted = true))
+        }
+        row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
         parent.addView(row)
     }
 

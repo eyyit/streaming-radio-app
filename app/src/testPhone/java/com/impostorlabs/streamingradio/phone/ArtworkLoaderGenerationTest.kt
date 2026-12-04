@@ -319,6 +319,96 @@ class ArtworkLoaderGenerationTest {
         assertTrue("Adaptive launcher icon must declare a <monochrome> layer", hasMonochrome)
     }
 
+    @Test fun framedArtworkDrawablePreservesBitmapDrawableAndEdgeMatchesSmallOrWideLogos() {
+        val res = RuntimeEnvironment.getApplication().resources
+
+        // 1. Wide banner logo (e.g. NTS 1 / Kiosk Radio 200x60) frames with edge-matched backdrop.
+        val wide = android.graphics.Bitmap.createBitmap(200, 60, android.graphics.Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.rgb(20, 30, 120))
+        }
+        val wideDrawable = com.impostorlabs.streamingradio.ui.FramedArtworkDrawable(res, wide)
+        val asDrawable: android.graphics.drawable.Drawable = wideDrawable
+        assertTrue(asDrawable is android.graphics.drawable.BitmapDrawable)
+        assertSame(wide, wideDrawable.bitmap)
+        assertEquals(-1, wideDrawable.intrinsicWidth)
+        assertEquals(-1, wideDrawable.intrinsicHeight)
+        assertTrue("Wide banner logo must use edge-matched framing", wideDrawable.shouldFrameForBoundsForTest(120, 120))
+        assertEquals(android.graphics.Color.rgb(20, 30, 120), wideDrawable.backdropColorForTest)
+
+        // 2. Full-bleed large square cover (512x512 opaque) fills edge-to-edge without extra framing.
+        val square = android.graphics.Bitmap.createBitmap(512, 512, android.graphics.Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.rgb(25, 25, 25))
+        }
+        val squareDrawable = com.impostorlabs.streamingradio.ui.FramedArtworkDrawable(res, square)
+        assertTrue(
+            "Full-bleed opaque 512x512 square cover must draw edge-to-edge",
+            !squareDrawable.shouldFrameForBoundsForTest(400, 400)
+        )
+
+        // 3. Small transparent-edge logo (48x48) frames cleanly in hero square with opaque stage color.
+        val small = android.graphics.Bitmap.createBitmap(48, 48, android.graphics.Bitmap.Config.ARGB_8888)
+        small.eraseColor(android.graphics.Color.TRANSPARENT)
+        for (x in 16..32) {
+            for (y in 16..32) {
+                small.setPixel(x, y, android.graphics.Color.rgb(210, 40, 40))
+            }
+        }
+        val smallDrawable = com.impostorlabs.streamingradio.ui.FramedArtworkDrawable(res, small)
+        assertTrue("Small transparent-edge logo must frame cleanly", smallDrawable.shouldFrameForBoundsForTest(300, 300))
+        assertEquals("Stage backdrop must be opaque", 255, android.graphics.Color.alpha(smallDrawable.backdropColorForTest))
+
+        val drawTarget = android.graphics.Bitmap.createBitmap(120, 120, android.graphics.Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = android.graphics.Canvas(drawTarget)
+            wideDrawable.setBounds(0, 0, 120, 120)
+            wideDrawable.draw(canvas)
+            squareDrawable.setBounds(0, 0, 120, 120)
+            squareDrawable.draw(canvas)
+            smallDrawable.setBounds(0, 0, 120, 120)
+            smallDrawable.draw(canvas)
+        } finally {
+            drawTarget.recycle()
+            wide.recycle()
+            square.recycle()
+            small.recycle()
+        }
+    }
+
+    @Test fun crossfadeArtworkDrawableDissolvesOverPreviousWithoutBlankFlashAndUnwraps() {
+        val host = Robolectric.buildActivity(ComponentActivity::class.java)
+        val activity = host.create().start().resume().visible().get()
+        val view = ImageView(activity)
+        activity.setContentView(view)
+        val first = PhoneStationArtwork("Alpha Radio")
+        val second = PhoneStationArtwork("Beta Radio")
+        try {
+            view.setImageDrawable(first)
+            com.impostorlabs.streamingradio.ui.CrossfadeArtworkDrawable.transition(
+                target = view,
+                next = second,
+                durationMs = 380L
+            )
+            assertTrue(
+                "Animated transition must wrap previous + target in CrossfadeArtworkDrawable",
+                view.drawable is com.impostorlabs.streamingradio.ui.CrossfadeArtworkDrawable
+            )
+            assertEquals("View alpha must never be zeroed during dissolve", 1f, view.alpha, 0.001f)
+            assertSame(
+                "unwrap() must expose the target drawable immediately for same-image checks",
+                second,
+                com.impostorlabs.streamingradio.ui.CrossfadeArtworkDrawable.unwrap(view.drawable)
+            )
+            com.impostorlabs.streamingradio.ui.CrossfadeArtworkDrawable.finishOn(view)
+            assertSame(
+                "finishOn() must unwrap directly to the target drawable",
+                second,
+                view.drawable
+            )
+        } finally {
+            host.pause().stop().destroy()
+        }
+    }
+
     private fun awaitCondition(predicate: () -> Boolean) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
         while (!predicate() && System.nanoTime() < deadline) {

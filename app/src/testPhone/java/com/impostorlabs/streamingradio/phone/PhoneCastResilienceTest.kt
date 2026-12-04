@@ -1859,4 +1859,191 @@ class PhoneCastResilienceTest {
             assertTrue(rig.controller.isCasting())
         }
     }
+
+    @Test
+    fun idleConnectedCastGroupPlayLoadsFallbackStationAndPlaysWithZeroPhoneAudio() {
+        val rap = station("rap", "https://radio.test/rap.mp3")
+        val rig = Rig(
+            station = rap,
+            localPlaying = false,
+            fallbackStation = { rap }
+        )
+        rig.emptyLocalQueue()
+        val client = rig.remoteClient(initiallyPlaying = false)
+        val session = rig.session(client)
+        val load = rig.loadResult(client)
+        `when`(rig.manager.currentCastSession).thenReturn(session)
+        rig.start()
+        rig.listener().onSessionStarted(session, "group-picked")
+        rig.confirmEmptyReceiver(client)
+
+        // Connected to idle speaker group while paused: hasOwnableCastSession() must be true!
+        assertFalse(rig.controller.isCasting())
+        assertTrue(
+            "Idle connected ownable Cast group must expose hasOwnableCastSession() so Play routes to Cast",
+            rig.controller.hasOwnableCastSession()
+        )
+        verify(client, never()).load(Mockito.any(MediaLoadRequestData::class.java))
+
+        // Pressing Play (from Cast dialog or main dock) loads fallback station & starts Cast playback!
+        rig.controller.toggleRemotePlayback()
+        assertEquals("https://radio.test/rap.mp3", rig.loadRequest(client).mediaInfo!!.contentId)
+        rig.completeLoad(load, success = true)
+
+        assertTrue(rig.controller.isCasting())
+        assertTrue(rig.remoteIsPlaying(client))
+        verify(client).play()
+        verify(rig.player, never()).play()
+        assertFalse("Local phone speaker must never play when starting idle Cast group", rig.phonePlaying)
+    }
+
+    @Test
+    fun idleConnectedCastGroupExtensionlessStreamProbesSilentlyAndPlaysOnCast() {
+        val rap = station("rap-opaque", "https://radio.test/live/rap")
+        var probedStationId: String? = null
+        lateinit var rig: Rig
+        rig = Rig(
+            station = rap,
+            localPlaying = false,
+            fallbackStation = { rap },
+            prepareLocalForFormatProbe = { st ->
+                probedStationId = st.channelId
+                rig.select(st)
+                `when`(rig.player.playbackState).thenReturn(androidx.media3.common.Player.STATE_BUFFERING)
+                st.sessionItemId
+            }
+        )
+        rig.emptyLocalQueue()
+        val client = rig.remoteClient(initiallyPlaying = false)
+        val session = rig.session(client)
+        val load = rig.loadResult(client)
+        `when`(rig.manager.currentCastSession).thenReturn(session)
+        rig.start()
+        rig.listener().onSessionStarted(session, "group-picked")
+        rig.confirmEmptyReceiver(client)
+
+        try {
+            com.impostorlabs.streamingradio.playback.LivePlaybackHub.dispatch(
+                com.impostorlabs.streamingradio.playback.PlaybackSignal.ClearAll
+            )
+            // Pressing Play triggers silent local header probe (no local play()!)
+            rig.controller.toggleRemotePlayback()
+            assertEquals("rap-opaque", probedStationId)
+            verify(rig.player, never()).play()
+            verify(client, never()).load(Mockito.any(MediaLoadRequestData::class.java))
+
+            // Once ExoPlayer decodes the AAC format header, Cast auto-loads and plays!
+            com.impostorlabs.streamingradio.playback.LivePlaybackHub.dispatch(
+                com.impostorlabs.streamingradio.playback.PlaybackSignal.ChannelSelected("rap-opaque")
+            )
+            com.impostorlabs.streamingradio.playback.LivePlaybackHub.dispatch(
+                com.impostorlabs.streamingradio.playback.PlaybackSignal.AudioSpecsUpdated(
+                    com.impostorlabs.streamingradio.playback.DecodedAudioSpecs(
+                        channels = 2,
+                        sampleRateHz = 44100,
+                        bitrateKbps = 128,
+                        formatName = "AAC"
+                    )
+                )
+            )
+            rig.controller.onLocalPlaybackChanged()
+
+            assertEquals("https://radio.test/live/rap", rig.loadRequest(client).mediaInfo!!.contentId)
+            assertEquals("audio/aac", rig.loadRequest(client).mediaInfo!!.contentType)
+            rig.completeLoad(load, success = true)
+            assertTrue(rig.controller.isCasting())
+            assertTrue(rig.remoteIsPlaying(client))
+            verify(client).play()
+            verify(rig.player, never()).play()
+            assertFalse("Local phone speaker must stay silent throughout extensionless Cast probe", rig.phonePlaying)
+        } finally {
+            com.impostorlabs.streamingradio.playback.LivePlaybackHub.dispatch(
+                com.impostorlabs.streamingradio.playback.PlaybackSignal.ClearAll
+            )
+        }
+    }
+
+    @Test
+    fun userSelectedCastReceiverRetriesTransientStatusFailureAndAllowsPlayWithoutPhoneAudio() {
+        val rap = station("rap", "https://radio.test/rap.mp3")
+        val rig = Rig(
+            station = rap,
+            localPlaying = false,
+            fallbackStation = { rap }
+        )
+        rig.emptyLocalQueue()
+        val client = rig.remoteClient(initiallyPlaying = false)
+        val session = rig.session(client)
+        val load = rig.loadResult(client)
+        `when`(rig.manager.currentCastSession).thenReturn(session)
+        rig.start()
+        rig.listener().onSessionStarted(session, "group-picked")
+
+        // First status check fails transiently while Cast receiver boots.
+        rig.completeStatusResultOnly(client, success = false, index = 0)
+        assertTrue(
+            "User-selected Cast session must stay ownable during automatic status retry",
+            rig.controller.hasOwnableCastSession()
+        )
+        assertFalse(rig.controller.isSessionStatusFailed(session, client))
+
+        // User taps Play while retry is pending; retry succeeds as empty receiver -> loads & plays on Cast!
+        rig.controller.toggleRemotePlayback()
+        rig.advanceTimeAndRunDueTasks(PhoneCastController.STATUS_RETRY_DELAY_MS)
+        `when`(client.mediaInfo).thenReturn(null)
+        `when`(client.mediaStatus).thenReturn(null)
+        rig.completeStatus(client, success = true, hasMediaSession = false, index = 1)
+
+        assertEquals("https://radio.test/rap.mp3", rig.loadRequest(client).mediaInfo!!.contentId)
+        rig.completeLoad(load, success = true)
+        assertTrue(rig.controller.isCasting())
+        assertTrue(rig.remoteIsPlaying(client))
+        verify(client).play()
+        verify(rig.player, never()).play()
+        assertFalse(rig.phonePlaying)
+    }
+
+    @Test
+    fun userSelectedCastReceiverRecoversFromExhaustedStatusFailureOnExplicitPlayTap() {
+        val rap = station("rap", "https://radio.test/rap.mp3")
+        val rig = Rig(
+            station = rap,
+            localPlaying = false,
+            fallbackStation = { rap }
+        )
+        rig.emptyLocalQueue()
+        val client = rig.remoteClient(initiallyPlaying = false)
+        val session = rig.session(client)
+        val load = rig.loadResult(client)
+        `when`(rig.manager.currentCastSession).thenReturn(session)
+        rig.start()
+        rig.listener().onSessionStarted(session, "group-picked")
+
+        // Exhaust all initial status retries (0, 1, 2).
+        rig.completeStatusResultOnly(client, success = false, index = 0)
+        rig.advanceTimeAndRunDueTasks(PhoneCastController.STATUS_RETRY_DELAY_MS)
+        rig.completeStatusResultOnly(client, success = false, index = 1)
+        rig.advanceTimeAndRunDueTasks(PhoneCastController.STATUS_RETRY_DELAY_MS)
+        rig.completeStatusResultOnly(client, success = false, index = 2)
+
+        assertTrue(rig.controller.isSessionStatusFailed(session, client))
+        assertTrue(
+            "User-selected session with no foreign media must still let explicit Play recover instead of playing on phone",
+            rig.controller.hasOwnableCastSession()
+        )
+
+        // Tapping Play clears statusFailedGeneration, re-requests status, and plays on Cast!
+        rig.controller.toggleRemotePlayback()
+        assertFalse(rig.controller.isSessionStatusFailed(session, client))
+        `when`(client.mediaInfo).thenReturn(null)
+        `when`(client.mediaStatus).thenReturn(null)
+        rig.completeStatus(client, success = true, hasMediaSession = false, index = 3)
+        rig.completeLoad(load, success = true)
+
+        assertTrue(rig.controller.isCasting())
+        assertTrue(rig.remoteIsPlaying(client))
+        verify(client).play()
+        verify(rig.player, never()).play()
+        assertFalse(rig.phonePlaying)
+    }
 }

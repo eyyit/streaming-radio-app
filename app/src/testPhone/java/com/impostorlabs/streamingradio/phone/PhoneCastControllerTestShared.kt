@@ -38,7 +38,9 @@ import java.util.IdentityHashMap
         station: RadioStation,
         localPlaying: Boolean = false,
         durable: Boolean = false,
-        onlineArtworkEnabled: Boolean = true
+        onlineArtworkEnabled: Boolean = true,
+        fallbackStation: () -> RadioStation? = { null },
+        prepareLocalForFormatProbe: (RadioStation) -> String? = { null }
     ) {
         val player: MediaController = mock()
         val durablePlayer: MediaController = mock()
@@ -62,6 +64,8 @@ import java.util.IdentityHashMap
             activity = mock<Activity>(),
             localController = { player.takeIf { localConnectionAvailable } },
             currentStation = { activeStation.takeIf { localConnectionAvailable } },
+            fallbackStation = fallbackStation,
+            prepareLocalForFormatProbe = prepareLocalForFormatProbe,
             onMessage = messages::add,
             onPlaybackChanged = {},
             handoffLease = {

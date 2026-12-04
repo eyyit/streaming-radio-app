@@ -69,7 +69,7 @@ import kotlinx.coroutines.withContext
 /** Loads artwork on the artwork worker and delivers it to the current view binding. */
 object BitmapArtworkLoader {
     private const val MEMORY_BUDGET = 16 * 1024 * 1024
-    private const val TRANSITION_DURATION_MS = 180L
+    private const val TRANSITION_DURATION_MS = CrossfadeArtworkDrawable.DEFAULT_DURATION_MS
     private const val NETWORK_TIMEOUT_MS = 8000
     private const val MAX_REDIRECTS = 5
     private const val CANCELLATION_POLL_MS = 10L
@@ -157,7 +157,7 @@ object BitmapArtworkLoader {
     fun cachedImage(context: Context, uri: Uri?): Drawable? {
         if (uri == null || !mayRead(context, uri)) return null
         val image = rememberedBitmap(uri) ?: return null
-        return BitmapDrawable(context.resources, image)
+        return FramedArtworkDrawable(context.resources, image)
     }
 
     fun hasCachedImage(uri: Uri?): Boolean =
@@ -871,7 +871,7 @@ object BitmapArtworkLoader {
             try {
                 val image = resolveBitmap(context, uri, maxEdgePx, cacheInMemory)
                     ?: return@withContext null
-                BitmapDrawable(context.resources, image)
+                FramedArtworkDrawable(context.resources, image)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -986,7 +986,7 @@ object BitmapArtworkLoader {
                 return
             }
 
-            val currentDrawable = target.drawable
+            val currentDrawable = CrossfadeArtworkDrawable.unwrap(target.drawable)
             val sameDisplayed = previous != null &&
                 previous.signature == signature &&
                 previous.completed &&
@@ -1006,28 +1006,35 @@ object BitmapArtworkLoader {
                 placeholderResource(context, request.placeholderResId)
             val primary = cachedImage(context, request.primary)
             if (primary != null) {
-                if (!sameDisplayed) resetPresentation(target)
                 deliverImmediately(target, binding, primary, request, suppliedImage = true)
                 return
             }
 
             val fallback = cachedImage(context, request.fallback)
             if (request.primary == null && fallback != null) {
-                if (!sameDisplayed) resetPresentation(target)
                 deliverImmediately(target, binding, fallback, request, suppliedImage = true)
                 return
             }
             if (request.primary == null && request.fallback == null) {
-                resetPresentation(target)
                 deliverImmediately(target, binding, placeholder, request, suppliedImage = false)
                 return
             }
 
             val retainDisplayed = sameDisplayed
             if (!retainDisplayed) {
-                resetPresentation(target)
                 if (request.showFallbackWhileLoading || target.drawable == null) {
-                    target.setImageDrawable(fallback ?: placeholder)
+                    val interim = fallback ?: placeholder
+                    if (interim != null && !representsSameImage(target.drawable, interim)) {
+                        if (request.animate && target.drawable != null && target.isAttachedToWindow) {
+                            display(target, interim, animate = true, slideDirection = 0)
+                        } else {
+                            resetPresentation(target)
+                            target.setImageDrawable(interim)
+                        }
+                    } else if (interim == null) {
+                        resetPresentation(target)
+                        target.setImageDrawable(null)
+                    }
                 }
             }
 
@@ -1051,7 +1058,7 @@ object BitmapArtworkLoader {
                 display(
                     target,
                     delivered,
-                    request.animate && image != null && !representsSameImage(target.drawable, image),
+                    request.animate && delivered != null && !representsSameImage(target.drawable, delivered),
                     request.slideDirection
                 )
                 binding.completed = true
@@ -1074,7 +1081,12 @@ object BitmapArtworkLoader {
             suppliedImage: Boolean
         ) {
             if (!representsSameImage(target.drawable, image)) {
-                target.setImageDrawable(image)
+                if (request.animate && image != null && target.drawable != null && target.isAttachedToWindow) {
+                    display(target, image, animate = true, slideDirection = request.slideDirection)
+                } else {
+                    resetPresentation(target)
+                    target.setImageDrawable(image)
+                }
             }
             binding.completed = true
             binding.suppliedImage = suppliedImage
@@ -1105,7 +1117,7 @@ object BitmapArtworkLoader {
                     } else {
                         val bitmap = result.bitmap ?: return@withContext null
                         ResolvedDrawable(
-                            BitmapDrawable(context.resources, bitmap),
+                            FramedArtworkDrawable(context.resources, bitmap),
                             result.digest,
                             fromMutable = mutable
                         )
@@ -1149,6 +1161,7 @@ object BitmapArtworkLoader {
     }
 
     private fun resetPresentation(target: ImageView) {
+        CrossfadeArtworkDrawable.cancelOn(target)
         target.animate().cancel()
         target.clearAnimation()
         target.alpha = 1f
@@ -1156,9 +1169,11 @@ object BitmapArtworkLoader {
     }
 
     private fun representsSameImage(previous: Drawable?, next: Drawable?): Boolean {
-        if (previous === next) return true
-        return previous is BitmapDrawable && next is BitmapDrawable &&
-            previous.bitmap === next.bitmap
+        val prev = CrossfadeArtworkDrawable.unwrap(previous)
+        val curr = CrossfadeArtworkDrawable.unwrap(next)
+        if (prev === curr) return true
+        return prev is BitmapDrawable && curr is BitmapDrawable &&
+            prev.bitmap === curr.bitmap
     }
 
     private fun display(
@@ -1168,22 +1183,27 @@ object BitmapArtworkLoader {
         slideDirection: Int
     ) {
         if (representsSameImage(target.drawable, image)) return
-        resetPresentation(target)
-        target.setImageDrawable(image)
-        if (!animate || image == null || !target.isAttachedToWindow) return
-
-        target.alpha = 0f
+        if (!animate || image == null || !target.isAttachedToWindow) {
+            resetPresentation(target)
+            target.setImageDrawable(image)
+            return
+        }
+        target.animate().cancel()
+        target.clearAnimation()
+        target.alpha = 1f
+        CrossfadeArtworkDrawable.transition(target, image, TRANSITION_DURATION_MS)
         if (slideDirection != 0) {
             val offset = maxOf(
                 target.width * 0.08f,
                 target.resources.displayMetrics.density * 24f
             )
             target.translationX = if (slideDirection > 0) offset else -offset
+            target.animate()
+                .translationX(0f)
+                .setDuration(TRANSITION_DURATION_MS)
+                .start()
+        } else {
+            target.translationX = 0f
         }
-        target.animate()
-            .alpha(1f)
-            .translationX(0f)
-            .setDuration(TRANSITION_DURATION_MS)
-            .start()
     }
 }

@@ -2,20 +2,28 @@ package com.impostorlabs.streamingradio.phone
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Parcelable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.*
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.core.view.AccessibilityDelegateCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.util.UnstableApi
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -43,6 +51,9 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
     private val libraryPositions = mutableMapOf<String, Parcelable?>()
 
     private lateinit var libraryUtilities: View
+    private var libraryPortraitSummary: View? = null
+    private lateinit var libraryControlsContainer: LinearLayout
+    private lateinit var libraryEmptyWelcomeContainer: ScrollView
     private lateinit var libraryArtwork: PhoneCarouselArtwork
     private lateinit var libraryTrackTitle: TextView
     private lateinit var libraryTrackArtist: TextView
@@ -65,11 +76,22 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
     private var deferredFollowCenter = false
     private var deferredFollowStationId: String? = null
     private var deferredPostMotionWork = false
+    private var notificationPermissionPending = false
+    private var helpWalkthroughPending = false
+    private var helpWalkthroughOverlay: PhoneHelpWalkthroughOverlay? = null
     private val libraryNotificationPermission =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            notificationPermissionPending = false
+            scheduleHelpWalkthrough()
+        }
     private val libraryPickerBack = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
             showChooser(false)
+        }
+    }
+    private val helpWalkthroughBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            removeHelpWalkthrough(persist = true)
         }
     }
 
@@ -81,11 +103,26 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
 
         super.onCreate(savedInstanceState)
         onBackPressedDispatcher.addCallback(this, libraryPickerBack)
+        onBackPressedDispatcher.addCallback(this, helpWalkthroughBack)
         libraryPickerBack.isEnabled = collectionPickerOpen
 
-        if (Build.VERSION.SDK_INT >= 33) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionPending = true
             libraryNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        scheduleHelpWalkthrough()
+    }
+
+    override fun onPause() {
+        removeHelpWalkthrough(persist = false)
+        super.onPause()
     }
 
     override fun onStop() {
@@ -148,8 +185,10 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
         if (!libraryUsesSplit) {
             libraryUtilities = buildPlayerHeader()
             headerContent.addView(libraryUtilities)
+            val portraitSummary = buildPortraitSummary()
+            libraryPortraitSummary = portraitSummary
             headerContent.addView(
-                buildPortraitSummary(),
+                portraitSummary,
                 LinearLayout.LayoutParams(-1, -2).apply {
                     bottomMargin = dp(12)
                 }
@@ -214,6 +253,7 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
         )
 
         val libraryControls = PhoneUi.column(this@PhoneLibraryActivity)
+        libraryControlsContainer = libraryControls
         libraryControls.addView(collectionSelector)
         if (!libraryUsesSplit) {
             libraryControls.addView(PhoneUi.gap(this@PhoneLibraryActivity, 12))
@@ -281,12 +321,177 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
         if (!libraryUsesSplit) animateStationArea(libraryStationArea, libraryControls)
         addView(libraryStationArea, LinearLayout.LayoutParams(-1, 0, 1f))
 
+        libraryEmptyWelcomeContainer = buildEmptyWelcomeCard().apply {
+            visibility = View.GONE
+        }
+        addView(libraryEmptyWelcomeContainer, LinearLayout.LayoutParams(-1, 0, 1f))
+
         libraryCollectionPicker = PhoneUi.column(this@PhoneLibraryActivity)
         val collectionScroll = ScrollView(this@PhoneLibraryActivity).apply {
             addView(libraryCollectionPicker)
             tag = "phone_collection_chooser"
         }
         addView(collectionScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+    }
+
+    private fun buildEmptyWelcomeCard(): ScrollView {
+        val theme = AppearanceTheme.current(this)
+        val accent = theme.accent
+        val outer = PhoneUi.column(this).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(4), dp(12), dp(4), dp(16))
+        }
+        val card = PhoneUi.column(this).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = GradientDrawable().apply {
+                setColor(0xFF1C1F24.toInt())
+                cornerRadius = dp(24).toFloat()
+                setStroke(dp(1), 0xFF2E343E.toInt())
+            }
+            setPadding(dp(24), dp(28), dp(24), dp(22))
+        }
+
+        val badgeHalo = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor((accent and 0x00FFFFFF) or 0x20000000)
+            }
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val badgeCore = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor((accent and 0x00FFFFFF) or 0x33000000)
+                setStroke(dp(1), (accent and 0x00FFFFFF) or 0x66000000)
+            }
+        }
+        val badgeIcon = ImageView(this).apply {
+            setImageResource(LibraryResources.drawable.ic_radio)
+            imageTintList = ColorStateList.valueOf(accent)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        badgeCore.addView(badgeIcon, FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER))
+        badgeHalo.addView(badgeCore, FrameLayout.LayoutParams(dp(58), dp(58), Gravity.CENTER))
+        card.addView(badgeHalo, LinearLayout.LayoutParams(dp(76), dp(76)))
+
+        card.addView(PhoneUi.gap(this, 18))
+        card.addView(
+            PhoneUi.text(this, getString(LibraryResources.string.phone_empty_welcome_title), 22f).apply {
+                gravity = Gravity.CENTER
+                setTypeface(typeface, Typeface.BOLD)
+                ViewCompat.setAccessibilityHeading(this, true)
+            }
+        )
+        card.addView(PhoneUi.gap(this, 10))
+        card.addView(
+            PhoneUi.text(
+                this,
+                getString(LibraryResources.string.phone_empty_welcome_body),
+                14.5f,
+                muted = true
+            ).apply {
+                gravity = Gravity.CENTER
+                setTextColor(0xFF9AA3B2.toInt())
+                setLineSpacing(0f, 1.25f)
+            }
+        )
+        card.addView(PhoneUi.gap(this, 24))
+
+        val addButton = Button(this).apply {
+            tag = "phone_empty_add_playlist_btn"
+            text = getString(LibraryResources.string.phone_empty_add_playlist)
+            textSize = 16f
+            isAllCaps = false
+            includeFontPadding = false
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(theme.onAccent)
+            minHeight = dp(52)
+            minimumHeight = dp(52)
+            backgroundTintList = null
+            background = RippleDrawable(
+                ColorStateList.valueOf(0x28FFFFFF),
+                PhoneUi.shape(this@PhoneLibraryActivity, accent, 26),
+                null
+            )
+            setPadding(dp(28), dp(12), dp(28), dp(12))
+            setOnClickListener {
+                startActivity(Intent(this@PhoneLibraryActivity, PhoneImportActivity::class.java))
+            }
+        }
+        card.addView(addButton, LinearLayout.LayoutParams(-1, -2))
+
+        card.addView(PhoneUi.gap(this, 8))
+        val manageButton = Button(this).apply {
+            tag = "phone_empty_manage_settings_btn"
+            text = getString(LibraryResources.string.phone_empty_manage_settings)
+            textSize = 14f
+            isAllCaps = false
+            includeFontPadding = false
+            setTextColor(accent)
+            minHeight = dp(48)
+            minimumHeight = dp(48)
+            backgroundTintList = null
+            background = RippleDrawable(
+                ColorStateList.valueOf(0x20FFFFFF),
+                PhoneUi.shape(this@PhoneLibraryActivity, Color.TRANSPARENT, 24),
+                null
+            )
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            setOnClickListener {
+                startActivity(Intent(this@PhoneLibraryActivity, PhonePlaylistCatalogActivity::class.java))
+            }
+        }
+        card.addView(manageButton, LinearLayout.LayoutParams(-2, -2))
+
+        outer.addView(card, LinearLayout.LayoutParams(-1, -2))
+        return ScrollView(this).apply {
+            tag = "phone_library_empty_welcome"
+            isFillViewport = true
+            addView(outer)
+        }
+    }
+
+    private fun scheduleHelpWalkthrough() {
+        if (helpWalkthroughPending || helpWalkthroughOverlay != null) return
+        if (notificationPermissionPending || isFinishing || isDestroyed) return
+        val replayPending = PhoneHelpWalkthrough.hasPendingReplay(this)
+        if (!replayPending && (repo.all().isEmpty() || PhoneHelpWalkthrough.isCompleted(this))) return
+        helpWalkthroughPending = true
+        window.decorView.postOnAnimation {
+            helpWalkthroughPending = false
+            showHelpWalkthroughIfEligible()
+        }
+    }
+
+    private fun showHelpWalkthroughIfEligible() {
+        if (helpWalkthroughOverlay != null || notificationPermissionPending || isFinishing || isDestroyed) return
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val isReplay = PhoneHelpWalkthrough.hasPendingReplay(this)
+        if (!isReplay && (repo.all().isEmpty() || PhoneHelpWalkthrough.isCompleted(this))) return
+        if (isReplay) PhoneHelpWalkthrough.consumeReplayRequest(this)
+        if (collectionPickerOpen) showChooser(false)
+
+        val host = findViewById<ViewGroup>(android.R.id.content) ?: return
+        val overlay = PhoneHelpWalkthroughOverlay(
+            context = this,
+            settingsAnchor = settingsActionView,
+            castAnchor = castButtonView,
+            artworkAnchor = if (::libraryArtwork.isInitialized && libraryArtwork.isShown) libraryArtwork else null,
+            onFinished = { removeHelpWalkthrough(persist = true) }
+        )
+        helpWalkthroughOverlay = overlay
+        helpWalkthroughBack.isEnabled = true
+        host.addView(overlay, ViewGroup.LayoutParams(-1, -1))
+        overlay.startEntranceAnimation()
+    }
+
+    private fun removeHelpWalkthrough(persist: Boolean) {
+        helpWalkthroughPending = false
+        val overlay = helpWalkthroughOverlay ?: return
+        helpWalkthroughOverlay = null
+        helpWalkthroughBack.isEnabled = false
+        (overlay.parent as? ViewGroup)?.removeView(overlay)
+        if (persist) PhoneHelpWalkthrough.markCompleted(this)
     }
 
     private fun buildPortraitSummary(): View {
@@ -508,14 +713,24 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
             libraryBrowseId = "all"
         }
 
-        val browseVisibility = if (collectionPickerOpen) View.GONE else View.VISIBLE
+        val emptyLibrary = repo.all().isEmpty() && castSnapshot == null
+        if (emptyLibrary && collectionPickerOpen) {
+            collectionPickerOpen = false
+            libraryPickerBack.isEnabled = false
+        }
+        setEmptyLibraryHeaderMode(emptyLibrary)
+        libraryPortraitSummary?.visibility = if (emptyLibrary) View.GONE else View.VISIBLE
+        libraryControlsContainer.visibility = if (emptyLibrary) View.GONE else View.VISIBLE
+        libraryEmptyWelcomeContainer.visibility = if (emptyLibrary) View.VISIBLE else View.GONE
+
+        val browseVisibility = if (emptyLibrary || collectionPickerOpen) View.GONE else View.VISIBLE
         libraryUtilities.visibility =
-            if (collectionPickerOpen && !libraryUsesSplit) View.GONE else View.VISIBLE
+            if (!emptyLibrary && collectionPickerOpen && !libraryUsesSplit) View.GONE else View.VISIBLE
         libraryStationArea.visibility = browseVisibility
         libraryBrowseTabs.visibility = browseVisibility
         libraryBrowseHeading.visibility = browseVisibility
         (libraryCollectionPicker.parent as View).visibility =
-            if (collectionPickerOpen) View.VISIBLE else View.GONE
+            if (!emptyLibrary && collectionPickerOpen) View.VISIBLE else View.GONE
 
         for (tabIndex in 0 until libraryBrowseTabs.childCount) {
             (libraryBrowseTabs.getChildAt(tabIndex) as Button).apply {
@@ -577,18 +792,14 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
         }
 
         libraryEmptyLabel.visibility =
-            if (visibleStations.isEmpty()) View.VISIBLE else View.GONE
+            if (!emptyLibrary && visibleStations.isEmpty()) View.VISIBLE else View.GONE
         libraryEmptyLabel.text = when (libraryBrowseId) {
             "favorites" -> "No favorites yet. Tap a station heart to add one."
             else -> "Your library is empty. Open Settings > Playlists to add a playlist."
         }
-
-        val emptyLibrary = repo.all().isEmpty()
-        libraryEmptyLabel.setOnClickListener(if (emptyLibrary) View.OnClickListener {
-            startActivity(Intent(this, PhoneImportActivity::class.java))
-        } else null)
-        libraryEmptyLabel.isClickable = emptyLibrary
-        libraryEmptyLabel.isFocusable = emptyLibrary
+        libraryEmptyLabel.setOnClickListener(null)
+        libraryEmptyLabel.isClickable = false
+        libraryEmptyLabel.isFocusable = false
 
         val pickerRevision =
             "${prefs.starredIds}${prefs.activeBrowseParent}${prefs.playMode}" +
@@ -596,6 +807,9 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
         if (pickerRevision != libraryPickerRevision) {
             libraryPickerRevision = pickerRevision
             rebuildChooser()
+        }
+        if (!emptyLibrary) {
+            scheduleHelpWalkthrough()
         }
     }
 

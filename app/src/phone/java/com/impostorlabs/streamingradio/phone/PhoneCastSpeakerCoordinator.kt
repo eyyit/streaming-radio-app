@@ -14,7 +14,11 @@ internal class PhoneCastSpeakerCoordinator(
     private val gateway: Gateway,
     private val clockMs: () -> Long = { android.os.SystemClock.elapsedRealtime() },
     private val scheduleDelayed: (Long, () -> Unit) -> () -> Unit,
-    private val memberSettleMs: Long = MEMBER_SETTLE_MS
+    private val memberSettleMs: Long = MEMBER_SETTLE_MS,
+    private val maxMemberRetries: Int = MAX_MEMBER_RETRIES,
+    private val retryBackoffMs: (Int) -> Long = { attempt ->
+        if (attempt <= 1) RETRY_BACKOFF_FIRST_MS else RETRY_BACKOFF_SECOND_MS
+    }
 ) {
     data class TargetItem(
         val routeId: String,
@@ -38,7 +42,9 @@ internal class PhoneCastSpeakerCoordinator(
         val sessionToken: Int,
         val settledAtMs: Long,
         val expiresAtMs: Long,
-        val pendingContradictionSinceMs: Long? = null
+        val pendingContradictionSinceMs: Long? = null,
+        val aliases: Set<String> = emptySet(),
+        val autoRecovered: Boolean = false
     )
 
     data class EnvironmentSnapshot(
@@ -78,7 +84,12 @@ internal class PhoneCastSpeakerCoordinator(
             val deadlineMs: Long,
             val confirmingSinceMs: Long? = null,
             val startedAtMs: Long = 0L,
-            val finalSettleGrace: Boolean = false
+            val finalSettleGrace: Boolean = false,
+            val retryAttempt: Int = 0,
+            val awaitingRetry: Boolean = false,
+            val aliases: Set<String> = emptySet(),
+            val autoRecovery: Boolean = false,
+            val bounceReselectCount: Int = 0
         ) : OpState()
 
         data class Removing(
@@ -89,7 +100,9 @@ internal class PhoneCastSpeakerCoordinator(
             val deadlineMs: Long,
             val confirmingSinceMs: Long? = null,
             val startedAtMs: Long = 0L,
-            val finalSettleGrace: Boolean = false
+            val finalSettleGrace: Boolean = false,
+            val retryAttempt: Int = 0,
+            val awaitingRetry: Boolean = false
         ) : OpState()
 
         data class Switching(
@@ -128,7 +141,10 @@ internal class PhoneCastSpeakerCoordinator(
             val inFlightConfirmingSinceMs: Long? = null,
             val startedAtMs: Long = 0L,
             val inFlightFinalSettleGrace: Boolean = false,
-            val completedRouteIds: Set<String> = emptySet()
+            val completedRouteIds: Set<String> = emptySet(),
+            val inFlightRetryAttempt: Int = 0,
+            val inFlightAwaitingRetry: Boolean = false,
+            val inFlightBounceReselectCount: Int = 0
         ) : OpState()
 
         data class LocalHandoff(
@@ -156,6 +172,7 @@ internal class PhoneCastSpeakerCoordinator(
         fun endCastForLocalHandoff(): Boolean
         fun startLocalPlayback(stationId: String): Boolean
         fun setActiveDiscoveryEnabled(enabled: Boolean)
+        fun refreshDiscovery() {}
         fun onStateChanged()
         fun onUserNotice(message: String, isError: Boolean)
     }
@@ -168,10 +185,13 @@ internal class PhoneCastSpeakerCoordinator(
 
     private var cancelOpTimer: (() -> Unit)? = null
     private var cancelSettleTimer: (() -> Unit)? = null
+    private var cancelRetryTimer: (() -> Unit)? = null
+    private var cancelBounceReselectTimer: (() -> Unit)? = null
     private var cancelRollbackTimer: (() -> Unit)? = null
     private var cancelNoticeTimer: (() -> Unit)? = null
     private val recentSettledChanges = mutableListOf<RecentMemberChange>()
     private val deferredRollbackNotices = mutableListOf<String>()
+    private val pendingAutoRecoveries = ArrayDeque<RecentMemberChange>()
     private var opToken = 0
 
     fun activeNotice(): StatusNotice? {
@@ -183,11 +203,14 @@ internal class PhoneCastSpeakerCoordinator(
         return current
     }
 
-    fun isRouteAdding(routeId: String): Boolean = when (val op = state) {
-        is OpState.Adding -> sameRoute(op.routeId, routeId)
-        is OpState.BulkAdding -> op.inFlight?.let { sameRoute(it.routeId, routeId) } == true ||
-            op.remainingQueue.any { sameRoute(it.routeId, routeId) }
-        else -> false
+    fun isRouteAdding(routeId: String): Boolean {
+        if (pendingAutoRecoveries.any { sameRoute(it.routeId, routeId) }) return true
+        return when (val op = state) {
+            is OpState.Adding -> sameRoute(op.routeId, routeId)
+            is OpState.BulkAdding -> op.inFlight?.let { sameRoute(it.routeId, routeId) } == true ||
+                op.remainingQueue.any { sameRoute(it.routeId, routeId) }
+            else -> false
+        }
     }
 
     fun isRouteRemoving(routeId: String): Boolean = when (val op = state) {
@@ -205,6 +228,15 @@ internal class PhoneCastSpeakerCoordinator(
         else -> false
     }
 
+    fun isRouteRetrying(routeId: String): Boolean = when (val op = state) {
+        is OpState.Adding -> sameRoute(op.routeId, routeId) && op.retryAttempt > 0
+        is OpState.Removing -> sameRoute(op.routeId, routeId) && op.retryAttempt > 0
+        is OpState.BulkAdding -> op.inFlight?.let {
+            sameRoute(it.routeId, routeId) && op.inFlightRetryAttempt > 0
+        } == true
+        else -> false
+    }
+
     fun isBusy(): Boolean = state !is OpState.Idle
 
     fun canQueueAddWhileBusy(): Boolean = when (val op = state) {
@@ -213,23 +245,41 @@ internal class PhoneCastSpeakerCoordinator(
         else -> false
     }
 
-    fun pendingVisualOverride(): PendingVisualOverride = when (val op = state) {
-        is OpState.Adding -> PendingVisualOverride(holdInAvailableIds = setOf(op.routeId))
-        is OpState.BulkAdding -> PendingVisualOverride(
-            holdInAvailableIds = buildSet {
-                op.inFlight?.let { add(it.routeId) }
-                op.remainingQueue.forEach { add(it.routeId) }
+    fun pendingVisualOverride(): PendingVisualOverride {
+        val queuedRecoveries = pendingAutoRecoveries.map { it.routeId }.toSet()
+        val pendingRollbackHolds = if (maxMemberRetries > 0) {
+            recentSettledChanges
+                .filter { it.added && !it.autoRecovered && it.pendingContradictionSinceMs != null }
+                .map { it.routeId }
+                .toSet()
+        } else emptySet()
+        val activeHolds = queuedRecoveries + pendingRollbackHolds
+        return when (val op = state) {
+            is OpState.Adding -> if (op.autoRecovery) {
+                PendingVisualOverride(holdInActiveIds = activeHolds + op.routeId)
+            } else {
+                PendingVisualOverride(
+                    holdInAvailableIds = setOf(op.routeId),
+                    holdInActiveIds = activeHolds
+                )
             }
-        )
-        is OpState.Removing -> PendingVisualOverride(holdInActiveIds = setOf(op.routeId))
-        else -> PendingVisualOverride()
+            is OpState.BulkAdding -> PendingVisualOverride(
+                holdInAvailableIds = buildSet {
+                    op.inFlight?.let { add(it.routeId) }
+                    op.remainingQueue.forEach { add(it.routeId) }
+                },
+                holdInActiveIds = activeHolds
+            )
+            is OpState.Removing -> PendingVisualOverride(holdInActiveIds = activeHolds + op.routeId)
+            else -> PendingVisualOverride(holdInActiveIds = activeHolds)
+        }
     }
 
     fun statusSummaryForLog(): String = when (val op = state) {
         is OpState.Idle -> "idle"
-        is OpState.Adding -> "Adding(${if (op.confirmingSinceMs != null) "confirming" else "pending"})"
-        is OpState.Removing -> "Removing(${if (op.confirmingSinceMs != null) "confirming" else "pending"})"
-        is OpState.BulkAdding -> "BulkAdding(${op.completedCount}/${op.totalCount})"
+        is OpState.Adding -> "Adding(${if (op.awaitingRetry) "retry#${op.retryAttempt}" else if (op.confirmingSinceMs != null) "confirming" else "pending"})"
+        is OpState.Removing -> "Removing(${if (op.awaitingRetry) "retry#${op.retryAttempt}" else if (op.confirmingSinceMs != null) "confirming" else "pending"})"
+        is OpState.BulkAdding -> "BulkAdding(${op.completedCount}/${op.totalCount}${if (op.inFlightRetryAttempt > 0) ",r=${op.inFlightRetryAttempt}" else ""})"
         is OpState.Switching -> "Switching"
         is OpState.Migrating -> "Migrating(${op.phase.name})"
         is OpState.LocalHandoff -> "LocalHandoff(${op.phase.name})"
@@ -238,25 +288,40 @@ internal class PhoneCastSpeakerCoordinator(
     fun requestAddSpeaker(routeId: String, name: String): Boolean {
         val snap = gateway.readSnapshot()
         val ctrlId = snap.controllerId
+        PhoneCastVerboseLog.log(
+            "Coordinator",
+            "requestAddSpeaker name='$name' routeId=$routeId curState=${statusSummaryForLog()} owned=${snap.owned} ctrlId=$ctrlId " +
+                "sessionToken=${snap.sessionToken} active=[${snap.activeSpeakers.joinToString(",") { it.name }}] addable=[${snap.addableSpeakers.joinToString(",") { it.name }}]"
+        )
         if (!snap.owned || ctrlId == null) return false
         val current = state
         if (current is OpState.Adding) {
             if (sameRoute(current.routeId, routeId) || current.sessionToken != snap.sessionToken) return false
             val targetAvail = snap.addableSpeakers.firstOrNull { sameRoute(it.id, routeId) } ?: return false
             removeRollbackWatch(targetAvail.id)
+            val hadBounceTimer = cancelBounceReselectTimer != null
             val promoted = OpState.BulkAdding(
                 sessionToken = current.sessionToken,
                 remainingQueue = listOf(TargetItem(targetAvail.id, targetAvail.name, targetAvail.aliases)),
                 completedCount = 0,
                 totalCount = 2,
-                inFlight = TargetItem(current.routeId, current.name),
+                inFlight = TargetItem(current.routeId, current.name, current.aliases),
                 cancelledRemaining = false,
                 deadlineMs = current.deadlineMs,
                 inFlightConfirmingSinceMs = current.confirmingSinceMs,
                 startedAtMs = current.startedAtMs,
-                inFlightFinalSettleGrace = current.finalSettleGrace
+                inFlightFinalSettleGrace = current.finalSettleGrace,
+                inFlightRetryAttempt = current.retryAttempt,
+                inFlightAwaitingRetry = current.awaitingRetry,
+                inFlightBounceReselectCount = current.bounceReselectCount
             )
             state = promoted
+            if (current.awaitingRetry) {
+                val backoff = retryBackoffMs(current.retryAttempt.coerceAtLeast(1))
+                scheduleBulkInFlightRetry(promoted, backoff)
+            } else if (hadBounceTimer) {
+                scheduleBulkBounceCommitReselect(opToken)
+            }
             PhoneDiagnosticLog.record(
                 "CastSpeakers",
                 "op=BulkAdding promoted opRoute=${PhoneDiagnosticLog.redactIdentity(targetAvail.id)} total=2"
@@ -282,21 +347,45 @@ internal class PhoneCastSpeakerCoordinator(
             return true
         }
         if (current !is OpState.Idle) return false
-        if (snap.addableSpeakers.none { sameRoute(it.id, routeId) }) return false
+        val targetAvail = snap.addableSpeakers.firstOrNull { sameRoute(it.id, routeId) } ?: return false
         removeRollbackWatch(routeId)
         clearNotice()
+        val now = clockMs()
         if (!gateway.selectMr2Route(ctrlId, routeId)) {
+            if (maxMemberRetries > 0) {
+                val initial = OpState.Adding(
+                    routeId = routeId,
+                    name = name,
+                    sessionToken = snap.sessionToken,
+                    controllerId = ctrlId,
+                    deadlineMs = now + MEMBER_OP_TIMEOUT_MS,
+                    confirmingSinceMs = null,
+                    startedAtMs = now,
+                    retryAttempt = 0,
+                    awaitingRetry = false,
+                    aliases = targetAvail.aliases
+                )
+                return scheduleAddingRetry(initial, reason = "initialSelectFailed")
+            }
             postNotice("Couldn't add $name", isError = true)
             return false
         }
-        val now = clockMs()
         val deadline = now + MEMBER_OP_TIMEOUT_MS
         PhoneDiagnosticLog.record(
             "CastSpeakers",
             "op=Adding start opRoute=${PhoneDiagnosticLog.redactIdentity(routeId)} controller=${PhoneDiagnosticLog.redactIdentity(ctrlId)}"
         )
         setState(
-            OpState.Adding(routeId, name, snap.sessionToken, ctrlId, deadline, confirmingSinceMs = null, startedAtMs = now),
+            OpState.Adding(
+                routeId = routeId,
+                name = name,
+                sessionToken = snap.sessionToken,
+                controllerId = ctrlId,
+                deadlineMs = deadline,
+                confirmingSinceMs = null,
+                startedAtMs = now,
+                aliases = targetAvail.aliases
+            ),
             MEMBER_OP_TIMEOUT_MS
         )
         return true
@@ -311,11 +400,25 @@ internal class PhoneCastSpeakerCoordinator(
         if (!active.canDeselect) return false
         removeRollbackWatch(routeId)
         clearNotice()
+        val now = clockMs()
         if (!gateway.deselectMr2Route(ctrlId, routeId)) {
+            if (maxMemberRetries > 0) {
+                val initial = OpState.Removing(
+                    routeId = routeId,
+                    name = name,
+                    sessionToken = snap.sessionToken,
+                    controllerId = ctrlId,
+                    deadlineMs = now + MEMBER_OP_TIMEOUT_MS,
+                    confirmingSinceMs = null,
+                    startedAtMs = now,
+                    retryAttempt = 0,
+                    awaitingRetry = false
+                )
+                return scheduleRemovingRetry(initial, reason = "initialDeselectFailed")
+            }
             postNotice("Couldn't remove $name", isError = true)
             return false
         }
-        val now = clockMs()
         val deadline = now + MEMBER_OP_TIMEOUT_MS
         PhoneDiagnosticLog.record(
             "CastSpeakers",
@@ -362,7 +465,7 @@ internal class PhoneCastSpeakerCoordinator(
         val op = state as? OpState.BulkAdding ?: return
         if (op.cancelledRemaining) return
         val updated = op.copy(remainingQueue = emptyList(), cancelledRemaining = true)
-        if (updated.inFlight == null) {
+        if (updated.inFlight == null || updated.inFlightAwaitingRetry) {
             finishOp(
                 message = "Added ${updated.completedCount} of ${updated.totalCount} speakers",
                 isError = updated.completedCount < updated.totalCount
@@ -512,6 +615,10 @@ internal class PhoneCastSpeakerCoordinator(
         clearAllRollbackWatches()
         cancelSettleTimer?.invoke()
         cancelSettleTimer = null
+        cancelRetryTimer?.invoke()
+        cancelRetryTimer = null
+        cancelBounceReselectTimer?.invoke()
+        cancelBounceReselectTimer = null
         if (current !is OpState.Idle) {
             cancelOpTimer?.invoke()
             cancelOpTimer = null
@@ -549,6 +656,7 @@ internal class PhoneCastSpeakerCoordinator(
     }
 
     private fun removeRollbackWatch(routeId: String) {
+        pendingAutoRecoveries.removeAll { sameRoute(it.routeId, routeId) }
         if (recentSettledChanges.removeAll { sameRoute(it.routeId, routeId) }) {
             rescheduleRollbackTimer(clockMs())
         }
@@ -557,6 +665,7 @@ internal class PhoneCastSpeakerCoordinator(
     private fun clearAllRollbackWatches() {
         recentSettledChanges.clear()
         deferredRollbackNotices.clear()
+        pendingAutoRecoveries.clear()
         cancelRollbackTimer?.invoke()
         cancelRollbackTimer = null
     }
@@ -659,6 +768,47 @@ internal class PhoneCastSpeakerCoordinator(
                 )
                 stateMutated = true
             }
+            val eligibleForAutoRecover = rolledBack.added &&
+                !rolledBack.autoRecovered &&
+                maxMemberRetries > 0 &&
+                snap.owned &&
+                snap.sessionToken == rolledBack.sessionToken
+            if (eligibleForAutoRecover && state is OpState.Idle) {
+                val recoveryBase = OpState.Adding(
+                    routeId = rolledBack.routeId,
+                    name = rolledBack.name,
+                    sessionToken = rolledBack.sessionToken,
+                    controllerId = snap.controllerId.orEmpty(),
+                    deadlineMs = now + MEMBER_RETRY_TIMEOUT_MS,
+                    confirmingSinceMs = null,
+                    startedAtMs = now,
+                    retryAttempt = (maxMemberRetries - 1).coerceAtLeast(0),
+                    awaitingRetry = false,
+                    aliases = rolledBack.aliases,
+                    autoRecovery = true
+                )
+                if (scheduleAddingRetry(recoveryBase, reason = "postSettleRollback")) {
+                    continue
+                }
+            }
+            val currentOpForQueue = state
+            val canQueueAutoRecovery = when (currentOpForQueue) {
+                is OpState.Adding -> !currentOpForQueue.autoRecovery
+                is OpState.Removing -> true
+                is OpState.BulkAdding -> true
+                else -> false
+            }
+            if (eligibleForAutoRecover && canQueueAutoRecovery) {
+                if (pendingAutoRecoveries.none { sameRoute(it.routeId, rolledBack.routeId) }) {
+                    pendingAutoRecoveries.addLast(rolledBack)
+                    PhoneCastVerboseLog.log(
+                        "Coordinator",
+                        "queuedAutoRecovery target='${rolledBack.name}' while=${statusSummaryForLog()}"
+                    )
+                    stateMutated = true
+                }
+                continue
+            }
             if (state is OpState.Idle) {
                 postNotice(msg, isError = true)
             } else if (msg !in deferredRollbackNotices) {
@@ -710,6 +860,280 @@ internal class PhoneCastSpeakerCoordinator(
         snap.rawCastSessionToken == expectedSessionToken &&
         expectedSessionToken !in snap.endedCastSessionTokens
 
+    private fun addingFailureMessage(op: OpState.Adding): String =
+        if (op.autoRecovery) "${op.name} disconnected from the speaker group"
+        else "Couldn't confirm adding ${op.name}"
+
+    private fun scheduleAddingRetry(op: OpState.Adding, reason: String): Boolean {
+        val nextAttempt = op.retryAttempt + 1
+        if (nextAttempt > maxMemberRetries) return false
+        val delayMs = (if (op.autoRecovery) AUTO_RECOVERY_BACKOFF_MS else retryBackoffMs(nextAttempt)).coerceAtLeast(0L)
+        cancelOpTimer?.invoke()
+        cancelOpTimer = null
+        cancelSettleTimer?.invoke()
+        cancelSettleTimer = null
+        cancelRetryTimer?.invoke()
+        cancelRetryTimer = null
+        cancelBounceReselectTimer?.invoke()
+        cancelBounceReselectTimer = null
+        val token = ++opToken
+        val waiting = op.copy(
+            retryAttempt = nextAttempt,
+            awaitingRetry = true,
+            confirmingSinceMs = null,
+            finalSettleGrace = false,
+            bounceReselectCount = 0,
+            deadlineMs = clockMs() + delayMs + MEMBER_RETRY_TIMEOUT_MS
+        )
+        state = waiting
+        gateway.setActiveDiscoveryEnabled(true)
+        PhoneDiagnosticLog.record(
+            "CastSpeakers",
+            "op=Adding retryScheduled attempt=$nextAttempt/$maxMemberRetries reason=$reason delayMs=$delayMs opRoute=${PhoneDiagnosticLog.redactIdentity(op.routeId)}"
+        )
+        cancelRetryTimer = scheduleDelayed(delayMs) {
+            cancelRetryTimer = null
+            if (opToken != token) return@scheduleDelayed
+            executeAddingRetry(waiting)
+        }
+        gateway.onStateChanged()
+        return true
+    }
+
+    private fun executeAddingRetry(op: OpState.Adding) {
+        val current = state as? OpState.Adding ?: return
+        if (current != op) return
+        gateway.refreshDiscovery()
+        val snap = gateway.readSnapshot()
+        if (!snap.owned || snap.sessionToken != op.sessionToken) {
+            finishOp(addingFailureMessage(op), isError = true)
+            return
+        }
+        val now = clockMs()
+        if (snap.activeSpeakers.any { sameRoute(it.id, op.routeId) }) {
+            val activeOp = op.copy(awaitingRetry = false, deadlineMs = now + MEMBER_RETRY_TIMEOUT_MS)
+            setState(activeOp, MEMBER_RETRY_TIMEOUT_MS)
+            handleAddingUpdate(activeOp, snap)
+            return
+        }
+        val freshCtrl = snap.controllerId
+        val freshAddable = snap.addableSpeakers.firstOrNull {
+            sameRoute(it.id, op.routeId) ||
+                (op.aliases.isNotEmpty() && PhoneCastSpeakerState.routeMatchesAliases(it.id, it.aliases, op.aliases))
+        }
+        val targetRouteId = freshAddable?.id ?: op.routeId
+        if (freshCtrl != null && freshAddable != null && gateway.selectMr2Route(freshCtrl, targetRouteId)) {
+            val issued = op.copy(
+                routeId = targetRouteId,
+                controllerId = freshCtrl,
+                awaitingRetry = false,
+                confirmingSinceMs = null,
+                finalSettleGrace = false,
+                deadlineMs = now + MEMBER_RETRY_TIMEOUT_MS
+            )
+            PhoneDiagnosticLog.record(
+                "CastSpeakers",
+                "op=Adding retryIssued attempt=${op.retryAttempt}/$maxMemberRetries opRoute=${PhoneDiagnosticLog.redactIdentity(targetRouteId)} controller=${PhoneDiagnosticLog.redactIdentity(freshCtrl)}"
+            )
+            setState(issued, MEMBER_RETRY_TIMEOUT_MS)
+            return
+        }
+        if (!scheduleAddingRetry(op, reason = if (freshCtrl == null) "noController" else "selectRetryFailed")) {
+            finishOp(addingFailureMessage(op), isError = true)
+        }
+    }
+
+    private fun scheduleRemovingRetry(op: OpState.Removing, reason: String): Boolean {
+        val nextAttempt = op.retryAttempt + 1
+        if (nextAttempt > maxMemberRetries) return false
+        val delayMs = retryBackoffMs(nextAttempt).coerceAtLeast(0L)
+        cancelOpTimer?.invoke()
+        cancelOpTimer = null
+        cancelSettleTimer?.invoke()
+        cancelSettleTimer = null
+        cancelRetryTimer?.invoke()
+        cancelRetryTimer = null
+        val token = ++opToken
+        val waiting = op.copy(
+            retryAttempt = nextAttempt,
+            awaitingRetry = true,
+            confirmingSinceMs = null,
+            finalSettleGrace = false,
+            deadlineMs = clockMs() + delayMs + MEMBER_RETRY_TIMEOUT_MS
+        )
+        state = waiting
+        gateway.setActiveDiscoveryEnabled(true)
+        PhoneDiagnosticLog.record(
+            "CastSpeakers",
+            "op=Removing retryScheduled attempt=$nextAttempt/$maxMemberRetries reason=$reason delayMs=$delayMs opRoute=${PhoneDiagnosticLog.redactIdentity(op.routeId)}"
+        )
+        cancelRetryTimer = scheduleDelayed(delayMs) {
+            cancelRetryTimer = null
+            if (opToken != token) return@scheduleDelayed
+            executeRemovingRetry(waiting)
+        }
+        gateway.onStateChanged()
+        return true
+    }
+
+    private fun executeRemovingRetry(op: OpState.Removing) {
+        val current = state as? OpState.Removing ?: return
+        if (current != op) return
+        gateway.refreshDiscovery()
+        val snap = gateway.readSnapshot()
+        if (!snap.owned || snap.sessionToken != op.sessionToken) {
+            finishOp("Couldn't confirm removing ${op.name}", isError = true)
+            return
+        }
+        val now = clockMs()
+        val absent = snap.isIndividualMembershipKnown && snap.activeSpeakers.none { sameRoute(it.id, op.routeId) }
+        if (absent) {
+            val activeOp = op.copy(awaitingRetry = false, deadlineMs = now + MEMBER_RETRY_TIMEOUT_MS)
+            setState(activeOp, MEMBER_RETRY_TIMEOUT_MS)
+            handleRemovingUpdate(activeOp, snap)
+            return
+        }
+        val freshCtrl = snap.controllerId
+        val activeMatch = snap.activeSpeakers.firstOrNull { sameRoute(it.id, op.routeId) }
+        val targetRouteId = activeMatch?.id ?: op.routeId
+        if (freshCtrl != null && (activeMatch == null || activeMatch.canDeselect) &&
+            gateway.deselectMr2Route(freshCtrl, targetRouteId)
+        ) {
+            val issued = op.copy(
+                routeId = targetRouteId,
+                controllerId = freshCtrl,
+                awaitingRetry = false,
+                confirmingSinceMs = null,
+                finalSettleGrace = false,
+                deadlineMs = now + MEMBER_RETRY_TIMEOUT_MS
+            )
+            PhoneDiagnosticLog.record(
+                "CastSpeakers",
+                "op=Removing retryIssued attempt=${op.retryAttempt}/$maxMemberRetries opRoute=${PhoneDiagnosticLog.redactIdentity(targetRouteId)} controller=${PhoneDiagnosticLog.redactIdentity(freshCtrl)}"
+            )
+            setState(issued, MEMBER_RETRY_TIMEOUT_MS)
+            return
+        }
+        if (!scheduleRemovingRetry(op, reason = if (freshCtrl == null) "noController" else "deselectRetryFailed")) {
+            finishOp("Couldn't confirm removing ${op.name}", isError = true)
+        }
+    }
+
+    private fun scheduleBulkInFlightRetry(op: OpState.BulkAdding, delayMs: Long): Boolean {
+        val inFlight = op.inFlight ?: return false
+        if (op.cancelledRemaining) return false
+        cancelOpTimer?.invoke()
+        cancelOpTimer = null
+        cancelSettleTimer?.invoke()
+        cancelSettleTimer = null
+        cancelRetryTimer?.invoke()
+        cancelRetryTimer = null
+        cancelBounceReselectTimer?.invoke()
+        cancelBounceReselectTimer = null
+        val token = ++opToken
+        val waiting = op.copy(
+            inFlightAwaitingRetry = true,
+            inFlightConfirmingSinceMs = null,
+            inFlightFinalSettleGrace = false,
+            inFlightBounceReselectCount = 0,
+            deadlineMs = clockMs() + delayMs + MEMBER_RETRY_TIMEOUT_MS
+        )
+        state = waiting
+        gateway.setActiveDiscoveryEnabled(true)
+        PhoneDiagnosticLog.record(
+            "CastSpeakers",
+            "op=BulkAdding retryScheduled attempt=${waiting.inFlightRetryAttempt}/$maxMemberRetries delayMs=$delayMs opRoute=${PhoneDiagnosticLog.redactIdentity(inFlight.routeId)}"
+        )
+        cancelRetryTimer = scheduleDelayed(delayMs.coerceAtLeast(0L)) {
+            cancelRetryTimer = null
+            if (opToken != token) return@scheduleDelayed
+            executeBulkInFlightRetry(waiting)
+        }
+        gateway.onStateChanged()
+        return true
+    }
+
+    private fun retryOrSkipBulkInFlight(op: OpState.BulkAdding, snap: EnvironmentSnapshot, reason: String) {
+        val inFlight = op.inFlight
+        if (inFlight != null && !op.cancelledRemaining && snap.owned && snap.sessionToken == op.sessionToken) {
+            val nextAttempt = op.inFlightRetryAttempt + 1
+            if (nextAttempt <= maxMemberRetries) {
+                val nextOp = op.copy(inFlightRetryAttempt = nextAttempt)
+                if (scheduleBulkInFlightRetry(nextOp, retryBackoffMs(nextAttempt))) {
+                    return
+                }
+            }
+        }
+        val updated = op.copy(
+            inFlight = null,
+            inFlightConfirmingSinceMs = null,
+            inFlightFinalSettleGrace = false,
+            inFlightRetryAttempt = 0,
+            inFlightAwaitingRetry = false
+        )
+        if (!updated.cancelledRemaining && updated.remainingQueue.isNotEmpty() &&
+            snap.owned && snap.sessionToken == updated.sessionToken
+        ) {
+            advanceBulkAdd(updated, snap)
+        } else {
+            val partial = updated.completedCount < updated.totalCount
+            PhoneDiagnosticLog.record("CastSpeakers", "op=BulkAdding finishedAfter=$reason completed=${updated.completedCount}/${updated.totalCount}")
+            finishOp(
+                message = if (partial || updated.cancelledRemaining) {
+                    "Added ${updated.completedCount} of ${updated.totalCount} speakers"
+                } else null,
+                isError = partial && !updated.cancelledRemaining
+            )
+        }
+    }
+
+    private fun executeBulkInFlightRetry(op: OpState.BulkAdding) {
+        val current = state as? OpState.BulkAdding ?: return
+        if (current.inFlight?.routeId != op.inFlight?.routeId || !current.inFlightAwaitingRetry) return
+        val inFlight = current.inFlight ?: return
+        if (current.cancelledRemaining) {
+            finishOp(
+                message = "Added ${current.completedCount} of ${current.totalCount} speakers",
+                isError = current.completedCount < current.totalCount
+            )
+            return
+        }
+        gateway.refreshDiscovery()
+        val snap = gateway.readSnapshot()
+        if (!snap.owned || snap.sessionToken != current.sessionToken) {
+            finishOp("Added ${current.completedCount} of ${current.totalCount} speakers", isError = true)
+            return
+        }
+        val now = clockMs()
+        if (snap.activeSpeakers.any { sameRoute(it.id, inFlight.routeId) }) {
+            val resumed = current.copy(inFlightAwaitingRetry = false, deadlineMs = now + MEMBER_RETRY_TIMEOUT_MS)
+            setState(resumed, MEMBER_RETRY_TIMEOUT_MS)
+            handleBulkAddingUpdate(resumed, snap)
+            return
+        }
+        val freshCtrl = snap.controllerId
+        val addable = snap.addableSpeakers.firstOrNull {
+            sameRoute(it.id, inFlight.routeId) ||
+                (inFlight.aliases.isNotEmpty() && PhoneCastSpeakerState.routeMatchesAliases(it.id, it.aliases, inFlight.aliases))
+        }
+        if (freshCtrl != null && addable != null && gateway.selectMr2Route(freshCtrl, addable.id)) {
+            val issued = current.copy(
+                inFlight = inFlight.copy(routeId = addable.id),
+                inFlightAwaitingRetry = false,
+                inFlightConfirmingSinceMs = null,
+                inFlightFinalSettleGrace = false,
+                deadlineMs = now + MEMBER_RETRY_TIMEOUT_MS
+            )
+            PhoneDiagnosticLog.record(
+                "CastSpeakers",
+                "op=BulkAdding retryIssued attempt=${issued.inFlightRetryAttempt}/$maxMemberRetries opRoute=${PhoneDiagnosticLog.redactIdentity(addable.id)}"
+            )
+            setState(issued, MEMBER_RETRY_TIMEOUT_MS)
+            return
+        }
+        retryOrSkipBulkInFlight(current, snap, reason = if (freshCtrl == null) "noController" else "selectRetryFailed")
+    }
+
     private fun handleAddingUpdate(op: OpState.Adding, snap: EnvironmentSnapshot) {
         if (isTransientSameSessionSuspend(op.sessionToken, snap)) return
         if (!snap.owned || snap.sessionToken != op.sessionToken) {
@@ -717,26 +1141,48 @@ internal class PhoneCastSpeakerCoordinator(
                 "CastSpeakers",
                 "op=Adding failed reason=sessionChanged opRoute=${PhoneDiagnosticLog.redactIdentity(op.routeId)}"
             )
-            finishOp("Couldn't confirm adding ${op.name}", isError = true)
+            PhoneCastVerboseLog.log(
+                "Coordinator",
+                "Adding FAIL sessionChanged target='${op.name}' owned=${snap.owned} snapToken=${snap.sessionToken} opToken=${op.sessionToken} " +
+                    "rawToken=${snap.rawCastSessionToken} ended=${snap.endedCastSessionTokens} ctrlId=${snap.controllerId}"
+            )
+            finishOp(addingFailureMessage(op), isError = true)
             return
         }
         val present = snap.activeSpeakers.any { sameRoute(it.id, op.routeId) }
         val now = clockMs()
         if (present) {
-            if (isMemberSettled(op.confirmingSinceMs, now)) {
-                recordSettledChange(op.routeId, op.name, added = true, sessionToken = op.sessionToken, now = now)
+            cancelBounceReselectTimer?.invoke()
+            cancelBounceReselectTimer = null
+            var activeOp = op
+            if (activeOp.awaitingRetry) {
+                cancelRetryTimer?.invoke()
+                cancelRetryTimer = null
+                activeOp = activeOp.copy(awaitingRetry = false, deadlineMs = now + MEMBER_RETRY_TIMEOUT_MS)
+                setState(activeOp, MEMBER_RETRY_TIMEOUT_MS)
+            }
+            if (isMemberSettled(activeOp.confirmingSinceMs, now)) {
+                recordSettledChange(
+                    routeId = activeOp.routeId,
+                    name = activeOp.name,
+                    added = true,
+                    sessionToken = activeOp.sessionToken,
+                    now = now,
+                    aliases = activeOp.aliases,
+                    autoRecovered = activeOp.autoRecovery
+                )
                 PhoneDiagnosticLog.record(
                     "CastSpeakers",
-                    "op=Adding settled opRoute=${PhoneDiagnosticLog.redactIdentity(op.routeId)} elapsedMs=${now - op.startedAtMs}"
+                    "op=Adding settled opRoute=${PhoneDiagnosticLog.redactIdentity(activeOp.routeId)} elapsedMs=${now - activeOp.startedAtMs} retries=${activeOp.retryAttempt}"
                 )
                 finishOp(message = null, isError = false)
                 return
             }
-            if (op.confirmingSinceMs == null) {
-                state = op.copy(confirmingSinceMs = now)
+            if (activeOp.confirmingSinceMs == null) {
+                state = activeOp.copy(confirmingSinceMs = now)
                 PhoneDiagnosticLog.record(
                     "CastSpeakers",
-                    "op=Adding confirming opRoute=${PhoneDiagnosticLog.redactIdentity(op.routeId)} elapsedMs=${now - op.startedAtMs}"
+                    "op=Adding confirming opRoute=${PhoneDiagnosticLog.redactIdentity(activeOp.routeId)} elapsedMs=${now - activeOp.startedAtMs}"
                 )
                 scheduleSettleCheck(opToken, memberSettleMs)
                 gateway.onStateChanged()
@@ -749,7 +1195,9 @@ internal class PhoneCastSpeakerCoordinator(
                     "CastSpeakers",
                     "op=Adding bouncedInFinalGrace opRoute=${PhoneDiagnosticLog.redactIdentity(op.routeId)} elapsedMs=${now - op.startedAtMs}"
                 )
-                finishOp("Couldn't confirm adding ${op.name}", isError = true)
+                if (!scheduleAddingRetry(op, reason = "bouncedInFinalGrace")) {
+                    finishOp(addingFailureMessage(op), isError = true)
+                }
                 return
             }
             state = op.copy(confirmingSinceMs = null)
@@ -757,7 +1205,107 @@ internal class PhoneCastSpeakerCoordinator(
                 "CastSpeakers",
                 "op=Adding bounced opRoute=${PhoneDiagnosticLog.redactIdentity(op.routeId)} elapsedMs=${now - op.startedAtMs}"
             )
+            scheduleAddingBounceCommitReselect(opToken)
             gateway.onStateChanged()
+        }
+    }
+
+    /**
+     * Work around a Google Play Services DynamicSessionClient race on 3+ speaker dynamic groups:
+     * GMS polls GET_STATUS ~30-150ms after selectRoute() before the new speaker finishes joining
+     * (~410-740ms), resetting the member from SELECTING -> UNSELECTED (the MR2 bounce at ~200ms).
+     * When DEVICE_ADDED arrives later, GMS shows the route in MR2 but fails to commit it to
+     * SELECTED, so the next speaker add/remove omits and drops it. Waiting 140ms after bounce
+     * (safely under the 185ms minimum bounce->DEVICE_ADDED gap) aligns the re-select's GET_STATUS
+     * with/after DEVICE_ADDED on both ~420ms and ~700ms speakers. If GMS silently ignores a
+     * bounce re-select right as DEVICE_ADDED lands (leaving MR2 unselected), a 1.2s stall guard
+     * re-issues selectRoute() once the transient window clears instead of waiting 8s for timeout.
+     */
+    private fun scheduleAddingBounceCommitReselect(
+        expectedToken: Int,
+        delayMs: Long = BOUNCE_RESELECT_DELAY_MS
+    ) {
+        if (maxMemberRetries <= 0) return
+        val current = state as? OpState.Adding ?: return
+        if (current.awaitingRetry || current.bounceReselectCount >= MAX_BOUNCE_RESELECTS) return
+        cancelBounceReselectTimer?.invoke()
+        cancelBounceReselectTimer = scheduleDelayed(delayMs) {
+            cancelBounceReselectTimer = null
+            if (opToken != expectedToken) return@scheduleDelayed
+            val liveOp = state as? OpState.Adding ?: return@scheduleDelayed
+            if (liveOp.awaitingRetry || liveOp.confirmingSinceMs != null ||
+                liveOp.bounceReselectCount >= MAX_BOUNCE_RESELECTS
+            ) return@scheduleDelayed
+            val snap = gateway.readSnapshot()
+            if (!snap.owned || snap.sessionToken != liveOp.sessionToken) return@scheduleDelayed
+            if (snap.activeSpeakers.any { sameRoute(it.id, liveOp.routeId) }) return@scheduleDelayed
+            val freshCtrl = snap.controllerId ?: return@scheduleDelayed
+            val addable = snap.addableSpeakers.firstOrNull {
+                sameRoute(it.id, liveOp.routeId) ||
+                    (liveOp.aliases.isNotEmpty() &&
+                        PhoneCastSpeakerState.routeMatchesAliases(it.id, it.aliases, liveOp.aliases))
+            } ?: return@scheduleDelayed
+            val nextCount = liveOp.bounceReselectCount + 1
+            state = liveOp.copy(
+                routeId = addable.id,
+                controllerId = freshCtrl,
+                bounceReselectCount = nextCount
+            )
+            PhoneCastVerboseLog.log(
+                "Coordinator",
+                "bounceCommitReselect op=Adding target='${liveOp.name}' count=$nextCount/$MAX_BOUNCE_RESELECTS elapsedMs=${clockMs() - liveOp.startedAtMs}"
+            )
+            PhoneDiagnosticLog.record(
+                "CastSpeakers",
+                "op=Adding bounceCommitReselect count=$nextCount opRoute=${PhoneDiagnosticLog.redactIdentity(addable.id)}"
+            )
+            gateway.selectMr2Route(freshCtrl, addable.id)
+            if (nextCount < MAX_BOUNCE_RESELECTS) {
+                scheduleAddingBounceCommitReselect(expectedToken, BOUNCE_RESELECT_STALL_MS)
+            }
+        }
+    }
+
+    private fun scheduleBulkBounceCommitReselect(
+        expectedToken: Int,
+        delayMs: Long = BOUNCE_RESELECT_DELAY_MS
+    ) {
+        if (maxMemberRetries <= 0) return
+        val current = state as? OpState.BulkAdding ?: return
+        if (current.inFlight == null || current.inFlightAwaitingRetry ||
+            current.inFlightBounceReselectCount >= MAX_BOUNCE_RESELECTS
+        ) return
+        cancelBounceReselectTimer?.invoke()
+        cancelBounceReselectTimer = scheduleDelayed(delayMs) {
+            cancelBounceReselectTimer = null
+            if (opToken != expectedToken) return@scheduleDelayed
+            val liveOp = state as? OpState.BulkAdding ?: return@scheduleDelayed
+            val inFlight = liveOp.inFlight ?: return@scheduleDelayed
+            if (liveOp.inFlightAwaitingRetry || liveOp.inFlightConfirmingSinceMs != null ||
+                liveOp.inFlightBounceReselectCount >= MAX_BOUNCE_RESELECTS
+            ) return@scheduleDelayed
+            val snap = gateway.readSnapshot()
+            if (!snap.owned || snap.sessionToken != liveOp.sessionToken) return@scheduleDelayed
+            if (snap.activeSpeakers.any { sameRoute(it.id, inFlight.routeId) }) return@scheduleDelayed
+            val freshCtrl = snap.controllerId ?: return@scheduleDelayed
+            val addable = snap.addableSpeakers.firstOrNull {
+                sameRoute(it.id, inFlight.routeId) ||
+                    (inFlight.aliases.isNotEmpty() &&
+                        PhoneCastSpeakerState.routeMatchesAliases(it.id, it.aliases, inFlight.aliases))
+            } ?: return@scheduleDelayed
+            val nextCount = liveOp.inFlightBounceReselectCount + 1
+            state = liveOp.copy(
+                inFlight = inFlight.copy(routeId = addable.id),
+                inFlightBounceReselectCount = nextCount
+            )
+            PhoneCastVerboseLog.log(
+                "Coordinator",
+                "bounceCommitReselect op=BulkAdding target='${inFlight.name}' count=$nextCount/$MAX_BOUNCE_RESELECTS"
+            )
+            gateway.selectMr2Route(freshCtrl, addable.id)
+            if (nextCount < MAX_BOUNCE_RESELECTS) {
+                scheduleBulkBounceCommitReselect(expectedToken, BOUNCE_RESELECT_STALL_MS)
+            }
         }
     }
 
@@ -774,20 +1322,27 @@ internal class PhoneCastSpeakerCoordinator(
         val absent = snap.isIndividualMembershipKnown && snap.activeSpeakers.none { sameRoute(it.id, op.routeId) }
         val now = clockMs()
         if (absent) {
-            if (isMemberSettled(op.confirmingSinceMs, now)) {
-                recordSettledChange(op.routeId, op.name, added = false, sessionToken = op.sessionToken, now = now)
+            var activeOp = op
+            if (activeOp.awaitingRetry) {
+                cancelRetryTimer?.invoke()
+                cancelRetryTimer = null
+                activeOp = activeOp.copy(awaitingRetry = false, deadlineMs = now + MEMBER_RETRY_TIMEOUT_MS)
+                setState(activeOp, MEMBER_RETRY_TIMEOUT_MS)
+            }
+            if (isMemberSettled(activeOp.confirmingSinceMs, now)) {
+                recordSettledChange(activeOp.routeId, activeOp.name, added = false, sessionToken = activeOp.sessionToken, now = now)
                 PhoneDiagnosticLog.record(
                     "CastSpeakers",
-                    "op=Removing settled opRoute=${PhoneDiagnosticLog.redactIdentity(op.routeId)} elapsedMs=${now - op.startedAtMs}"
+                    "op=Removing settled opRoute=${PhoneDiagnosticLog.redactIdentity(activeOp.routeId)} elapsedMs=${now - activeOp.startedAtMs} retries=${activeOp.retryAttempt}"
                 )
                 finishOp(message = null, isError = false)
                 return
             }
-            if (op.confirmingSinceMs == null) {
-                state = op.copy(confirmingSinceMs = now)
+            if (activeOp.confirmingSinceMs == null) {
+                state = activeOp.copy(confirmingSinceMs = now)
                 PhoneDiagnosticLog.record(
                     "CastSpeakers",
-                    "op=Removing confirming opRoute=${PhoneDiagnosticLog.redactIdentity(op.routeId)} elapsedMs=${now - op.startedAtMs}"
+                    "op=Removing confirming opRoute=${PhoneDiagnosticLog.redactIdentity(activeOp.routeId)} elapsedMs=${now - activeOp.startedAtMs}"
                 )
                 scheduleSettleCheck(opToken, memberSettleMs)
                 gateway.onStateChanged()
@@ -800,7 +1355,9 @@ internal class PhoneCastSpeakerCoordinator(
                     "CastSpeakers",
                     "op=Removing bouncedInFinalGrace opRoute=${PhoneDiagnosticLog.redactIdentity(op.routeId)} elapsedMs=${now - op.startedAtMs}"
                 )
-                finishOp("Couldn't confirm removing ${op.name}", isError = true)
+                if (!scheduleRemovingRetry(op, reason = "bouncedInFinalGrace")) {
+                    finishOp("Couldn't confirm removing ${op.name}", isError = true)
+                }
                 return
             }
             state = op.copy(confirmingSinceMs = null)
@@ -823,9 +1380,18 @@ internal class PhoneCastSpeakerCoordinator(
             val present = snap.activeSpeakers.any { sameRoute(it.id, inFlight.routeId) }
             val now = clockMs()
             if (present) {
-                if (!isMemberSettled(op.inFlightConfirmingSinceMs, now)) {
-                    if (op.inFlightConfirmingSinceMs == null) {
-                        state = op.copy(inFlightConfirmingSinceMs = now)
+                cancelBounceReselectTimer?.invoke()
+                cancelBounceReselectTimer = null
+                var activeOp = op
+                if (activeOp.inFlightAwaitingRetry) {
+                    cancelRetryTimer?.invoke()
+                    cancelRetryTimer = null
+                    activeOp = activeOp.copy(inFlightAwaitingRetry = false, deadlineMs = now + MEMBER_RETRY_TIMEOUT_MS)
+                    setState(activeOp, MEMBER_RETRY_TIMEOUT_MS)
+                }
+                if (!isMemberSettled(activeOp.inFlightConfirmingSinceMs, now)) {
+                    if (activeOp.inFlightConfirmingSinceMs == null) {
+                        state = activeOp.copy(inFlightConfirmingSinceMs = now)
                         PhoneDiagnosticLog.record(
                             "CastSpeakers",
                             "op=BulkAdding confirming opRoute=${PhoneDiagnosticLog.redactIdentity(inFlight.routeId)}"
@@ -837,13 +1403,23 @@ internal class PhoneCastSpeakerCoordinator(
                 }
                 cancelSettleTimer?.invoke()
                 cancelSettleTimer = null
-                recordSettledChange(inFlight.routeId, inFlight.name, added = true, sessionToken = op.sessionToken, now = now)
-                val updated = op.copy(
-                    completedCount = op.completedCount + 1,
+                recordSettledChange(
+                    routeId = inFlight.routeId,
+                    name = inFlight.name,
+                    added = true,
+                    sessionToken = activeOp.sessionToken,
+                    now = now,
+                    aliases = inFlight.aliases
+                )
+                val updated = activeOp.copy(
+                    completedCount = activeOp.completedCount + 1,
                     inFlight = null,
                     inFlightConfirmingSinceMs = null,
                     inFlightFinalSettleGrace = false,
-                    completedRouteIds = op.completedRouteIds + inFlight.routeId
+                    inFlightRetryAttempt = 0,
+                    inFlightAwaitingRetry = false,
+                    inFlightBounceReselectCount = 0,
+                    completedRouteIds = activeOp.completedRouteIds + inFlight.routeId
                 )
                 if (updated.cancelledRemaining || updated.remainingQueue.isEmpty()) {
                     val partial = updated.completedCount < updated.totalCount
@@ -865,20 +1441,7 @@ internal class PhoneCastSpeakerCoordinator(
                         "CastSpeakers",
                         "op=BulkAdding bouncedInFinalGrace opRoute=${PhoneDiagnosticLog.redactIdentity(inFlight.routeId)}"
                     )
-                    val updated = op.copy(
-                        inFlight = null,
-                        inFlightConfirmingSinceMs = null,
-                        inFlightFinalSettleGrace = false
-                    )
-                    if (!updated.cancelledRemaining && updated.remainingQueue.isNotEmpty()) {
-                        advanceBulkAdd(updated, snap)
-                    } else {
-                        val partial = updated.completedCount < updated.totalCount
-                        finishOp(
-                            message = "Added ${updated.completedCount} of ${updated.totalCount} speakers",
-                            isError = partial && !updated.cancelledRemaining
-                        )
-                    }
+                    retryOrSkipBulkInFlight(op, snap, reason = "bouncedInFinalGrace")
                     return
                 }
                 state = op.copy(inFlightConfirmingSinceMs = null)
@@ -886,6 +1449,7 @@ internal class PhoneCastSpeakerCoordinator(
                     "CastSpeakers",
                     "op=BulkAdding bounced opRoute=${PhoneDiagnosticLog.redactIdentity(inFlight.routeId)}"
                 )
+                scheduleBulkBounceCommitReselect(opToken)
                 gateway.onStateChanged()
             }
             return
@@ -950,10 +1514,26 @@ internal class PhoneCastSpeakerCoordinator(
                     inFlight = next.copy(routeId = addable.id),
                     inFlightConfirmingSinceMs = null,
                     inFlightFinalSettleGrace = false,
+                    inFlightRetryAttempt = 0,
+                    inFlightAwaitingRetry = false,
+                    inFlightBounceReselectCount = 0,
                     completedRouteIds = completedIds,
                     deadlineMs = clockMs() + MEMBER_OP_TIMEOUT_MS
                 )
                 setState(nextState, MEMBER_OP_TIMEOUT_MS)
+                return
+            } else if (maxMemberRetries > 0) {
+                val retryState = op.copy(
+                    remainingQueue = deferred + queue.toList(),
+                    completedCount = completed,
+                    inFlight = next.copy(routeId = addable.id),
+                    inFlightConfirmingSinceMs = null,
+                    inFlightFinalSettleGrace = false,
+                    inFlightRetryAttempt = 1,
+                    inFlightAwaitingRetry = true,
+                    completedRouteIds = completedIds
+                )
+                scheduleBulkInFlightRetry(retryState, retryBackoffMs(1))
                 return
             }
         }
@@ -981,7 +1561,15 @@ internal class PhoneCastSpeakerCoordinator(
         )
     }
 
-    private fun recordSettledChange(routeId: String, name: String, added: Boolean, sessionToken: Int, now: Long) {
+    private fun recordSettledChange(
+        routeId: String,
+        name: String,
+        added: Boolean,
+        sessionToken: Int,
+        now: Long,
+        aliases: Set<String> = emptySet(),
+        autoRecovered: Boolean = false
+    ) {
         recentSettledChanges.removeAll {
             (now > it.expiresAtMs && it.pendingContradictionSinceMs == null) || sameRoute(it.routeId, routeId)
         }
@@ -992,7 +1580,9 @@ internal class PhoneCastSpeakerCoordinator(
                 added = added,
                 sessionToken = sessionToken,
                 settledAtMs = now,
-                expiresAtMs = now + ROLLBACK_WATCH_MS
+                expiresAtMs = now + ROLLBACK_WATCH_MS,
+                aliases = aliases,
+                autoRecovered = autoRecovered
             )
         )
         rescheduleRollbackTimer(now)
@@ -1181,7 +1771,15 @@ internal class PhoneCastSpeakerCoordinator(
                 val present = snap.owned && snap.sessionToken == current.sessionToken &&
                     snap.activeSpeakers.any { sameRoute(it.id, current.routeId) }
                 if (present && isMemberSettled(current.confirmingSinceMs, now)) {
-                    recordSettledChange(current.routeId, current.name, added = true, sessionToken = current.sessionToken, now = now)
+                    recordSettledChange(
+                        routeId = current.routeId,
+                        name = current.name,
+                        added = true,
+                        sessionToken = current.sessionToken,
+                        now = now,
+                        aliases = current.aliases,
+                        autoRecovered = current.autoRecovery
+                    )
                     PhoneDiagnosticLog.record(
                         "CastSpeakers",
                         "op=Adding settledAtDeadline opRoute=${PhoneDiagnosticLog.redactIdentity(current.routeId)}"
@@ -1197,9 +1795,13 @@ internal class PhoneCastSpeakerCoordinator(
                 } else {
                     PhoneDiagnosticLog.record(
                         "CastSpeakers",
-                        "op=Adding timeout opRoute=${PhoneDiagnosticLog.redactIdentity(current.routeId)} elapsedMs=${now - current.startedAtMs}"
+                        "op=Adding timeout opRoute=${PhoneDiagnosticLog.redactIdentity(current.routeId)} elapsedMs=${now - current.startedAtMs} attempt=${current.retryAttempt}"
                     )
-                    finishOp("Couldn't confirm adding ${current.name}", isError = true)
+                    if (!snap.owned || snap.sessionToken != current.sessionToken ||
+                        !scheduleAddingRetry(current, reason = "timeout")
+                    ) {
+                        finishOp(addingFailureMessage(current), isError = true)
+                    }
                 }
             }
             is OpState.Removing -> {
@@ -1223,9 +1825,13 @@ internal class PhoneCastSpeakerCoordinator(
                 } else {
                     PhoneDiagnosticLog.record(
                         "CastSpeakers",
-                        "op=Removing timeout opRoute=${PhoneDiagnosticLog.redactIdentity(current.routeId)} elapsedMs=${now - current.startedAtMs}"
+                        "op=Removing timeout opRoute=${PhoneDiagnosticLog.redactIdentity(current.routeId)} elapsedMs=${now - current.startedAtMs} attempt=${current.retryAttempt}"
                     )
-                    finishOp("Couldn't confirm removing ${current.name}", isError = true)
+                    if (!snap.owned || snap.sessionToken != current.sessionToken ||
+                        !scheduleRemovingRetry(current, reason = "timeout")
+                    ) {
+                        finishOp("Couldn't confirm removing ${current.name}", isError = true)
+                    }
                 }
             }
             is OpState.BulkAdding -> {
@@ -1239,11 +1845,12 @@ internal class PhoneCastSpeakerCoordinator(
                     if (isMemberSettled(current.inFlightConfirmingSinceMs, now)) {
                         inFlightSucceeded = true
                         recordSettledChange(
-                            inFlight.routeId,
-                            inFlight.name,
+                            routeId = inFlight.routeId,
+                            name = inFlight.name,
                             added = true,
                             sessionToken = current.sessionToken,
-                            now = now
+                            now = now,
+                            aliases = inFlight.aliases
                         )
                         nextCompletedIds = current.completedRouteIds + inFlight.routeId
                     } else if (current.inFlightConfirmingSinceMs != null && !current.inFlightFinalSettleGrace) {
@@ -1256,12 +1863,18 @@ internal class PhoneCastSpeakerCoordinator(
                         return
                     }
                 }
+                if (!inFlightSucceeded && inFlight != null) {
+                    retryOrSkipBulkInFlight(current, snap, reason = "timeout")
+                    return
+                }
                 val completed = if (inFlightSucceeded) current.completedCount + 1 else current.completedCount
                 val updated = current.copy(
                     completedCount = completed,
                     inFlight = null,
                     inFlightConfirmingSinceMs = null,
                     inFlightFinalSettleGrace = false,
+                    inFlightRetryAttempt = 0,
+                    inFlightAwaitingRetry = false,
                     completedRouteIds = nextCompletedIds
                 )
                 if (inFlight != null && !updated.cancelledRemaining && updated.remainingQueue.isNotEmpty() &&
@@ -1329,24 +1942,78 @@ internal class PhoneCastSpeakerCoordinator(
     }
 
     private fun setState(newState: OpState, timeoutMs: Long) {
+        val prevSummary = statusSummaryForLog()
         cancelOpTimer?.invoke()
         cancelSettleTimer?.invoke()
         cancelSettleTimer = null
+        cancelRetryTimer?.invoke()
+        cancelRetryTimer = null
+        cancelBounceReselectTimer?.invoke()
+        cancelBounceReselectTimer = null
         val token = ++opToken
         state = newState
+        PhoneCastVerboseLog.log("Coordinator", "setState $prevSummary -> ${statusSummaryForLog()} timeoutMs=$timeoutMs")
         gateway.setActiveDiscoveryEnabled(newState !is OpState.Idle)
         cancelOpTimer = scheduleDelayed(timeoutMs) { handleTimeout(token) }
         gateway.onStateChanged()
     }
 
     private fun finishOp(message: String?, isError: Boolean) {
+        val prevState = state
+        val prevSummary = statusSummaryForLog()
         cancelOpTimer?.invoke()
         cancelOpTimer = null
         cancelSettleTimer?.invoke()
         cancelSettleTimer = null
+        cancelRetryTimer?.invoke()
+        cancelRetryTimer = null
+        cancelBounceReselectTimer?.invoke()
+        cancelBounceReselectTimer = null
         opToken += 1
         state = OpState.Idle
+        PhoneCastVerboseLog.log("Coordinator", "finishOp from=$prevSummary isError=$isError msg=${message ?: "none"}")
         gateway.setActiveDiscoveryEnabled(false)
+        if ((prevState is OpState.Adding || prevState is OpState.Removing || prevState is OpState.BulkAdding) &&
+            pendingAutoRecoveries.isNotEmpty()
+        ) {
+            val snap = gateway.readSnapshot()
+            val now = clockMs()
+            if (!isError && message.isNullOrBlank()) {
+                while (pendingAutoRecoveries.isNotEmpty()) {
+                    val queued = pendingAutoRecoveries.removeFirst()
+                    if (!snap.owned || snap.sessionToken != queued.sessionToken) continue
+                    if (snap.activeSpeakers.any { sameRoute(it.id, queued.routeId) }) continue
+                    val recoveryBase = OpState.Adding(
+                        routeId = queued.routeId,
+                        name = queued.name,
+                        sessionToken = queued.sessionToken,
+                        controllerId = snap.controllerId.orEmpty(),
+                        deadlineMs = now + MEMBER_RETRY_TIMEOUT_MS,
+                        confirmingSinceMs = null,
+                        startedAtMs = now,
+                        retryAttempt = (maxMemberRetries - 1).coerceAtLeast(0),
+                        awaitingRetry = false,
+                        aliases = queued.aliases,
+                        autoRecovery = true
+                    )
+                    if (scheduleAddingRetry(recoveryBase, reason = "queuedPostSettleRollback")) {
+                        return
+                    }
+                }
+            } else {
+                while (pendingAutoRecoveries.isNotEmpty()) {
+                    val queued = pendingAutoRecoveries.removeFirst()
+                    if (snap.owned && snap.sessionToken == queued.sessionToken &&
+                        snap.activeSpeakers.none { sameRoute(it.id, queued.routeId) }
+                    ) {
+                        val noticeMsg = "${queued.name} disconnected from the speaker group"
+                        if (noticeMsg !in deferredRollbackNotices) deferredRollbackNotices.add(noticeMsg)
+                    }
+                }
+            }
+        } else {
+            pendingAutoRecoveries.clear()
+        }
         val deferred = if (deferredRollbackNotices.isNotEmpty()) {
             deferredRollbackNotices.joinToString(" · ").also { deferredRollbackNotices.clear() }
         } else null
@@ -1400,8 +2067,16 @@ internal class PhoneCastSpeakerCoordinator(
 
     companion object {
         const val MEMBER_OP_TIMEOUT_MS = 8_000L
+        const val MEMBER_RETRY_TIMEOUT_MS = 6_000L
+        const val MAX_MEMBER_RETRIES = 2
+        const val RETRY_BACKOFF_FIRST_MS = 700L
+        const val RETRY_BACKOFF_SECOND_MS = 1_200L
         const val MEMBER_SETTLE_MS = 750L
-        const val ROLLBACK_WATCH_MS = 6_000L
+        const val BOUNCE_RESELECT_DELAY_MS = 140L
+        const val BOUNCE_RESELECT_STALL_MS = 1_200L
+        const val MAX_BOUNCE_RESELECTS = 4
+        const val AUTO_RECOVERY_BACKOFF_MS = 250L
+        const val ROLLBACK_WATCH_MS = 15_000L
         const val TRANSFER_TIMEOUT_MS = 15_000L
         const val SURVIVOR_READY_TIMEOUT_MS = 10_000L
         const val CAST_END_HANDOFF_TIMEOUT_MS = 5_000L

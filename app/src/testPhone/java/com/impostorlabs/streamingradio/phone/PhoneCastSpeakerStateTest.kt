@@ -648,4 +648,61 @@ class PhoneCastSpeakerStateTest {
             snap.addableSpeakers.map { it.name }
         )
     }
+
+    @Test
+    fun cleansDynamicGroupCountSuffixFromIndividualSpeakerRowNames() {
+        val eastId = "com.google.android.gms/.cast.media.CastMediaRoute2ProviderService_Persistent:east-1"
+        val southId = "com.google.android.gms/.cast.media.CastMediaRoute2ProviderService_Persistent:south-1"
+        val kidsId = "com.google.android.gms/.cast.media.CastMediaRoute2ProviderService_Persistent:kids-1"
+        val snap = PhoneCastSpeakerState.build(
+            selectedMr2 = listOf(
+                PhoneCastSpeakerState.RouteRecord(id = eastId, name = "East Speaker + 2", kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER),
+                PhoneCastSpeakerState.RouteRecord(id = southId, name = "South Speaker", kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER),
+                PhoneCastSpeakerState.RouteRecord(id = kidsId, name = "Kids Speaker", kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER)
+            ),
+            deselectableIds = setOf(southId, kidsId),
+            selectableMr2 = emptyList(),
+            discoveredAx = emptyList(),
+            selectedAxId = null,
+            fallbackActiveName = "East Speaker + 2",
+            fallbackActiveId = "east-1"
+        )
+        assertEquals(
+            listOf("East Speaker", "South Speaker", "Kids Speaker"),
+            snap.activeSpeakers.map { it.name }
+        )
+        assertEquals("East Speaker", PhoneCastSpeakerState.cleanIndividualSpeakerName("East Speaker + 2", null))
+        assertEquals("East Speaker", PhoneCastSpeakerState.cleanIndividualSpeakerName("East Speaker + 2", "East Speaker"))
+
+        val ephemeralUuidGroup = PhoneCastSpeakerState.RouteRecord(
+            id = "com.google.android.gms/.cast.media.CastMediaRoute2ProviderService_Persistent:72f802cc-ff96-4e07-a9bd-9c2b632a8d27",
+            name = "East Speaker + 1",
+            kind = PhoneCastSpeakerState.SpeakerKind.GROUP,
+            isAggregateOrGroupRoute = true,
+            isDynamicGroupRoute = false
+        )
+        val staticLivingRoom = PhoneCastSpeakerState.RouteRecord(
+            id = "com.google.android.gms/.cast.media.CastMediaRoute2ProviderService_Persistent:edaade68-d02f-4532-ad5a-9fc8072f6b17",
+            name = "- Living Room Speakers",
+            kind = PhoneCastSpeakerState.SpeakerKind.GROUP,
+            isAggregateOrGroupRoute = true,
+            isDynamicGroupRoute = false
+        )
+        val filteredSnap = PhoneCastSpeakerState.build(
+            selectedMr2 = listOf(
+                PhoneCastSpeakerState.RouteRecord(id = eastId, name = "East Speaker", kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER)
+            ),
+            deselectableIds = emptySet(),
+            selectableMr2 = emptyList(),
+            discoveredAx = listOf(ephemeralUuidGroup, staticLivingRoom),
+            selectedAxId = null,
+            fallbackActiveName = "East Speaker",
+            fallbackActiveId = "east-1"
+        )
+        assertEquals(
+            "Ephemeral UUID dynamic group ('East Speaker + 1') must never leak into switchable GROUPS",
+            listOf("- Living Room Speakers"),
+            filteredSnap.switchableSpeakers.map { it.name }
+        )
+    }
 }

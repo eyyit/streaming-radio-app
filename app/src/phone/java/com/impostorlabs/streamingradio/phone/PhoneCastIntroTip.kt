@@ -18,6 +18,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.core.view.ViewCompat
 import androidx.mediarouter.app.MediaRouteButton
 import com.impostorlabs.streamingradio.data.AppearanceTheme
+import com.impostorlabs.streamingradio.data.StationCatalog
 
 /** Introduces speaker playback beside the existing Cast control on first use. */
 internal class PhoneCastIntroTip(
@@ -30,6 +31,7 @@ internal class PhoneCastIntroTip(
     private var previousForeground: Drawable? = null
     private var anchorHighlighted = false
     private var layoutListener: View.OnLayoutChangeListener? = null
+    private var programmaticDismiss = false
 
     fun setAvailable(value: Boolean) {
         available = value
@@ -38,12 +40,25 @@ internal class PhoneCastIntroTip(
 
     fun dismiss() {
         removeLayoutListener()
-        popup?.dismiss()
+        val active = popup ?: return
+        programmaticDismiss = true
+        try {
+            active.dismiss()
+        } finally {
+            programmaticDismiss = false
+        }
+    }
+
+    private fun acknowledge() {
+        preferences.edit().putBoolean(SHOWN, true).apply()
+        dismiss()
     }
 
     fun showIfAvailable() {
         if (!available || popup != null || activity.isFinishing ||
-            preferences.getBoolean(SHOWN, false)) return
+            preferences.getBoolean(SHOWN, false) ||
+            !PhoneHelpWalkthrough.isCompleted(activity) ||
+            StationCatalog.get(activity.applicationContext).all().isEmpty()) return
         if (!anchor.isAttachedToWindow || !anchor.isLaidOut || !anchor.isShown ||
             !anchor.isEnabled || anchor.width == 0 || anchor.height == 0) {
             waitForVisibleAnchor()
@@ -97,10 +112,10 @@ internal class PhoneCastIntroTip(
             isClickable = true
             contentDescription = "Dismiss Cast introduction"
             setPadding(tipPixels(12), tipPixels(8), tipPixels(12), tipPixels(8))
-            setOnClickListener { this@PhoneCastIntroTip.dismiss() }
+            setOnClickListener { this@PhoneCastIntroTip.acknowledge() }
             setOnKeyListener { _, keyCode, event ->
                 if (keyCode == KeyEvent.KEYCODE_ESCAPE && event.action == KeyEvent.ACTION_DOWN) {
-                    this@PhoneCastIntroTip.dismiss()
+                    this@PhoneCastIntroTip.acknowledge()
                     true
                 } else false
             }
@@ -115,7 +130,7 @@ internal class PhoneCastIntroTip(
         )
         val tipHeight = tipContent.measuredHeight
         val dismissOnBack = object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() = dismiss()
+            override fun handleOnBackPressed() = acknowledge()
         }
         val tipWindow = PopupWindow(
             tipContent,
@@ -129,6 +144,9 @@ internal class PhoneCastIntroTip(
             if (Build.VERSION.SDK_INT >= 29) isTouchModal = false
             inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
             setOnDismissListener {
+                if (!programmaticDismiss) {
+                    preferences.edit().putBoolean(SHOWN, true).apply()
+                }
                 dismissOnBack.remove()
                 restoreAnchor()
                 popup = null
@@ -162,7 +180,6 @@ internal class PhoneCastIntroTip(
         tipWindow.showAtLocation(hostView, Gravity.TOP or Gravity.START, tipStart, tipTop)
         activity.onBackPressedDispatcher.addCallback(activity, dismissOnBack)
         removeLayoutListener()
-        preferences.edit().putBoolean(SHOWN, true).apply()
         acknowledgeTip.requestFocus()
         tipContent.announceForAccessibility(
             "Play on a speaker. Tap the Cast button to choose an available speaker."

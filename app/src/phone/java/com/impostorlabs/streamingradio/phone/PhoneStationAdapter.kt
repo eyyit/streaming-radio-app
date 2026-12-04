@@ -30,6 +30,7 @@ import com.impostorlabs.streamingradio.data.StationCatalog
 import com.impostorlabs.streamingradio.playback.ArtworkWorkScheduler
 import com.impostorlabs.streamingradio.playback.LivePlaybackHub
 import com.impostorlabs.streamingradio.playback.SessionMetadataComposer
+import com.impostorlabs.streamingradio.ui.CrossfadeArtworkDrawable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -274,7 +275,7 @@ internal class PhoneStationAdapter(
         row.addView(selected, LinearLayout.LayoutParams(PhoneUi.dp(c, 3), PhoneUi.dp(c, 48)))
         val art = FrameLayout(c).apply { background = PhoneUi.shape(c, PhoneUi.SURFACE, 8); clipToOutline = true }
         val initials = PhoneUi.text(c, size = 18f).apply { gravity = Gravity.CENTER }
-        val logo = ImageView(c).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
+        val logo = ImageView(c).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
         art.addView(initials, FrameLayout.LayoutParams(-1, -1)); art.addView(logo, FrameLayout.LayoutParams(-1, -1))
         row.addView(art, LinearLayout.LayoutParams(PhoneUi.dp(c, 40), PhoneUi.dp(c, 40)).apply {
             marginStart = PhoneUi.dp(c, 10); marginEnd = PhoneUi.dp(c, 12)
@@ -350,10 +351,11 @@ internal class PhoneStationAdapter(
             holder.initials.visibility = View.GONE
             holder.logo.visibility = View.VISIBLE
             if (uri == null && fallback != R.drawable.station_artwork_fallback) {
+                CrossfadeArtworkDrawable.cancelOn(holder.logo)
                 holder.logo.setImageResource(fallback)
             } else {
                 val nextDrawable = artworkCache.drawable(uri, station.title)
-                val currentDrawable = holder.logo.drawable
+                val currentDrawable = CrossfadeArtworkDrawable.unwrap(holder.logo.drawable)
                 val sameBitmap = currentDrawable is android.graphics.drawable.BitmapDrawable &&
                     nextDrawable is android.graphics.drawable.BitmapDrawable &&
                     currentDrawable.bitmap === nextDrawable.bitmap
@@ -361,7 +363,20 @@ internal class PhoneStationAdapter(
                     nextDrawable is PhoneStationArtwork &&
                     currentDrawable.toString() == nextDrawable.toString()
                 if (!sameBitmap && !sameInitials) {
-                    holder.logo.setImageDrawable(nextDrawable)
+                    val shouldCrossfade = refreshArtwork &&
+                        holder.artworkAttached &&
+                        prefs.artworkTransitionsEnabled &&
+                        currentDrawable != null
+                    if (shouldCrossfade) {
+                        CrossfadeArtworkDrawable.transition(
+                            holder.logo,
+                            nextDrawable,
+                            CrossfadeArtworkDrawable.ROW_DURATION_MS
+                        )
+                    } else {
+                        CrossfadeArtworkDrawable.cancelOn(holder.logo)
+                        holder.logo.setImageDrawable(nextDrawable)
+                    }
                 }
             }
         }
@@ -383,6 +398,7 @@ internal class PhoneStationAdapter(
     }
 
     override fun onViewRecycled(holder: Holder) {
+        CrossfadeArtworkDrawable.cancelOn(holder.logo)
         holder.initials.visibility = View.GONE
         holder.logo.setImageDrawable(null)
         holder.artworkStationId = null

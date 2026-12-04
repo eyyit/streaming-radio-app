@@ -20,6 +20,7 @@ import android.widget.TextView
 import androidx.appcompat.widget.AppCompatImageView
 import androidx.core.animation.doOnEnd
 import androidx.core.graphics.createBitmap
+import com.impostorlabs.streamingradio.ui.CrossfadeArtworkDrawable
 import kotlin.math.abs
 
 /** Turns artwork within the carousel while keeping the view's touch area fixed. */
@@ -221,6 +222,7 @@ internal class PhoneCarouselArtwork @JvmOverloads constructor(
         }
         removeCallbacks(release)
         stopMotion()
+        CrossfadeArtworkDrawable.finishOn(this)
         if (carouselOffset == 0f && distance != 0f && dragCover == null && drawable != null) {
             dragCover = captureCarouselArtwork()
         }
@@ -265,6 +267,7 @@ internal class PhoneCarouselArtwork @JvmOverloads constructor(
             carouselPreviewStationId == id && carouselPreviewStep == step
         }
         reset(revealDetails = false)
+        CrossfadeArtworkDrawable.finishOn(this)
         val current = drawable
         if (previous == null || id == null || !canAnimate(enabled) || current == null) {
             coverMoving = false
@@ -287,6 +290,7 @@ internal class PhoneCarouselArtwork @JvmOverloads constructor(
     }
 
     private fun captureCarouselArtwork(): Bitmap {
+        CrossfadeArtworkDrawable.finishOn(this)
         val scale = minOf(1f, 384f / maxOf(width, height))
         val bitmap = createBitmap(
             (width * scale).toInt().coerceAtLeast(1),

@@ -12,6 +12,7 @@ import com.impostorlabs.streamingradio.playback.ArtworkAccessPolicy
 import com.impostorlabs.streamingradio.playback.ArtworkContentProvider
 import com.impostorlabs.streamingradio.playback.ArtworkWorkScheduler
 import com.impostorlabs.streamingradio.ui.BitmapArtworkLoader
+import com.impostorlabs.streamingradio.ui.FramedArtworkDrawable
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
@@ -91,7 +92,7 @@ internal class PhoneStationArtworkCache(
         val thumbnail = rowThumbnails.get(uri.toString())
             ?.takeIf { it.policyKey == policyKey(uri) && !it.bitmap.isRecycled }
             ?: return PhoneStationArtwork(name)
-        return BitmapDrawable(cacheContext.resources, thumbnail.bitmap)
+        return FramedArtworkDrawable(cacheContext.resources, thumbnail.bitmap)
     }
 
     /** Reuses a disk thumbnail or an already available source before displaying a row. */

@@ -40,7 +40,8 @@ internal object PhoneCastSpeakerState {
         val migrationTargetAliases: Set<String> = emptySet(),
         val migrationTargetName: String? = null,
         val migrationSurvivorIds: List<String> = emptyList(),
-        val aliases: Set<String> = emptySet()
+        val aliases: Set<String> = emptySet(),
+        val subtitle: String? = null
     )
 
     data class AvailableSpeaker(
@@ -63,6 +64,27 @@ internal object PhoneCastSpeakerState {
     }
 
     private const val CAST_PROVIDER_PREFIX = "com.google.android.gms/.cast."
+    private val DYNAMIC_GROUP_COUNT_SUFFIX = Regex("\\s+\\+\\s+\\d+$")
+
+    internal fun isEphemeralDynamicGroupName(name: String): Boolean =
+        DYNAMIC_GROUP_COUNT_SUFFIX.containsMatchIn(name.trim())
+
+    internal fun isEphemeralDynamicGroupRoute(record: RouteRecord): Boolean =
+        record.isDynamicGroupRoute ||
+            record.id.endsWith("-groupRoute") ||
+            ((record.kind == SpeakerKind.GROUP || record.isAggregateOrGroupRoute) &&
+                isEphemeralDynamicGroupName(record.name))
+
+    internal fun cleanIndividualSpeakerName(rawName: String, fallbackName: String? = null): String {
+        val trimmed = rawName.trim()
+        val fallbackClean = fallbackName?.trim()?.takeIf {
+            it.isNotEmpty() && !DYNAMIC_GROUP_COUNT_SUFFIX.containsMatchIn(it)
+        }
+        if (DYNAMIC_GROUP_COUNT_SUFFIX.containsMatchIn(trimmed)) {
+            return fallbackClean ?: trimmed.replace(DYNAMIC_GROUP_COUNT_SUFFIX, "").trim().ifEmpty { trimmed }
+        }
+        return trimmed
+    }
 
     private data class AliasIndex(
         val cleaned: Set<String>,
@@ -293,16 +315,25 @@ internal object PhoneCastSpeakerState {
             }.asIterable()
         )
 
+        val cleanName = if (selected.kind != SpeakerKind.GROUP && !selected.isAggregateOrGroupRoute) {
+            cleanIndividualSpeakerName(selected.name, displayRoute?.name)
+        } else {
+            selected.name
+        }
+        val cleanSubtitle = selected.subtitle
+            ?: displayRoute?.subtitle?.takeUnless { it.equals("Speaker group", ignoreCase = true) }
+
         return ActiveSpeaker(
             id = selected.id,
-            name = selected.name,
+            name = cleanName,
             kind = selected.kind,
             canDeselect = canDeselect,
             volume = displayedVolume?.takeIf { displayedMaximum > 0 },
             volumeMax = displayedMaximum,
             writableAxRouteId = volumeRoute?.id,
             writableVolumeMax = volumeRoute?.volumeMax ?: 0,
-            aliases = trustedAliases
+            aliases = trustedAliases,
+            subtitle = cleanSubtitle
         )
     }
 
@@ -319,7 +350,8 @@ internal object PhoneCastSpeakerState {
                 volumeWritable && selected.volumeMax > 0
             },
             writableVolumeMax = if (volumeWritable) selected.volumeMax else 0,
-            aliases = normalizedAliases(selected.id, selected.aliases)
+            aliases = normalizedAliases(selected.id, selected.aliases),
+            subtitle = selected.subtitle
         )
     }
 
@@ -473,8 +505,8 @@ internal object PhoneCastSpeakerState {
 
         val switches = mutableListOf<AvailableSpeaker>()
         for (advertised in discoveredAx) {
-            // Never surface ephemeral active Cast dynamic group routes (`...-groupRoute`) in Switch list.
-            if (advertised.isDynamicGroupRoute || advertised.id.endsWith("-groupRoute")) continue
+            // Never surface ephemeral active Cast dynamic group routes (`...-groupRoute` or `"Speaker + 1"`) in Switch list.
+            if (isEphemeralDynamicGroupRoute(advertised)) continue
             if (unavailableKeys.add(canonicalKey(advertised.id))) {
                 switches.add(availableSpeaker(advertised, canAdd = false))
             }
