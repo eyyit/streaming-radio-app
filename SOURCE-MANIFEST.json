@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "project": "Streaming Radio independent source candidate",
-  "gitHead": "48aebc539b0d4799799d9f49857f96af865e4427",
+  "gitHead": "894bb6d87fae73b9f463f5ca001a46a581f38224",
   "workingTree": "clean",
   "hashAlgorithm": "SHA-256",
   "selfHashExcluded": true,
@@ -37,8 +37,8 @@
     },
     {
       "path": ".gitignore",
-      "size": 131,
-      "sha256": "a0a553390d61fccd6cd207402f2607d3050fe151bf0cd132e39dc745cf7ce4d3"
+      "size": 150,
+      "sha256": "5a2ec1b70bb7604c63a8c66dfdee79fd6a284b07cdb43de309fb74e075582ba4"
     },
     {
       "path": "AGENTS.md",
@@ -82,8 +82,8 @@
     },
     {
       "path": "app/build.gradle.kts",
-      "size": 10283,
-      "sha256": "dccaa8c466a7fea888f197851d485959b57fbc53fbaf88c50500cce4a94b1175"
+      "size": 10691,
+      "sha256": "d6d3e1a8ea2ab82d2902861a5b0c9b9e26955e6e4820f968281bd57d07d993e8"
     },
     {
       "path": "app/src/androidTest/java/com/impostorlabs/streamingradio/data/PlaylistRefreshCancellationRegression.kt",
@@ -562,8 +562,8 @@
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/ui/BitmapArtworkLoader.kt",
-      "size": 50642,
-      "sha256": "43d9d074bec20050f2ce77ad73af4884db2698323372cf0a0a9adddb15536dcb"
+      "size": 50752,
+      "sha256": "4cd9fd036deafa4b2ca0faaaa8b1e3c100549fb850fb65f14fc09d88f23fce57"
     },
     {
       "path": "app/src/main/res/animator/artwork_loading_rotation.xml",
@@ -747,8 +747,8 @@
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneCarouselArtwork.kt",
-      "size": 22126,
-      "sha256": "1a85e7364833b8f3bb11aae843b0b9c700ebd38e373d61441b65604e48b28998"
+      "size": 22575,
+      "sha256": "698fc3f9437a2df2cc909cc345c954136061aea620844fff4974fe49ff18d1aa"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneCastController.kt",
@@ -787,8 +787,8 @@
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneCastReceiverDialog.kt",
-      "size": 185351,
-      "sha256": "d8b842ecfcd31cb5ff8d8a30320ef009fa1b96516dd01d6c228d07496c0a3b09"
+      "size": 190509,
+      "sha256": "7bb37113c89fe4bbe385aec16f0b9a987c02439aaaea84b01a162496a02980a9"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneCastRouting.kt",
@@ -797,8 +797,8 @@
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneCastSpeakerCoordinator.kt",
-      "size": 96356,
-      "sha256": "09b90d9f1a20260bdd258ee7895b76708cba901e5447514a974dde1052c10690"
+      "size": 101513,
+      "sha256": "09202bd9cbe31df65c88779c091abb35df368a7f39778a8aab1af9bb5598da02"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneCastSpeakerState.kt",
@@ -847,8 +847,8 @@
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhonePlaybackActivity.kt",
-      "size": 52534,
-      "sha256": "f902cc5ff13d7df461ab52bd302f3504b9fdc3ea05b4fc7ca9832b3a670b7509"
+      "size": 52781,
+      "sha256": "9c66683b10060f7a3de89345a0e985daf5205ed719d8636b2d8a3426b2ea391f"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhonePlayerActivity.kt",
@@ -882,8 +882,8 @@
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneStationArtwork.kt",
-      "size": 3097,
-      "sha256": "f44c3606fa5bd64be210c33235911cc85e5879e993f49191b0d3c3a61b4942f0"
+      "size": 3259,
+      "sha256": "680498fc7bd04addbed408a7770bb27ff4de87c7fd1e52a64566f125af80a31c"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneStationArtworkCache.kt",
@@ -1548,7 +1548,7 @@
     {
       "path": "gradle.properties",
       "size": 286,
-      "sha256": "778c981f2a4a978aa4588464f25b6bf9fd23ad9beffb5e92425458830f3d0b2d"
+      "sha256": "e0b983e0a97c4890fb4621a7ec41a9bd472b02e5385c4cef480cc2080d13fbf4"
     },
     {
       "path": "gradle/wrapper/gradle-wrapper.jar",
