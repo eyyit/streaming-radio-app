@@ -26,6 +26,17 @@ require(baseVersionCodeLong in 1L until maxPlayVersionCode) {
     "Phone and automotive version codes must both fit within the Play limit."
 }
 val baseVersionCode = baseVersionCodeLong.toInt()
+val isBundleBuild = gradle.startParameter.taskNames.any { it.contains("bundle", ignoreCase = true) }
+val localDevVersionTag = if (isBundleBuild) {
+    ""
+} else {
+    rootProject.file(".local-dev-version").takeIf { it.isFile }?.readText()?.trim().orEmpty()
+}
+val effectiveVersionName = if (localDevVersionTag.isNotEmpty()) {
+    "$sharedVersionName ($localDevVersionTag)"
+} else {
+    sharedVersionName
+}
 
 android {
     useLibrary("android.car", false)
@@ -37,7 +48,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = baseVersionCode
-        versionName = sharedVersionName
+        versionName = effectiveVersionName
         for ((field, property) in mapOf(
             "PHONE_TRANSFER_API_KEY" to "phoneTransferApiKey",
             "PHONE_TRANSFER_DATABASE_URL" to "phoneTransferDatabaseUrl",

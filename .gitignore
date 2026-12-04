@@ -13,3 +13,4 @@ captures/
 *.keystore
 .DS_Store
 Thumbs.db
+.local-dev-version

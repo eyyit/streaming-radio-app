@@ -533,6 +533,7 @@ internal class UnifiedCastSheetController(
 
     // Initial connect + bounded auto-retry state (for idle -> active seamless transition)
     private var connectingRouteId: String? = null
+    private val pendingPostConnectAdds = mutableListOf<Pair<String, String>>()
     private var connectingRouteName: String? = null
     private var connectRetryAttempt = 0
     private var connectAwaitingRetry = false
@@ -1292,6 +1293,7 @@ internal class UnifiedCastSheetController(
         stickyKnownGroups.clear()
         stickyKnownSpeakers.clear()
         stickyKnownDisplays.clear()
+        pendingPostConnectAdds.clear()
         if (snapshotOverrideForTest == null && routesOverrideForTest == null) {
             seedStickyEntriesFromRoutingCache()
         }
@@ -1368,6 +1370,7 @@ internal class UnifiedCastSheetController(
         stickyKnownGroups.clear()
         stickyKnownSpeakers.clear()
         stickyKnownDisplays.clear()
+        pendingPostConnectAdds.clear()
         cachedActiveById.clear()
         cachedAvailableById.clear()
         cachedMemberVolumeByKey.clear()
@@ -1777,8 +1780,8 @@ internal class UnifiedCastSheetController(
                 station?.title?.takeIf { it.isNotBlank() && it != displayTitle }
             )
         }
-        nowSubtitle?.text = subParts.joinToString(" · ")
-        nowSubtitle?.visibility = if (subParts.isEmpty()) View.GONE else View.VISIBLE
+        nowSubtitle?.text = if (subParts.isEmpty()) " " else subParts.joinToString(" · ")
+        nowSubtitle?.visibility = View.VISIBLE
 
         // Bind artwork thumbnail with our FramedArtworkDrawable + gentle CrossfadeArtworkDrawable
         val artView = nowArtView
@@ -1793,8 +1796,10 @@ internal class UnifiedCastSheetController(
                 SessionMetadataComposer(context, prefs).phoneStationArtworkUri(context, prefs, it)
             }
             val fallbackName = station?.title ?: displayTitle
+            val isTransientGenericFallback = trackUri == null && stationUri == null &&
+                station == null && lastArtworkSignature != null
             val sig = "$trackUri|$stationUri|$fallbackName|$onlineArt"
-            if (sig != lastArtworkSignature) {
+            if (!isTransientGenericFallback && sig != lastArtworkSignature) {
                 lastArtworkSignature = sig
                 BitmapArtworkLoader.into(
                     scope = scope,
@@ -1802,7 +1807,7 @@ internal class UnifiedCastSheetController(
                         primary = trackUri,
                         fallback = stationUri,
                         placeholderResId = R.drawable.station_artwork_fallback,
-                        animate = prefs.artworkTransitionsEnabled,
+                        animate = prefs.artworkTransitionsEnabled && (trackUri != null || stationUri != null),
                         fallbackDrawable = PhoneStationArtwork(fallbackName),
                         showFallbackWhileLoading = true
                     ),
@@ -1906,49 +1911,11 @@ internal class UnifiedCastSheetController(
     }
 
     private fun renderOperationBanner(coordinator: PhoneCastSpeakerCoordinator?) {
-        val banner = opBanner ?: return
-        val spinner = opBannerSpinner ?: return
-        val textTv = opBannerText ?: return
-        val cancelWrap = opBannerCancelWrap ?: return
-
-        val op = coordinator?.state ?: PhoneCastSpeakerCoordinator.OpState.Idle
-        val notice = coordinator?.activeNotice()
-        when (op) {
-            is PhoneCastSpeakerCoordinator.OpState.BulkAdding -> {
-                val shownIdx = (op.completedCount + if (op.inFlight != null) 1 else 0)
-                    .coerceIn(1, op.totalCount.coerceAtLeast(1))
-                banner.visibility = View.VISIBLE
-                spinner.visibility = View.VISIBLE
-                textTv.setTextColor(PhoneUi.TEXT)
-                textTv.text = context.getString(
-                    if (op.cancelledRemaining) R.string.cast_speakers_status_cancelling_bulk
-                    else R.string.cast_speakers_status_adding_bulk,
-                    shownIdx,
-                    op.totalCount
-                )
-                cancelWrap.visibility = if (op.cancelledRemaining) View.GONE else View.VISIBLE
-                return
-            }
-            // Single-destination transitions render calmly inside headerSubtitle (zero header height shift!)
-            is PhoneCastSpeakerCoordinator.OpState.Migrating,
-            is PhoneCastSpeakerCoordinator.OpState.Switching,
-            is PhoneCastSpeakerCoordinator.OpState.LocalHandoff -> {
-                banner.visibility = View.GONE
-                return
-            }
-            else -> Unit
-        }
-        val msg = localErrorNotice ?: notice?.message
-        val isErr = localErrorNotice != null || notice?.isError == true
-        if (!msg.isNullOrBlank()) {
-            banner.visibility = View.VISIBLE
-            spinner.visibility = View.GONE
-            textTv.setTextColor(if (isErr) SOFT_CORAL else PhoneUi.TEXT)
-            textTv.text = msg
-            cancelWrap.visibility = View.GONE
-        } else {
-            banner.visibility = View.GONE
-        }
+        // Keep opBanner permanently GONE so the header height and ScrollView top Y NEVER jump.
+        // BulkAdding progress and error notices render calmly in the fixed 1-line headerSubtitle.
+        opBanner?.visibility = View.GONE
+        opBannerSpinner?.visibility = View.GONE
+        opBannerCancelWrap?.visibility = View.GONE
     }
 
     private fun refreshUnifiedIdle(routing: PhoneCastRouting?) {
@@ -1996,10 +1963,11 @@ internal class UnifiedCastSheetController(
         val targetGroupKeys = groups.map { it.canonicalKey }
         val targetSpeakerKeys = speakers.map { it.canonicalKey }
         val targetDisplayKeys = displays.map { it.canonicalKey }
+        val targetInlineKeys = targetSpeakerKeys.toSet()
         val structureChanged = displayedSpeakerKeys != targetSpeakerKeys ||
             displayedGroupKeys != targetGroupKeys ||
             displayedDisplayKeys != targetDisplayKeys ||
-            displayedInlineSliderKeys.isNotEmpty()
+            displayedInlineSliderKeys != targetInlineKeys
         val scrollAnchor = if (structureChanged) {
             captureScrollAnchor(
                 targetSpeakerKeys.toSet(),
@@ -2036,7 +2004,7 @@ internal class UnifiedCastSheetController(
             contentDescription = "${context.getString(R.string.cast_speakers_this_phone)}, ${thisPhoneSub?.text}"
         }
         thisPhoneDivider?.visibility = if (speakers.isNotEmpty()) View.VISIBLE else View.GONE
-        addAllWrap?.visibility = View.GONE
+        addAllWrap?.visibility = View.INVISIBLE
 
         groupsHeader?.visibility = if (groups.isNotEmpty()) View.VISIBLE else View.GONE
         groupsCard?.visibility = if (groups.isNotEmpty()) View.VISIBLE else View.GONE
@@ -2083,7 +2051,7 @@ internal class UnifiedCastSheetController(
         displayedGroupKeys = targetGroupKeys
         displayedSpeakerKeys = targetSpeakerKeys
         displayedDisplayKeys = targetDisplayKeys
-        displayedInlineSliderKeys = emptySet()
+        displayedInlineSliderKeys = targetInlineKeys
 
         searchingRow?.visibility = if (groups.isEmpty() && speakers.isEmpty() && displays.isEmpty()) View.VISIBLE else View.GONE
         emptyStateView?.visibility = View.GONE
@@ -2107,6 +2075,17 @@ internal class UnifiedCastSheetController(
         coordinator: PhoneCastSpeakerCoordinator?
     ) {
         val rawSnapshot = full.state
+        if (owned && full.controllerId != null && coordinator != null && pendingPostConnectAdds.isNotEmpty()) {
+            val queued = pendingPostConnectAdds.toList()
+            pendingPostConnectAdds.clear()
+            val activeKeys = rawSnapshot.activeSpeakers.map { PhoneCastSpeakerState.canonicalKey(it.id) }.toSet()
+            queued.forEach { (routeId, name) ->
+                val key = PhoneCastSpeakerState.canonicalKey(routeId)
+                if (key !in activeKeys && !coordinator.isRouteAdding(routeId)) {
+                    coordinator.requestAddSpeaker(routeId, name)
+                }
+            }
+        }
 
         val activeIdsRedacted = PhoneDiagnosticLog.redactIdList(rawSnapshot.activeSpeakers.map { it.id })
         val controllerRedacted = PhoneDiagnosticLog.redactIdentity(full.controllerId ?: "none")
@@ -2152,17 +2131,33 @@ internal class UnifiedCastSheetController(
             ?: runCatching { cast?.castDevice?.friendlyName }.getOrNull()
             ?: context.getString(R.string.cast_speakers_title)
         val opState = coordinator?.state
-        headerSubtitle?.text = when (opState) {
-            is PhoneCastSpeakerCoordinator.OpState.Switching ->
+        val notice = coordinator?.activeNotice()
+        val noticeMsg = localErrorNotice ?: notice?.message
+        val noticeIsError = localErrorNotice != null || notice?.isError == true
+        val showNoticeInHeader = !noticeMsg.isNullOrBlank() && opState is PhoneCastSpeakerCoordinator.OpState.Idle
+        headerSubtitle?.setTextColor(if (showNoticeInHeader && noticeIsError) SOFT_CORAL else PhoneUi.MUTED)
+        headerSubtitle?.text = when {
+            showNoticeInHeader -> noticeMsg!!
+            opState is PhoneCastSpeakerCoordinator.OpState.BulkAdding -> {
+                val shownIdx = (opState.completedCount + if (opState.inFlight != null) 1 else 0)
+                    .coerceIn(1, opState.totalCount.coerceAtLeast(1))
+                context.getString(
+                    if (opState.cancelledRemaining) R.string.cast_speakers_status_cancelling_bulk
+                    else R.string.cast_speakers_status_adding_bulk,
+                    shownIdx,
+                    opState.totalCount
+                )
+            }
+            opState is PhoneCastSpeakerCoordinator.OpState.Switching ->
                 context.getString(R.string.cast_speakers_status_switching, opState.name)
-            is PhoneCastSpeakerCoordinator.OpState.Migrating ->
+            opState is PhoneCastSpeakerCoordinator.OpState.Migrating ->
                 if (opState.phase == PhoneCastSpeakerCoordinator.MigrationPhase.READDING_SURVIVORS) {
                     val idx = (opState.reconnectedSurvivors + 1).coerceAtMost(opState.totalSurvivors.coerceAtLeast(1))
                     context.getString(R.string.cast_speakers_status_reconnecting, idx, opState.totalSurvivors)
                 } else {
                     context.getString(R.string.cast_speakers_status_moving, opState.targetName)
                 }
-            is PhoneCastSpeakerCoordinator.OpState.LocalHandoff ->
+            opState is PhoneCastSpeakerCoordinator.OpState.LocalHandoff ->
                 context.getString(R.string.cast_speakers_status_handoff)
             else -> when {
                 snapshot.activeSpeakers.size >= 2 -> context.getString(
@@ -2247,7 +2242,11 @@ internal class UnifiedCastSheetController(
                     availableSpeaker = sw
                 )
                 when (sw.kind) {
-                    PhoneCastSpeakerState.SpeakerKind.GROUP -> groupEntriesMap[key] = entry
+                    PhoneCastSpeakerState.SpeakerKind.GROUP -> {
+                        if (!sw.name.contains(" + ") && (coordinator?.isBusy() != true || key in stickyKnownGroups)) {
+                            groupEntriesMap[key] = entry
+                        }
+                    }
                     PhoneCastSpeakerState.SpeakerKind.SPEAKER -> speakerEntriesMap[key] = entry
                     PhoneCastSpeakerState.SpeakerKind.DISPLAY -> displayEntriesMap[key] = entry
                 }
@@ -2362,13 +2361,7 @@ internal class UnifiedCastSheetController(
         val targetGroupKeys = sortedGroups.map { it.canonicalKey }
         val targetSpeakerKeys = sortedSpeakers.map { it.canonicalKey }
         val targetDisplayKeys = sortedDisplays.map { it.canonicalKey }
-        val targetInlineKeys = if (snapshot.activeSpeakers.size >= 2) {
-            sortedSpeakers.mapNotNull { entry ->
-                val sp = entry.activeSpeaker ?: return@mapNotNull null
-                val resolvedVol = resolveDisplayMemberVolume(sp)
-                if (resolvedVol != null) entry.canonicalKey else null
-            }.toSet()
-        } else emptySet()
+        val targetInlineKeys = targetSpeakerKeys.toSet()
         val structureChanged = displayedSpeakerKeys != targetSpeakerKeys ||
             displayedGroupKeys != targetGroupKeys ||
             displayedDisplayKeys != targetDisplayKeys ||
@@ -2381,9 +2374,11 @@ internal class UnifiedCastSheetController(
             )
         } else null
 
-        val showAddAll = owned && snapshot.addableSpeakers.size >= 2 && full.controllerId != null && !coordinatorBusy
-        addAllWrap?.visibility = if (showAddAll) View.VISIBLE else View.GONE
-        addAllWrap?.contentDescription = context.getString(R.string.cast_speakers_add_all_desc, snapshot.addableSpeakers.size)
+        val remainingAddableCount = snapshot.addableSpeakers.count { coordinator?.isRouteAdding(it.id) != true }
+        val showAddAll = owned && remainingAddableCount >= 2 && full.controllerId != null &&
+            (!coordinatorBusy || coordinator?.canQueueAddWhileBusy() == true)
+        addAllWrap?.visibility = if (showAddAll) View.VISIBLE else View.INVISIBLE
+        addAllWrap?.contentDescription = context.getString(R.string.cast_speakers_add_all_desc, remainingAddableCount)
         addAllText?.text = context.getString(R.string.cast_sheet_add_all)
 
         thisPhoneDivider?.visibility = if (sortedSpeakers.isNotEmpty()) View.VISIBLE else View.GONE
@@ -2566,17 +2561,19 @@ internal class UnifiedCastSheetController(
         topRow.addView(rightSlot, LinearLayout.LayoutParams(dp(28), dp(28)))
         root.addView(topRow)
 
-        // Inline individual pill volume bar (revealed cleanly below name when 2+ speakers active)
+        // Inline individual pill volume bar (always laid out so rows NEVER jump vertically when adding/removing!)
         val volRow = PhoneUi.row(context).apply {
             setPadding(dp(46), 0, dp(14), dp(8))
-            visibility = View.GONE
+            visibility = View.VISIBLE
+            alpha = 0.35f
         }
-        val pctTv = PhoneUi.text(context, "0%", 12f, muted = true).apply {
+        val pctTv = PhoneUi.text(context, "—", 12f, muted = true).apply {
             gravity = Gravity.END
             minWidth = dp(38)
         }
         val seek = createAppleVolumeSeekBar(accentColor, heightDp = 6).apply {
             tag = "cast_member_volume_${entry.canonicalKey}"
+            isEnabled = false
         }
         volRow.addView(seek, LinearLayout.LayoutParams(0, -2, 1f))
         volRow.addView(pctTv, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
@@ -2618,9 +2615,11 @@ internal class UnifiedCastSheetController(
 
         val isIdleConnecting = !isActiveSession && connectingRouteId != null &&
             PhoneCastSpeakerState.canonicalKey(connectingRouteId!!) == entry.canonicalKey
+        val isQueuedPostConnect = !isActiveSession && connectingRouteId != null &&
+            pendingPostConnectAdds.any { PhoneCastSpeakerState.canonicalKey(it.first) == entry.canonicalKey }
         val active = entry.activeSpeaker
         val avail = entry.availableSpeaker
-        val isAdding = coordinator?.isRouteAdding(entry.id) == true
+        val isAdding = coordinator?.isRouteVisuallyPendingAdd(entry.id) == true || isQueuedPostConnect
         val isRemoving = coordinator?.isRouteRemoving(entry.id) == true
         val isMigrating = coordinator?.isRouteMigrating(entry.id) == true
         val isSwitching = coordinator?.isRouteSwitching(entry.id) == true
@@ -2668,17 +2667,29 @@ internal class UnifiedCastSheetController(
         // Click handling & accessibility description
         if (!isActiveSession) {
             val busyIdle = connectingRouteId != null
+            val canQueueDuringConnect = busyIdle && !isIdleConnecting && !isQueuedPostConnect &&
+                entry.kind == PhoneCastSpeakerState.SpeakerKind.SPEAKER
             holder.topRow.tag = "cast_chooser_item_${entry.canonicalKey}"
-            holder.topRow.isEnabled = !busyIdle
-            holder.topRow.alpha = if (busyIdle && !isIdleConnecting) 0.5f else 1f
-            holder.topRow.contentDescription = context.getString(R.string.cast_chooser_cast_desc, entry.name)
+            holder.topRow.isEnabled = !busyIdle || canQueueDuringConnect
+            holder.topRow.alpha = if (busyIdle && !isIdleConnecting && !isQueuedPostConnect && !canQueueDuringConnect) 0.5f else 1f
+            holder.topRow.contentDescription = if (canQueueDuringConnect) {
+                context.getString(R.string.cast_speakers_add_desc, entry.name)
+            } else {
+                context.getString(R.string.cast_chooser_cast_desc, entry.name)
+            }
             holder.topRow.setOnClickListener {
                 if (connectingRouteId == null) {
                     pinInteractionAnchor(holder.root, speakersCard)
                     startInitialConnect(entry.id, entry.name)
+                } else if (canQueueDuringConnect) {
+                    pinInteractionAnchor(holder.root, speakersCard)
+                    if (pendingPostConnectAdds.none { PhoneCastSpeakerState.canonicalKey(it.first) == entry.canonicalKey }) {
+                        pendingPostConnectAdds.add(entry.id to entry.name)
+                    }
+                    refresh()
                 }
             }
-            holder.volRow.visibility = View.GONE
+            bindInactiveMemberVolumeSlider(holder, entry.canonicalKey, entry.name)
             evictMemberDragByKey(entry.canonicalKey)
             return
         }
@@ -2726,18 +2737,19 @@ internal class UnifiedCastSheetController(
                 boundControllerId = boundControllerId
             )
         } else if (avail != null) {
-            holder.volRow.visibility = View.GONE
+            bindInactiveMemberVolumeSlider(holder, entry.canonicalKey, entry.name)
             evictMemberDragByKey(entry.canonicalKey)
-            if (avail.canAddToGroup) {
+            val canQueueAdd = coordinator?.canQueueAddWhileBusy() == true
+            if (avail.canAddToGroup || (canQueueAdd && entry.kind == PhoneCastSpeakerState.SpeakerKind.SPEAKER && boundControllerId != null)) {
                 val enabled = owned && boundControllerId != null && !isPending &&
-                    (!coordinatorBusy || coordinator?.canQueueAddWhileBusy() == true)
+                    (!coordinatorBusy || canQueueAdd)
                 holder.topRow.tag = "cast_add_speaker_${entry.canonicalKey}"
                 holder.topRow.contentDescription = context.getString(R.string.cast_speakers_add_desc, avail.name)
                 holder.topRow.isEnabled = enabled
-                holder.topRow.alpha = if (enabled || isPending) 1f else 0.5f
+                holder.topRow.alpha = if (enabled || isPending || canQueueAdd) 1f else 0.5f
                 holder.topRow.setOnClickListener {
                     if (verifyLiveMutationOwnership(boundSession, boundClient) != null &&
-                        boundControllerId != null && Build.VERSION.SDK_INT >= 30
+                        Build.VERSION.SDK_INT >= 30
                     ) {
                         pinInteractionAnchor(holder.root, speakersCard)
                         localErrorNotice = null
@@ -2756,7 +2768,7 @@ internal class UnifiedCastSheetController(
                 holder.topRow.tag = "cast_switch_speaker_${entry.canonicalKey}"
                 holder.topRow.contentDescription = context.getString(R.string.cast_speakers_switch_desc, avail.name)
                 holder.topRow.isEnabled = enabled
-                holder.topRow.alpha = if (enabled || isPending) 1f else 0.5f
+                holder.topRow.alpha = if (enabled || isPending || canQueueAdd) 1f else 0.5f
                 holder.topRow.setOnClickListener {
                     if (verifyLiveMutationOwnership(boundSession, boundClient) != null) {
                         pinInteractionAnchor(holder.root, speakersCard)
@@ -2770,13 +2782,39 @@ internal class UnifiedCastSheetController(
                 }
             }
         } else {
-            // Transiently held sticky row while routes settle after connect/switch
-            holder.volRow.visibility = View.GONE
+            // Transiently held sticky row while routes settle after connect/switch or during dynamic group add
+            bindInactiveMemberVolumeSlider(holder, entry.canonicalKey, entry.name)
             evictMemberDragByKey(entry.canonicalKey)
-            holder.topRow.tag = "cast_holding_speaker_${entry.canonicalKey}"
-            holder.topRow.isEnabled = false
-            holder.topRow.alpha = 0.5f
-            holder.topRow.setOnClickListener(null)
+            val canQueueSticky = owned && boundControllerId != null && !isPending &&
+                entry.kind == PhoneCastSpeakerState.SpeakerKind.SPEAKER &&
+                coordinator?.canQueueAddWhileBusy() == true
+            if (canQueueSticky) {
+                holder.topRow.tag = "cast_add_speaker_${entry.canonicalKey}"
+                holder.topRow.contentDescription = context.getString(R.string.cast_speakers_add_desc, entry.name)
+                holder.topRow.isEnabled = true
+                holder.topRow.alpha = 1f
+                holder.topRow.setOnClickListener {
+                    if (verifyLiveMutationOwnership(boundSession, boundClient) != null &&
+                        Build.VERSION.SDK_INT >= 30
+                    ) {
+                        pinInteractionAnchor(holder.root, speakersCard)
+                        localErrorNotice = null
+                        PhoneCastVerboseLog.log(
+                            "Dialog",
+                            "TAP addStickySpeaker name='${entry.name}' routeId=${entry.id} ctrlId=$boundControllerId scrollY=${scrollView?.scrollY}"
+                        )
+                        coordinator?.requestAddSpeaker(entry.id, entry.name)
+                        refresh()
+                    } else {
+                        refresh()
+                    }
+                }
+            } else {
+                holder.topRow.tag = "cast_holding_speaker_${entry.canonicalKey}"
+                holder.topRow.isEnabled = false
+                holder.topRow.alpha = if (isPending || coordinator?.canQueueAddWhileBusy() == true) 1f else 0.5f
+                holder.topRow.setOnClickListener(null)
+            }
         }
     }
 
@@ -2795,6 +2833,29 @@ internal class UnifiedCastSheetController(
             ?: PhoneCastRouting.currentOrNull()?.cachedMemberVolume(speaker.id)
     }
 
+    private fun bindInactiveMemberVolumeSlider(
+        holder: UnifiedSpeakerRowHolder,
+        canonicalKey: String,
+        speakerName: String
+    ) {
+        holder.volRow.visibility = View.VISIBLE
+        holder.volRow.alpha = 0.35f
+        holder.seekBar.isEnabled = false
+        holder.seekBar.alpha = 1f
+        holder.seekBar.contentDescription = context.getString(R.string.cast_speakers_volume_member_desc, speakerName)
+        val cached = cachedMemberVolumeByKey[canonicalKey]
+        if (cached != null && cached.second > 0) {
+            val clamped = cached.first.coerceIn(0, cached.second)
+            if (holder.seekBar.max != cached.second) holder.seekBar.max = cached.second
+            holder.seekBar.progress = clamped
+            holder.pct.text = "${((clamped.toFloat() / cached.second) * 100f).roundToInt()}%"
+        } else {
+            if (holder.seekBar.max != 50) holder.seekBar.max = 50
+            holder.seekBar.progress = 0
+            holder.pct.text = "—"
+        }
+    }
+
     private fun bindMemberVolumeSlider(
         holder: UnifiedSpeakerRowHolder,
         speaker: PhoneCastSpeakerState.ActiveSpeaker,
@@ -2810,12 +2871,26 @@ internal class UnifiedCastSheetController(
         val resolvedVol = resolveDisplayMemberVolume(speaker)
         val volMax = resolvedVol?.second ?: 0
         val canShowSlider = showSlider && resolvedVol != null && volMax > 0
-        holder.volRow.visibility = if (canShowSlider) View.VISIBLE else View.GONE
+        holder.volRow.visibility = View.VISIBLE
         if (!canShowSlider) {
             boundMemberDragIdentities.remove(speakerId)
             if (speakerId in memberTouchInProgress) {
                 activeMemberDrags.remove(speakerId)
                 memberPendingVolumeRunnables.remove(speakerId)?.let { mainHandler.removeCallbacks(it) }
+            }
+            holder.volRow.alpha = 0.35f
+            holder.seekBar.isEnabled = false
+            holder.seekBar.alpha = 1f
+            holder.seekBar.contentDescription = context.getString(R.string.cast_speakers_volume_member_desc, speaker.name)
+            if (resolvedVol != null && volMax > 0) {
+                val clamped = resolvedVol.first.coerceIn(0, volMax)
+                if (holder.seekBar.max != volMax) holder.seekBar.max = volMax
+                holder.seekBar.progress = clamped
+                holder.pct.text = "${((clamped.toFloat() / volMax) * 100f).roundToInt()}%"
+            } else {
+                if (holder.seekBar.max != 50) holder.seekBar.max = 50
+                holder.seekBar.progress = 0
+                holder.pct.text = "—"
             }
             return
         }
@@ -2859,8 +2934,9 @@ internal class UnifiedCastSheetController(
 
         val clamped = resolvedVol!!.first.coerceIn(0, volMax)
         if (holder.seekBar.max != volMax) holder.seekBar.max = volMax
+        holder.volRow.alpha = if (writable) 1f else 0.35f
         holder.seekBar.isEnabled = writable
-        holder.seekBar.alpha = if (writable) 1f else 0.45f
+        holder.seekBar.alpha = 1f
         holder.seekBar.contentDescription = context.getString(R.string.cast_speakers_volume_member_desc, speaker.name)
         val isSettling = (speakerId in memberTouchInProgress && activeMemberDrags[speakerId] != null) ||
             SystemClock.elapsedRealtime() < (memberSettleUntilMs[speakerId] ?: 0L)
@@ -3174,7 +3250,7 @@ internal class UnifiedCastSheetController(
             val enabled = owned && !coordinatorBusy && !isPending && avail != null
             holder.row.tag = "cast_switch_speaker_${entry.canonicalKey}"
             holder.row.isEnabled = enabled
-            holder.row.alpha = if (enabled || isPending) 1f else 0.5f
+            holder.row.alpha = if (enabled || isPending || coordinator?.canQueueAddWhileBusy() == true) 1f else 0.5f
             holder.row.contentDescription = context.getString(R.string.cast_speakers_switch_desc, entry.name)
             holder.row.setOnClickListener {
                 if (avail != null && verifyLiveMutationOwnership(boundSession, boundClient) != null) {
@@ -3254,6 +3330,7 @@ internal class UnifiedCastSheetController(
         }
 
         clearConnectAttempt()
+        pendingPostConnectAdds.clear()
         localErrorNotice = context.getString(R.string.cast_chooser_err_connect_failed, name)
         refresh()
     }

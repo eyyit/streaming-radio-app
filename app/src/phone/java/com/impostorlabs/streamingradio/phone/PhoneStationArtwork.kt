@@ -38,6 +38,8 @@ internal class PhoneStationArtwork(name: String) : Drawable() {
     }
 
     override fun setAlpha(alpha: Int) { paint.alpha = alpha; invalidateSelf() }
+    override fun equals(other: Any?): Boolean = other is PhoneStationArtwork && other.initials == initials
+    override fun hashCode(): Int = initials.hashCode()
     override fun toString() = "station-initials:$initials"
     override fun setColorFilter(filter: ColorFilter?) { paint.colorFilter = filter; invalidateSelf() }
 

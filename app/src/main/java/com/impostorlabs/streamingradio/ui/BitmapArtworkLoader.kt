@@ -1172,8 +1172,10 @@ object BitmapArtworkLoader {
         val prev = CrossfadeArtworkDrawable.unwrap(previous)
         val curr = CrossfadeArtworkDrawable.unwrap(next)
         if (prev === curr) return true
-        return prev is BitmapDrawable && curr is BitmapDrawable &&
-            prev.bitmap === curr.bitmap
+        if (prev is BitmapDrawable && curr is BitmapDrawable) {
+            return prev.bitmap === curr.bitmap
+        }
+        return prev != null && curr != null && prev.javaClass == curr.javaClass && prev == curr
     }
 
     private fun display(

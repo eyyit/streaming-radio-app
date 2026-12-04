@@ -37,6 +37,7 @@ internal class PhoneCarouselArtwork @JvmOverloads constructor(
     private val carouselClipPath = Path()
     private var restingSurface: Pair<Int?, Boolean>? = null
     private var selectedCarouselStationId: String? = null
+    private var selectedCarouselStationName: String? = null
     private var carouselOffset = 0f
     private var carouselTurnStep = 0
     private var carouselExpectedStep = 0
@@ -248,9 +249,14 @@ internal class PhoneCarouselArtwork @JvmOverloads constructor(
     }
 
     fun stationChanged(id: String?, name: String?, enabled: Boolean) {
-        if (id == selectedCarouselStationId) return
+        if (id == selectedCarouselStationId) {
+            if (!name.isNullOrBlank()) selectedCarouselStationName = name
+            return
+        }
         val previous = selectedCarouselStationId
+        val previousName = selectedCarouselStationName
         selectedCarouselStationId = id
+        selectedCarouselStationName = name
         val expected = carouselExpectedStep.takeIf {
             it != 0 && SystemClock.uptimeMillis() <= carouselExpectedUntil
         }
@@ -269,7 +275,9 @@ internal class PhoneCarouselArtwork @JvmOverloads constructor(
         reset(revealDetails = false)
         CrossfadeArtworkDrawable.finishOn(this)
         val current = drawable
-        if (previous == null || id == null || !canAnimate(enabled) || current == null) {
+        val sameStationUnrequested = dragStep == null && expected == null &&
+            !previousName.isNullOrBlank() && previousName.equals(name, ignoreCase = true)
+        if (previous == null || id == null || sameStationUnrequested || !canAnimate(enabled) || current == null) {
             coverMoving = false
             syncDetailsVisibility()
             return

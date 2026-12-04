@@ -961,12 +961,16 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
             }
             return
         }
+        val displayed = shownStation()
+        val currentStation = activePlaybackStation()
+        val canResumeCurrent = c.currentMediaItem != null &&
+            (displayed == null || currentStation == null || currentStation.channelId == displayed.channelId)
         when {
             c.playWhenReady -> c.pause()
             castController.canRetryCast() || castController.hasOwnableCastSession() ->
                 castController.toggleRemotePlayback()
-            c.currentMediaItem != null -> c.play()
-            else -> shownStation()?.let { playStation(it, prefs.activeBrowseParent.ifBlank { StreamingRadioService.ROUTE_CATALOG }) }
+            canResumeCurrent -> c.play()
+            else -> displayed?.let { playStation(it, prefs.activeBrowseParent.ifBlank { StreamingRadioService.ROUTE_CATALOG }) }
         }
     }
 
