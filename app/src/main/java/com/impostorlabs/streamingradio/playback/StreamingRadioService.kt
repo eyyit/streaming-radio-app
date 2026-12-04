@@ -1151,6 +1151,7 @@ class StreamingRadioService : MediaLibraryService() {
                     traversal.invalidateOrder()
                     engine?.shuffleModeEnabled = false
                     engine?.pauseAtEndOfMediaItems = shouldPauseAtEndOfMediaItems()
+                    coordinatorIfAvailable()?.render(force = true)
                 }
             }
             if (key?.startsWith("custom_art_") == true || key == "station_artwork_revision") {
@@ -1497,6 +1498,13 @@ class StreamingRadioService : MediaLibraryService() {
         }
 
         return try {
+            val isLegacySystemSentinel =
+                controller.packageName == LEGACY_CONTROLLER_PACKAGE &&
+                    (controller.uid == android.os.Process.SYSTEM_UID ||
+                        controller.uid % 100_000 == android.os.Process.SYSTEM_UID)
+            if (isLegacySystemSentinel) {
+                return true
+            }
             val packages = packageManager.getPackagesForUid(controller.uid)
             if (packages?.contains(controller.packageName) != true) {
                 false
@@ -1708,7 +1716,10 @@ class StreamingRadioService : MediaLibraryService() {
                     refreshSessionCommands()
                     publishBrowseChanges()
                     if (BuildConfig.IS_AUTOMOTIVE) {
+                        coordinatorIfAvailable()?.flashSubtitle("Play mode: ${newMode.label}")
                         showFeedbackToast("Play mode: ${newMode.label}")
+                    } else {
+                        coordinatorIfAvailable()?.render(force = true)
                     }
                     SessionResult(SessionResult.RESULT_SUCCESS)
                 }
@@ -1864,6 +1875,18 @@ class StreamingRadioService : MediaLibraryService() {
                 if (stopped || !controllerAccess(controllerInfo).controlPlayback) return true
                 if (intent.action != Intent.ACTION_MEDIA_BUTTON) return false
                 val event = mediaKeyEvent(intent) ?: return false
+                if (
+                    BuildConfig.IS_AUTOMOTIVE &&
+                    (event.keyCode == KeyEvent.KEYCODE_MEDIA_NEXT ||
+                        event.keyCode == KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                ) {
+                    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                        navigateStationOrder(
+                            if (event.keyCode == KeyEvent.KEYCODE_MEDIA_NEXT) 1 else -1
+                        )
+                    }
+                    return true
+                }
                 return (application as? StreamingRadioApp)
                     ?.handleRemoteMediaButton(event) == true
             }
@@ -2285,6 +2308,8 @@ class StreamingRadioService : MediaLibraryService() {
 
         internal const val PHONE_SELECTION_PREFIX: String = "/phone-select"
         internal const val COLLECTION_PREFIX: String = "/collection"
+        private const val LEGACY_CONTROLLER_PACKAGE: String =
+            "android.media.session.MediaController"
 
         const val CMD_ID_STAR_TOGGLE: String =
             "com.impostorlabs.streamingradio.action.STAR_TOGGLE"

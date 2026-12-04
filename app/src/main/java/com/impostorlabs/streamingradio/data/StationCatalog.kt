@@ -165,23 +165,25 @@ class StationCatalog internal constructor(
                 } == true
             )
         val rawSavedState = readSavedState(savedValues, preferLegacyIdentities = hasLegacyKeys)
-        val savedState = if (hasLegacyKeys && savedValues[KEY_LEGACY_ALL_ORDER_CUSTOM] == false) {
+        val hasExplicitAllOrder = savedValues[KEY_ALL_ORDER_EXPLICIT] == true ||
+            (hasLegacyKeys && savedValues[KEY_LEGACY_ALL_ORDER_CUSTOM] == true)
+        val hasExplicitStarredOrder = savedValues[KEY_STARRED_ORDER_EXPLICIT] == true
+        val savedState = if (!hasExplicitAllOrder && rawSavedState.allOrder.isNotEmpty()) {
             rawSavedState.copy(allOrder = emptyList())
         } else {
             rawSavedState
         }
-        if (hasLegacyKeys) {
-            (savedValues[KEY_LEGACY_FAVORITE_ORDER] as? String)?.let { legacyFavOrder ->
-                if (preferences.presetOrder.isEmpty() && legacyFavOrder.isNotBlank()) {
-                    val migratedFavOrder = decodeOrder(legacyFavOrder)
-                    if (migratedFavOrder.isNotEmpty()) {
-                        preferences.presetOrder = migratedFavOrder
-                    }
-                }
-            }
+        val clearedStaleAllOrder = !hasExplicitAllOrder && rawSavedState.allOrder.isNotEmpty()
+        if (!hasExplicitStarredOrder && preferences.presetOrder.isNotEmpty()) {
+            preferences.presetOrder = emptyList()
+        }
+        if (hasLegacyKeys || clearedStaleAllOrder) {
             runCatching {
                 writeMetadata(encodeMetadata(savedState))
-                libraryPreferences.edit().putBoolean(KEY_LEGACY_CATALOG_MIGRATED, true).commit()
+                libraryPreferences.edit().apply {
+                    if (hasLegacyKeys) putBoolean(KEY_LEGACY_CATALOG_MIGRATED, true)
+                    if (hasExplicitAllOrder) putBoolean(KEY_ALL_ORDER_EXPLICIT, true)
+                }.commit()
             }
         }
         val initialSources = if (libraryPreferences.contains(KEY_SOURCES)) {
@@ -562,8 +564,10 @@ class StationCatalog internal constructor(
         ).distinct()
 
         if (starredOnly) {
+            libraryPreferences.edit().putBoolean(KEY_STARRED_ORDER_EXPLICIT, true).apply()
             preferences.presetOrder = newOrder
         } else {
+            libraryPreferences.edit().putBoolean(KEY_ALL_ORDER_EXPLICIT, true).apply()
             publishLocked(snapshot.copy(allOrder = newOrder))
         }
         true
@@ -576,6 +580,7 @@ class StationCatalog internal constructor(
 
     fun resetAllOrder(): Unit = synchronized(mutationLock) {
         val snapshot = state
+        libraryPreferences.edit().putBoolean(KEY_ALL_ORDER_EXPLICIT, false).apply()
         if (snapshot.allOrder.isNotEmpty()) {
             publishLocked(snapshot.copy(allOrder = emptyList()))
         }
@@ -1901,6 +1906,8 @@ class StationCatalog internal constructor(
         private const val KEY_LEGACY_FAVORITE_ORDER = "favorite_order"
         private const val KEY_LEGACY_ALL_ORDER_CUSTOM = "all_order_custom"
         private const val KEY_LEGACY_CATALOG_MIGRATED = "legacy_v49_catalog_migrated"
+        private const val KEY_ALL_ORDER_EXPLICIT = "all_order_explicit"
+        private const val KEY_STARRED_ORDER_EXPLICIT = "starred_order_explicit"
 
         private val OWNED_KEYS = listOf(
             KEY_SOURCES,

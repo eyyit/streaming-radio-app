@@ -68,6 +68,8 @@ internal class StreamMetadataCoordinator(
     private var advertisedBitrate: Int? = null
     private var displayedImageUrl: String? = null
     private var artworkJob: Job? = null
+    private var subtitleFlashText: String? = null
+    private var subtitleFlashJob: Job? = null
     private var generation = 0L
     private var closed = false
 
@@ -135,6 +137,20 @@ internal class StreamMetadataCoordinator(
         return requestArtwork(skippedImages.toSet())
     }
 
+    fun flashSubtitle(message: String, durationMs: Long = 2_500L) {
+        checkPlayerThread()
+        if (closed) return
+        subtitleFlashJob?.cancel()
+        subtitleFlashText = message
+        render(force = true)
+        subtitleFlashJob = scope.launch(playerDispatcher) {
+            delay(durationMs)
+            subtitleFlashText = null
+            subtitleFlashJob = null
+            render(force = true)
+        }
+    }
+
     fun render(
         overrideAnnouncement: ProgramAnnouncement? = null,
         force: Boolean = false
@@ -163,7 +179,7 @@ internal class StreamMetadataCoordinator(
         val artwork = snapshot.artworkUri
             ?.takeIf { matchesAnnouncement && artworkIsEnabled() }
             ?.let(Uri::parse)
-        val metadata = composer().composeNowPlayingMetadata(
+        val baseMetadata = composer().composeNowPlayingMetadata(
             station = station,
             announcement = announcement,
             recordingMeta = recording,
@@ -174,6 +190,12 @@ internal class StreamMetadataCoordinator(
             artworkLoading = matchesAnnouncement &&
                 snapshot.artworkBusy && artworkIsEnabled()
         )
+        val flash = subtitleFlashText
+        val metadata = if (flash != null) {
+            baseMetadata.buildUpon().setSubtitle(flash).build()
+        } else {
+            baseMetadata
+        }
         val mediaId = artworkMediaId(station, artwork)
         if (!force && item.mediaId == mediaId && item.mediaMetadata == metadata) return
 
@@ -192,6 +214,9 @@ internal class StreamMetadataCoordinator(
         if (closed) return
 
         cancelArtwork()
+        subtitleFlashJob?.cancel()
+        subtitleFlashJob = null
+        subtitleFlashText = null
         closed = true
         streamImages.clear()
         skippedImages.clear()
@@ -199,6 +224,9 @@ internal class StreamMetadataCoordinator(
 
     private fun clearChannelState(channel: String?) {
         cancelArtwork()
+        subtitleFlashJob?.cancel()
+        subtitleFlashJob = null
+        subtitleFlashText = null
         selectedChannel = channel
         selectedAudio = null
         metadataInterval = null

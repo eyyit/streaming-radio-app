@@ -91,4 +91,16 @@ class AutomotiveTextTest {
         assertEquals("Dr. Dre · Still D.R.E.", text.subtitle)
         assertEquals("AAC · 256 kbps", text.description)
     }
+
+    @Test fun playModeAppearsInDescriptionUnlessLoadingArtwork() {
+        val withMode = AutomotiveText.playback(
+            "Radio Nova", "Song", "Artist", null, aac(), "All stations", false, "Shuffle"
+        )
+        assertEquals("AAC · 128 kbps · All stations · Shuffle", withMode.description)
+
+        val loading = AutomotiveText.playback(
+            "Radio Nova", "Song", "Artist", null, aac(), "All stations", true, "Shuffle"
+        )
+        assertEquals("Loading artwork…", loading.description)
+    }
 }

@@ -672,9 +672,86 @@ class StartupResumptionServiceTest {
                 callback.onCustomCommand(session, localAppController, command, Bundle.EMPTY).get().resultCode
             )
             assertTrue(AppPreferences(context).randomStationOrder)
+        assertEquals(
+            setOf(stations.first().channelId),
+            AppPreferences(context).starredIds
+        )
+        }
+    }
+
+    @Test
+    fun automotivePhysicalNextPreviousButtonsAdvanceAndRewindStations() {
+        if (!BuildConfig.IS_AUTOMOTIVE) return
+        val stations = catalog.all()
+        assertTrue(stations.size >= 2)
+        withService { _, player, callback, session ->
+            val queue = stations.map {
+                MediaItem.Builder()
+                    .setMediaId(it.sessionItemId)
+                    .setUri(it.streamUri)
+                    .build()
+            }
+            player.setMediaItems(queue, 0, C.TIME_UNSET)
+            player.prepare()
+
+            val legacySystem = MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+                "android.media.session.MediaController",
+                -1,
+                android.os.Process.SYSTEM_UID,
+                MediaSession.ControllerInfo.LEGACY_CONTROLLER_VERSION,
+                0,
+                false,
+                Bundle.EMPTY,
+                true
+            )
+            val nextDown = Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(
+                Intent.EXTRA_KEY_EVENT,
+                android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MEDIA_NEXT)
+            )
+            val prevDown = Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(
+                Intent.EXTRA_KEY_EVENT,
+                android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            )
+
+            assertTrue(callback.onMediaButtonEvent(session, legacySystem, nextDown))
             assertEquals(
-                setOf(stations.first().channelId),
-                AppPreferences(context).starredIds
+                stations[1].channelId,
+                RadioStation.parseChannelId(player.currentMediaItem!!.mediaId)
+            )
+
+            assertTrue(callback.onMediaButtonEvent(session, legacySystem, prevDown))
+            assertEquals(
+                stations[0].channelId,
+                RadioStation.parseChannelId(player.currentMediaItem!!.mediaId)
+            )
+        }
+    }
+
+    @Test
+    fun automotiveModeCycleUpdatesDescriptionAndFlashesSubtitleWhenPaused() {
+        if (!BuildConfig.IS_AUTOMOTIVE) return
+        val station = catalog.all().first()
+        val command = SessionCommand(StreamingRadioService.CMD_ID_MODE_CYCLE, Bundle.EMPTY)
+        withService { service, player, callback, session ->
+            player.setMediaItem(
+                MediaItem.Builder()
+                    .setMediaId(station.sessionItemId)
+                    .setUri(station.streamUri)
+                    .build()
+            )
+            player.playWhenReady = false
+            service.metadataCoordinatorForTest().stationChanged(station.channelId)
+            service.metadataCoordinatorForTest().render(force = true)
+
+            assertEquals(
+                SessionResult.RESULT_SUCCESS,
+                callback.onCustomCommand(session, localAppController, command, Bundle.EMPTY).get().resultCode
+            )
+            val updated = player.currentMediaItem!!.mediaMetadata
+            assertEquals("Play mode: Shuffle", updated.subtitle?.toString())
+            assertTrue(
+                "Expected Shuffle in description, got: ${updated.description}",
+                updated.description?.toString()?.contains("Shuffle") == true
             )
         }
     }

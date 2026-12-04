@@ -11,7 +11,8 @@ object AutomotiveText {
         album: String?,
         quality: DecodedAudioSpecs?,
         collection: String = "",
-        artworkLoading: Boolean = false
+        artworkLoading: Boolean = false,
+        playMode: String = ""
     ): Lines {
         val trackTitle = title?.trim().orEmpty()
         val artistName = artist?.trim().orEmpty()
@@ -24,11 +25,12 @@ object AutomotiveText {
         val description = if (artworkLoading) {
             "Loading artwork…"
         } else {
-            // Quality and collection are independent fields, even if their text matches.
+            // Quality, collection, and play mode are independent fields, even if their text matches.
             // The station already has its own metadata field.
             PlaybackLineComposer(omitDuplicates = false)
                 .include(quality?.summaryLine())
                 .include(collection)
+                .include(playMode)
                 .build()
         }
 

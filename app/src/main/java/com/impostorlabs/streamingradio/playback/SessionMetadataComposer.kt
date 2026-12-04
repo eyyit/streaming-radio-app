@@ -269,6 +269,12 @@ class SessionMetadataComposer(
             station.title
         }
 
+        val playModeLabel = if (BuildConfig.IS_AUTOMOTIVE) {
+            prefs.playMode.effective(prefs.mostListenedModeEnabled).label
+        } else {
+            ""
+        }
+
         val hostLines = AutomotiveText.playback(
             station = station.title,
             title = trackLines.headline,
@@ -276,7 +282,8 @@ class SessionMetadataComposer(
             album = album,
             quality = audioSpecs,
             collection = collection,
-            artworkLoading = artworkLoading
+            artworkLoading = artworkLoading,
+            playMode = playModeLabel
         )
 
         val description = when {

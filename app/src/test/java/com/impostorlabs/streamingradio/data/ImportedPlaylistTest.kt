@@ -243,4 +243,33 @@ class ImportedPlaylistTest {
         assertFalse(repo.hasCustomAllOrder())
         assertEquals(listOf("Gamma", "Alpha", "Delta", "Beta"), repo.all().map { it.title })
     }
+
+    @Test fun staleLegacyAndMigratedOrdersAutomaticallyRestoreM3uOrderOnStartup() = runBlocking {
+        val body = "#EXTM3U\n" +
+            "#EXTINF:-1,First\nhttps://radio.example/1\n" +
+            "#EXTINF:-1,Second\nhttps://radio.example/2\n" +
+            "#EXTINF:-1,Third\nhttps://radio.example/3\n"
+        val repo = StationCatalog(context) { body }
+        repo.savePlaylist("Streams", "https://radio.example/order.m3u")
+        val initial = repo.all()
+        val prefs = AppPreferences(context)
+        prefs.starredIds = setOf(initial[0].channelId, initial[2].channelId)
+
+        // Simulate a buggy v50-54 migration that persisted a reversed all_order and presetOrder
+        // without all_order_explicit / starred_order_explicit flags.
+        val libPrefs = context.getSharedPreferences("playlist_library", Context.MODE_PRIVATE)
+        val reversedJson = org.json.JSONArray(listOf(initial[2].channelId, initial[1].channelId, initial[0].channelId)).toString()
+        libPrefs.edit()
+            .putString("all_order", reversedJson)
+            .remove("all_order_explicit")
+            .remove("starred_order_explicit")
+            .putBoolean("legacy_v49_catalog_migrated", true)
+            .commit()
+        prefs.presetOrder = listOf(initial[2].channelId, initial[0].channelId)
+
+        val restarted = StationCatalog(context) { body }
+        assertFalse(restarted.hasCustomAllOrder())
+        assertEquals(listOf("First", "Second", "Third"), restarted.all().map { it.title })
+        assertEquals(listOf("First", "Third"), restarted.starred().map { it.title })
+    }
 }

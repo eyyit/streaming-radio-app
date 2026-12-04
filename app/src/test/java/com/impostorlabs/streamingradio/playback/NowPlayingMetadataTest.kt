@@ -324,7 +324,8 @@ class NowPlayingMetadataTest {
         assertEquals("Alternative", metadata.genre.toString())
         assertEquals(1987, metadata.releaseYear)
         assertEquals(
-            "AAC-LC · 96 kbps · Evening Mix",
+            if (BuildConfig.IS_AUTOMOTIVE) "AAC-LC · 96 kbps · Evening Mix · Saved order"
+            else "AAC-LC · 96 kbps · Evening Mix",
             metadata.description.toString()
         )
         assertEquals(
@@ -373,7 +374,7 @@ class NowPlayingMetadataTest {
     fun diagnosticDescriptionUsesPlatformDetailButQualityExtraStaysCompact() {
         val metadata = compose(diagnostic = true)
         val expectedDescription = if (BuildConfig.IS_AUTOMOTIVE) {
-            "AAC-LC · 96 kbps · Evening Mix"
+            "AAC-LC · 96 kbps · Evening Mix · Saved order"
         } else {
             "Evening Mix · AAC (AAC-LC) · 96 kbps · 48 kHz · Stereo"
         }
@@ -425,7 +426,10 @@ class NowPlayingMetadataTest {
             assertEquals("Harbor Radio", metadata.displayTitle.toString())
             assertEquals("Harbor Radio", metadata.artist.toString())
             assertEquals("Harbor Radio", metadata.albumTitle.toString())
-            assertEquals("", metadata.description.toString())
+            assertEquals(
+                if (BuildConfig.IS_AUTOMOTIVE) "Saved order" else "",
+                metadata.description.toString()
+            )
             assertNull(metadata.releaseYear)
 
             val extras = requireNotNull(metadata.extras)
