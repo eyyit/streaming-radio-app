@@ -153,15 +153,15 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
             visibility = View.INVISIBLE
         }
         val screen = object : FrameLayout(this) {
+            private val dockBounds = android.graphics.Rect()
             override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
                 super.onLayout(changed, left, top, right, bottom)
-                val bounds = android.graphics.Rect()
-                dock.getDrawingRect(bounds)
-                offsetDescendantRectToMyCoords(dock, bounds)
-                val statusBottom = bounds.top - dp(4)
+                dock.getDrawingRect(dockBounds)
+                offsetDescendantRectToMyCoords(dock, dockBounds)
+                val statusBottom = dockBounds.top - dp(4)
                 status.offsetTopAndBottom(statusBottom - status.bottom)
                 if (splitTransportHost != null) {
-                    val center = bounds.centerX()
+                    val center = dockBounds.centerX()
                     status.offsetLeftAndRight(center - (status.left + status.width / 2))
                 }
             }

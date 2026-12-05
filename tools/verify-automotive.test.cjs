@@ -267,13 +267,17 @@ test('cold media-button integration exposes the media service and checks control
   const playbackSource = readRepositorySource(
     'app/src/main/java/com/impostorlabs/streamingradio/playback/StreamingRadioService.kt'
   );
+  const callbackFileSource = readRepositorySource(
+    'app/src/main/java/com/impostorlabs/streamingradio/playback/StreamingRadioLibraryCallback.kt'
+  );
   assert.match(playbackSource, /\baccess\s*\([^)]*\bverifiedLegacyMediaTrust\s*\(/);
-  assert.match(playbackSource, /\boverride\s+fun\s+onPlaybackResumption\s*\(/);
+  assert.match(playbackSource, /\bStreamingRadioLibraryCallback\s*\(/);
+  assert.match(callbackFileSource, /\boverride\s+fun\s+onPlaybackResumption\s*\(/);
   for (const callbackName of ['onMediaButtonEvent', 'onConnect', 'onCustomCommand']) {
     const callbackPattern = new RegExp(
       '\\boverride\\s+fun\\s+' + callbackName + '\\s*\\([\\s\\S]*?(?=\\boverride\\s+fun\\s+|$)'
     );
-    const callbackSource = playbackSource.match(callbackPattern)?.[0];
+    const callbackSource = callbackFileSource.match(callbackPattern)?.[0];
     assert.ok(callbackSource, callbackName + ' must remain implemented');
     assert.match(callbackSource, /\bcontrollerAccess\s*\(/, callbackName + ' must check controller access');
   }

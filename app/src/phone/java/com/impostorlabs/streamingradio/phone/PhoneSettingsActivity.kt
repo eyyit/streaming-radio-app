@@ -22,6 +22,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
+import androidx.core.widget.TextViewCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.util.UnstableApi
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -228,7 +229,7 @@ class PhoneSettingsActivity : AppCompatActivity() {
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
                 (super.getView(position, convertView, parent) as TextView).apply {
                     setTextColor(PhoneUi.TEXT)
-                    compoundDrawableTintList = indicatorTint
+                    TextViewCompat.setCompoundDrawableTintList(this, indicatorTint)
                 }
         }
         builder
@@ -299,7 +300,7 @@ class PhoneSettingsActivity : AppCompatActivity() {
                     minimumHeight = dp(64)
                     setPaddingRelative(paddingStart, dp(8), paddingEnd, dp(8))
                     setTextColor(PhoneUi.TEXT)
-                    compoundDrawableTintList = indicatorTint
+                    TextViewCompat.setCompoundDrawableTintList(this, indicatorTint)
                 }
         }
         builder

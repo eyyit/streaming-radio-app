@@ -4,33 +4,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MediaControllerAccessPolicyTest {
-    private fun access(uid: Int = 2000, name: String = "external.controller",
-        trusted: Boolean = false, diagnostics: Boolean = false) =
-        MediaControllerAccessPolicy.access(uid, name, 1000, "radio.app", trusted, diagnostics)
+    private fun access(
+        uid: Int = 2000,
+        name: String = "external.controller",
+        trusted: Boolean = false
+    ) = MediaControllerAccessPolicy.access(uid, name, 1000, "radio.app", trusted)
 
     @Test fun ownAppHasAllCapabilitiesEvenWithoutExternalTrustFlag() {
         val own = access(uid = 1000, name = "radio.app")
         assertTrue(own.controlPlayback)
         assertTrue(own.editFavorites)
         assertTrue(own.refreshArtwork)
-        assertTrue(own.toggleDiagnostics)
     }
 
     @Test fun spoofedOwnPackageWithoutMatchingUidHasNoControl() {
-        val spoofed = access(name = "radio.app", diagnostics = true)
+        val spoofed = access(name = "radio.app")
         assertFalse(spoofed.controlPlayback)
         assertFalse(spoofed.editFavorites)
         assertFalse(spoofed.refreshArtwork)
-        assertFalse(spoofed.toggleDiagnostics)
     }
 
-    @Test fun trustedNativeHostCanRefreshButCannotEnableDiagnostics() {
+    @Test fun trustedNativeHostCanControlAndRefreshArtwork() {
         val host = access(trusted = true)
         assertTrue(host.controlPlayback)
         assertTrue(host.editFavorites)
         assertTrue(host.refreshArtwork)
-        assertFalse(host.toggleDiagnostics)
-        assertTrue(access(trusted = true, diagnostics = true).toggleDiagnostics)
     }
 
     @Test fun unknownLegacyIdentityStillRetainsTrustedHostControls() {
@@ -38,19 +36,17 @@ class MediaControllerAccessPolicyTest {
         assertTrue(legacy.controlPlayback)
         assertTrue(legacy.editFavorites)
         assertTrue(legacy.refreshArtwork)
-        assertFalse(legacy.toggleDiagnostics)
     }
 
     @Test fun untrustedUnknownControllerRemainsReadOnly() {
-        val external = access(uid = -1, diagnostics = true)
+        val external = access(uid = -1)
         assertFalse(external.controlPlayback)
         assertFalse(external.editFavorites)
         assertFalse(external.refreshArtwork)
-        assertFalse(external.toggleDiagnostics)
     }
 
     @Test fun untrustedWrongPackageAndInvalidUidCannotRefreshArtwork() {
         assertFalse(access(uid = 1000, name = "another.package").refreshArtwork)
-        assertFalse(MediaControllerAccessPolicy.access(-1, "radio.app", -1, "radio.app", false, false).refreshArtwork)
+        assertFalse(MediaControllerAccessPolicy.access(-1, "radio.app", -1, "radio.app", false).refreshArtwork)
     }
 }

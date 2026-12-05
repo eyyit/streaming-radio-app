@@ -5,16 +5,13 @@ internal object MediaControllerAccessPolicy {
     data class Access(
         val controlPlayback: Boolean,
         val editFavorites: Boolean,
-        val refreshArtwork: Boolean,
-        val toggleDiagnostics: Boolean
+        val refreshArtwork: Boolean
     )
 
     private enum class Capability {
         CONTROL_PLAYBACK,
         EDIT_FAVORITES,
-        REFRESH_ARTWORK,
-        ENABLE_DIAGNOSTICS,
-        DISABLE_DIAGNOSTICS
+        REFRESH_ARTWORK
     }
 
     private val applicationCapabilities = Capability.values().toSet()
@@ -22,8 +19,7 @@ internal object MediaControllerAccessPolicy {
     private val trustedControllerCapabilities = setOf(
         Capability.CONTROL_PLAYBACK,
         Capability.EDIT_FAVORITES,
-        Capability.REFRESH_ARTWORK,
-        Capability.DISABLE_DIAGNOSTICS
+        Capability.REFRESH_ARTWORK
     )
 
     fun access(
@@ -31,8 +27,7 @@ internal object MediaControllerAccessPolicy {
         packageName: String,
         appUid: Int,
         appPackageName: String,
-        trusted: Boolean,
-        diagnosticsEnabled: Boolean
+        trusted: Boolean
     ): Access {
         val matchesApplicationIdentity =
             uid >= 0 && uid == appUid && packageName == appPackageName
@@ -43,18 +38,10 @@ internal object MediaControllerAccessPolicy {
             else -> emptySet()
         }
 
-        // External trust permits stopping collection, never starting additional collection.
-        val requestedDiagnosticAction = if (diagnosticsEnabled) {
-            Capability.DISABLE_DIAGNOSTICS
-        } else {
-            Capability.ENABLE_DIAGNOSTICS
-        }
-
         return Access(
             controlPlayback = Capability.CONTROL_PLAYBACK in capabilities,
             editFavorites = Capability.EDIT_FAVORITES in capabilities,
-            refreshArtwork = Capability.REFRESH_ARTWORK in capabilities,
-            toggleDiagnostics = requestedDiagnosticAction in capabilities
+            refreshArtwork = Capability.REFRESH_ARTWORK in capabilities
         )
     }
 }

@@ -126,12 +126,9 @@ class StreamingRadioService : MediaLibraryService() {
     private var serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var playlistSyncJob: Job? = null
     private var catalogObservationJob: Job? = null
-    private var artworkObservationJob: Job? = null
     private var sessionStateObservationJob: Job? = null
-    private var artworkBatchJob: Job? = null
     private var checkpointJob: Job? = null
     private var connectingGraceJob: Job? = null
-    private var artworkRequests: Channel<Unit>? = null
     private var pausedAtElapsedMs: Long? = null
     private var lastTransportPhase: ConnectionPhase = ConnectionPhase.IDLE
 
@@ -157,13 +154,31 @@ class StreamingRadioService : MediaLibraryService() {
 
     private val subscriptions =
         LinkedHashMap<MediaSession.ControllerInfo, MutableSet<String>>()
-    private val visibleArtworkPages =
-        LinkedHashMap<MediaSession.ControllerInfo, VisibleArtworkPage>()
-
-    private data class VisibleArtworkPage(
-        val parentId: String,
-        val channelIds: List<String>
-    )
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private val artworkPageCoordinator by lazy {
+        StationArtworkPageCoordinator(
+            context = this,
+            scopeProvider = { serviceScope },
+            isStopped = { stopped },
+            isOnlineArtworkEnabled = { settings?.onlineArtworkEnabled == true },
+            libraryDependenciesAvailable = ::libraryDependenciesAvailable,
+            catalogProvider = { catalog },
+            currentStationProvider = ::currentStation,
+            validStation = ::validStation,
+            stationForMediaId = ::stationForMediaId,
+            activeCollectionMembers = {
+                val tree = resolver()
+                tree.members(tree.activeParent())
+            },
+            playerLooperProvider = { engine?.applicationLooper },
+            onStationArtworkReady = {
+                coordinatorIfAvailable()?.render(force = true)
+                publishBrowseChanges()
+            },
+            batchSize = ARTWORK_BATCH_SIZE,
+            logTag = LOG_TAG
+        )
+    }
 
     @androidx.annotation.OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -228,12 +243,7 @@ class StreamingRadioService : MediaLibraryService() {
     override fun onDestroy() {
         stopped = true
 
-        artworkRequests?.close()
-        artworkRequests = null
-        artworkBatchJob?.cancel()
-        artworkBatchJob = null
-        artworkObservationJob?.cancel()
-        artworkObservationJob = null
+        artworkPageCoordinator.stop()
         sessionStateObservationJob?.cancel()
         sessionStateObservationJob = null
         checkpointJob?.cancel()
@@ -260,7 +270,6 @@ class StreamingRadioService : MediaLibraryService() {
 
         serviceScope.cancel()
         subscriptions.clear()
-        visibleArtworkPages.clear()
 
         val player = engine
         registeredPlayerListener?.let { listener ->
@@ -1328,114 +1337,11 @@ class StreamingRadioService : MediaLibraryService() {
 
     @androidx.annotation.OptIn(UnstableApi::class)
     private fun startArtworkObservation() {
-        if (artworkRequests != null) return
-        val requests = Channel<Unit>(Channel.CONFLATED)
-        artworkRequests = requests
-        artworkObservationJob = serviceScope.launch {
-            var runningCandidateIds: Set<String> = emptySet()
-            var hasRunOnce = false
-            for (request in requests) {
-                if (hasRunOnce) {
-                    // Let station-switch cube transitions settle before starting/restarting preload.
-                    delay(450L)
-                }
-                if (stopped || settings?.onlineArtworkEnabled != true) {
-                    artworkBatchJob?.cancelAndJoin()
-                    artworkBatchJob = null
-                    runningCandidateIds = emptySet()
-                    continue
-                }
-
-                val candidates = artworkCandidates()
-                if (candidates.isEmpty()) {
-                    artworkBatchJob?.cancelAndJoin()
-                    artworkBatchJob = null
-                    runningCandidateIds = emptySet()
-                    continue
-                }
-                val candidateIds = candidates.mapTo(linkedSetOf()) { it.channelId }
-                // Keep an already-running preload batch alive when all requested stations are
-                // already included, so station changes do not abort ongoing logo discovery.
-                if (artworkBatchJob?.isActive == true && candidateIds.all { it in runningCandidateIds }) {
-                    continue
-                }
-                artworkBatchJob?.cancelAndJoin()
-                artworkBatchJob = null
-                runningCandidateIds = candidateIds
-                hasRunOnce = true
-                artworkBatchJob = launch {
-                    try {
-                        StationArtworkStore.preload(
-                            context = this@StreamingRadioService,
-                            stations = candidates,
-                            pruneUnused = false
-                        ) { station ->
-                            currentCoroutineContext().ensureActive()
-                            val player = engine
-                            if (!stopped && player != null) {
-                                withContext(
-                                    Handler(player.applicationLooper).asCoroutineDispatcher()
-                                ) {
-                                    currentCoroutineContext().ensureActive()
-                                    if (
-                                        !stopped &&
-                                        catalog?.findById(station.channelId) != null
-                                    ) {
-                                        coordinatorIfAvailable()?.render(force = true)
-                                        publishBrowseChanges()
-                                    }
-                                }
-                            }
-                        }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (failure: Exception) {
-                        Log.w(LOG_TAG, "Station artwork preparation failed.", failure)
-                    } finally {
-                        if (runningCandidateIds === candidateIds) {
-                            runningCandidateIds = emptySet()
-                        }
-                    }
-                }
-            }
-        }
+        artworkPageCoordinator.start()
     }
 
     private fun requestStationArtwork() {
-        if (!stopped) artworkRequests?.trySend(Unit)
-    }
-
-    @androidx.annotation.OptIn(UnstableApi::class)
-    private fun artworkCandidates(): List<RadioStation> {
-        if (!libraryDependenciesAvailable()) return emptyList()
-        val stationCatalog = catalog ?: return emptyList()
-        val candidates = LinkedHashMap<String, RadioStation>()
-
-        fun add(station: RadioStation?) {
-            if (station != null && candidates.size < ARTWORK_BATCH_SIZE) {
-                candidates.putIfAbsent(station.channelId, station)
-            }
-        }
-
-        add(currentStation())
-        for (page in visibleArtworkPages.values.toList().asReversed()) {
-            for (channelId in page.channelIds) {
-                add(validStation(stationCatalog.findById(channelId)))
-                if (candidates.size == ARTWORK_BATCH_SIZE) return candidates.values.toList()
-            }
-        }
-        val tree = resolver()
-        for (station in tree.members(tree.activeParent())) {
-            add(station)
-            if (candidates.size == ARTWORK_BATCH_SIZE) break
-        }
-        if (candidates.size < ARTWORK_BATCH_SIZE) {
-            for (station in stationCatalog.all()) {
-                add(station)
-                if (candidates.size == ARTWORK_BATCH_SIZE) break
-            }
-        }
-        return candidates.values.toList()
+        artworkPageCoordinator.request()
     }
 
     private fun rememberArtworkPage(
@@ -1443,33 +1349,14 @@ class StreamingRadioService : MediaLibraryService() {
         parentId: String,
         items: List<MediaItem>
     ) {
-        val ids = LinkedHashSet<String>()
-        for (item in items) {
-            stationForMediaId(item.mediaId)?.let { ids.add(it.channelId) }
-            if (ids.size == ARTWORK_BATCH_SIZE) break
-        }
-
-        if (ids.isEmpty()) {
-            if (visibleArtworkPages.remove(browser) != null) requestStationArtwork()
-            return
-        }
-
-        val page = VisibleArtworkPage(parentId, ids.toList())
-        if (visibleArtworkPages[browser] == page) return
-        visibleArtworkPages.remove(browser)
-        visibleArtworkPages[browser] = page
-        requestStationArtwork()
+        artworkPageCoordinator.rememberPage(browser, parentId, items)
     }
 
     private fun forgetArtworkPage(
         browser: MediaSession.ControllerInfo,
         parentId: String?
     ) {
-        val existing = visibleArtworkPages[browser] ?: return
-        if (parentId == null || existing.parentId == parentId) {
-            visibleArtworkPages.remove(browser)
-            requestStationArtwork()
-        }
+        artworkPageCoordinator.forgetPage(browser, parentId)
     }
 
     @androidx.annotation.OptIn(UnstableApi::class)
@@ -1481,8 +1368,7 @@ class StreamingRadioService : MediaLibraryService() {
             packageName = controller.packageName,
             appUid = applicationInfo.uid,
             appPackageName = packageName,
-            trusted = controller.isTrusted || verifiedLegacyMediaTrust(controller),
-            diagnosticsEnabled = false
+            trusted = controller.isTrusted || verifiedLegacyMediaTrust(controller)
         )
 
     @androidx.annotation.OptIn(UnstableApi::class)
@@ -1604,8 +1490,7 @@ class StreamingRadioService : MediaLibraryService() {
 
         val actions = NativeSessionControls.playerActions(
             automotive = BuildConfig.IS_AUTOMOTIVE,
-            artworkEnabled = preferences?.onlineArtworkEnabled != false,
-            diagnosticMode = false
+            artworkEnabled = preferences?.onlineArtworkEnabled != false
         )
 
         val buttons = ArrayList<CommandButton>(actions.size)
@@ -1678,8 +1563,6 @@ class StreamingRadioService : MediaLibraryService() {
                         .setEnabled(true)
                         .build()
                 }
-
-                NativeSessionControls.PlayerAction.DIAGNOSTIC -> Unit
             }
         }
         return buttons
@@ -1859,284 +1742,79 @@ class StreamingRadioService : MediaLibraryService() {
 
     @androidx.annotation.OptIn(UnstableApi::class)
     private fun newLibraryCallback(): MediaLibrarySession.Callback =
-        object : MediaLibrarySession.Callback {
-            override fun onConnect(
-                session: MediaSession,
-                controller: MediaSession.ControllerInfo
-            ): MediaSession.ConnectionResult {
-                val access = controllerAccess(controller)
-                if (stopped || !access.controlPlayback) {
-                    return MediaSession.ConnectionResult.reject()
-                }
-                val isNotification = session.isMediaNotificationController(controller)
-                return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-                    .setAvailableSessionCommands(sessionCommands(access, isNotification))
-                    .setAvailablePlayerCommands(playerCommands(access, isNotification))
-                    .setCustomLayout(transportButtons())
-                    .build()
-            }
+        StreamingRadioLibraryCallback(
+            host = object : StreamingRadioLibraryCallback.Host {
+                override val isStopped: Boolean
+                    get() = stopped
+                override val catalog: StationCatalog?
+                    get() = this@StreamingRadioService.catalog
+                override val subscriptions: MutableMap<MediaSession.ControllerInfo, MutableSet<String>>
+                    get() = this@StreamingRadioService.subscriptions
 
-            override fun onDisconnected(
-                session: MediaSession,
-                controller: MediaSession.ControllerInfo
-            ) {
-                subscriptions.remove(controller)
-                forgetArtworkPage(controller, null)
-            }
+                override fun controllerAccess(
+                    controller: MediaSession.ControllerInfo
+                ): MediaControllerAccessPolicy.Access =
+                    this@StreamingRadioService.controllerAccess(controller)
 
-            override fun onMediaButtonEvent(
-                session: MediaSession,
-                controllerInfo: MediaSession.ControllerInfo,
-                intent: Intent
-            ): Boolean {
-                val allowed = !stopped && controllerAccess(controllerInfo).controlPlayback
-                val event = if (intent.action == Intent.ACTION_MEDIA_BUTTON) {
-                    mediaKeyEvent(intent)
-                } else {
-                    null
-                }
-                if (BuildConfig.IS_AUTOMOTIVE && event != null) {
-                    Log.i(
-                        LOG_TAG,
-                        "AAOS media button: key=${event.keyCode} action=${event.action} " +
-                            "repeat=${event.repeatCount} pkg=${controllerInfo.packageName} " +
-                            "uid=${controllerInfo.uid} trusted=${controllerInfo.isTrusted} " +
-                            "allowed=$allowed"
-                    )
-                }
-                if (!allowed) return true
-                if (intent.action != Intent.ACTION_MEDIA_BUTTON || event == null) return false
-                if (BuildConfig.IS_AUTOMOTIVE) {
-                    val delta = when (event.keyCode) {
-                        KeyEvent.KEYCODE_MEDIA_NEXT,
-                        KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD,
-                        KeyEvent.KEYCODE_MEDIA_STEP_FORWARD -> 1
-                        KeyEvent.KEYCODE_MEDIA_PREVIOUS,
-                        KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD,
-                        KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD -> -1
-                        else -> 0
-                    }
-                    if (delta != 0) {
-                        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                            navigateStationOrder(delta)
-                        }
-                        return true
-                    }
-                }
-                return (application as? StreamingRadioApp)
-                    ?.handleRemoteMediaButton(event) == true
-            }
+                override fun sessionCommands(
+                    access: MediaControllerAccessPolicy.Access,
+                    isNotification: Boolean
+                ): SessionCommands =
+                    this@StreamingRadioService.sessionCommands(access, isNotification)
 
-            override fun onCustomCommand(
-                session: MediaSession,
-                controller: MediaSession.ControllerInfo,
-                customCommand: SessionCommand,
-                args: Bundle
-            ): ListenableFuture<SessionResult> {
-                val access = controllerAccess(controller)
-                if (stopped || !customCommandAllowed(access, customCommand.customAction)) {
-                    return Futures.immediateFuture(
-                        SessionResult(SessionError.ERROR_PERMISSION_DENIED)
-                    )
-                }
-                return Futures.immediateFuture(
-                    dispatchCustomAction(customCommand.customAction, args)
-                )
-            }
+                override fun playerCommands(
+                    access: MediaControllerAccessPolicy.Access,
+                    isNotification: Boolean
+                ): Player.Commands =
+                    this@StreamingRadioService.playerCommands(access, isNotification)
 
-            override fun onGetLibraryRoot(
-                session: MediaLibrarySession,
-                browser: MediaSession.ControllerInfo,
-                params: LibraryParams?
-            ): ListenableFuture<LibraryResult<MediaItem>> {
-                if (stopped || !controllerAccess(browser).controlPlayback) {
-                    return libraryError(SessionError.ERROR_PERMISSION_DENIED)
-                }
-                val tree = resolver()
-                if (params?.isRecent == true) {
-                    val recentParams = LibraryParams.Builder()
-                        .setRecent(true)
-                        .setExtras(tree.rootExtras())
-                        .build()
-                    return Futures.immediateFuture(LibraryResult.ofItem(tree.recentRoot(), recentParams))
-                }
-                val rootParams = LibraryParams.Builder().setExtras(tree.rootExtras()).build()
-                return Futures.immediateFuture(LibraryResult.ofItem(tree.root(), rootParams))
-            }
+                override fun transportButtons(): List<CommandButton> =
+                    this@StreamingRadioService.transportButtons()
 
-            override fun onSearch(
-                session: MediaLibrarySession,
-                browser: MediaSession.ControllerInfo,
-                query: String,
-                params: LibraryParams?
-            ): ListenableFuture<LibraryResult<Void>> {
-                if (stopped || !controllerAccess(browser).controlPlayback) {
-                    return libraryError(SessionError.ERROR_PERMISSION_DENIED)
-                }
-                val matches = catalog?.search(query).orEmpty()
-                session.notifySearchResultChanged(browser, query, matches.size, params)
-                return Futures.immediateFuture(LibraryResult.ofVoid())
-            }
+                override fun customCommandAllowed(
+                    access: MediaControllerAccessPolicy.Access,
+                    action: String
+                ): Boolean =
+                    this@StreamingRadioService.customCommandAllowed(access, action)
 
-            override fun onGetSearchResult(
-                session: MediaLibrarySession,
-                browser: MediaSession.ControllerInfo,
-                query: String,
-                page: Int,
-                pageSize: Int,
-                params: LibraryParams?
-            ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
-                if (stopped || !controllerAccess(browser).controlPlayback) {
-                    return libraryError(SessionError.ERROR_PERMISSION_DENIED)
-                }
-                if (page < 0 || pageSize <= 0) {
-                    return libraryError(SessionError.ERROR_BAD_VALUE)
-                }
-                val tree = resolver()
-                val matches = catalog?.search(query).orEmpty()
-                val items = BrowsePage.map(matches, page, pageSize) { station ->
-                    tree.stationItem(station, ROUTE_CATALOG)
-                }
-                return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(items), params))
-            }
+                override fun dispatchCustomAction(action: String, args: Bundle): SessionResult =
+                    this@StreamingRadioService.dispatchCustomAction(action, args)
 
-            override fun onGetItem(
-                session: MediaLibrarySession,
-                browser: MediaSession.ControllerInfo,
-                mediaId: String
-            ): ListenableFuture<LibraryResult<MediaItem>> {
-                if (stopped || !controllerAccess(browser).controlPlayback) {
-                    return libraryError(SessionError.ERROR_PERMISSION_DENIED)
-                }
-                val item = resolver().item(mediaId)
-                    ?: return libraryError(SessionError.ERROR_BAD_VALUE)
-                return Futures.immediateFuture(LibraryResult.ofItem(item, null))
-            }
+                override fun resolver(): BrowseTreeResolver =
+                    this@StreamingRadioService.resolver()
 
-            override fun onGetChildren(
-                session: MediaLibrarySession,
-                browser: MediaSession.ControllerInfo,
-                parentId: String,
-                page: Int,
-                pageSize: Int,
-                params: LibraryParams?
-            ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
-                if (stopped || !controllerAccess(browser).controlPlayback) {
-                    return libraryError(SessionError.ERROR_PERMISSION_DENIED)
-                }
-                if (page < 0 || pageSize <= 0) {
-                    return libraryError(SessionError.ERROR_BAD_VALUE)
-                }
-                val items = resolver().children(parentId, page, pageSize)
-                    ?: return libraryError(SessionError.ERROR_BAD_VALUE)
-                rememberArtworkPage(browser, parentId, items)
-                return Futures.immediateFuture(LibraryResult.ofItemList(items, params))
-            }
+                override fun stationForMediaId(mediaId: String?): RadioStation? =
+                    this@StreamingRadioService.stationForMediaId(mediaId)
 
-            override fun onSubscribe(
-                session: MediaLibrarySession,
-                browser: MediaSession.ControllerInfo,
-                parentId: String,
-                params: LibraryParams?
-            ): ListenableFuture<LibraryResult<Void>> {
-                if (stopped || !controllerAccess(browser).controlPlayback) {
-                    return libraryError(SessionError.ERROR_PERMISSION_DENIED)
-                }
-                val items = resolver().children(parentId, 0, Int.MAX_VALUE)
-                    ?: return libraryError(SessionError.ERROR_BAD_VALUE)
-                subscriptions.getOrPut(browser) { LinkedHashSet() }.add(parentId)
-                session.notifyChildrenChanged(browser, parentId, items.size, params)
-                return Futures.immediateFuture(LibraryResult.ofVoid())
-            }
+                override fun navigateStationOrder(delta: Int): Boolean =
+                    this@StreamingRadioService.navigateStationOrder(delta)
 
-            override fun onUnsubscribe(
-                session: MediaLibrarySession,
-                browser: MediaSession.ControllerInfo,
-                parentId: String
-            ): ListenableFuture<LibraryResult<Void>> {
-                if (stopped || !controllerAccess(browser).controlPlayback) {
-                    return libraryError(SessionError.ERROR_PERMISSION_DENIED)
-                }
-                subscriptions[browser]?.let { parents ->
-                    parents.remove(parentId)
-                    if (parents.isEmpty()) subscriptions.remove(browser)
-                }
-                forgetArtworkPage(browser, parentId)
-                return Futures.immediateFuture(LibraryResult.ofVoid())
-            }
+                override fun handleRemoteMediaButton(event: KeyEvent): Boolean =
+                    (application as? StreamingRadioApp)?.handleRemoteMediaButton(event) == true
 
-            override fun onPlaybackResumption(
-                mediaSession: MediaSession,
-                controller: MediaSession.ControllerInfo
-            ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
-                if (stopped || !controllerAccess(controller).controlPlayback) {
-                    return deniedPlayback()
-                }
-                return selectionFuture { resolveResumption() }
-            }
+                override fun rememberArtworkPage(
+                    browser: MediaSession.ControllerInfo,
+                    parentId: String,
+                    items: List<MediaItem>
+                ) = this@StreamingRadioService.rememberArtworkPage(browser, parentId, items)
 
-            override fun onSetMediaItems(
-                mediaSession: MediaSession,
-                controller: MediaSession.ControllerInfo,
-                mediaItems: List<MediaItem>,
-                startIndex: Int,
-                startPositionMs: Long
-            ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
-                if (stopped || !controllerAccess(controller).controlPlayback) {
-                    return deniedPlayback()
-                }
-                return selectionFuture {
-                    resolveSelection(mediaItems, startIndex, startPositionMs)
-                }
-            }
+                override fun forgetArtworkPage(
+                    browser: MediaSession.ControllerInfo,
+                    parentId: String?
+                ) = this@StreamingRadioService.forgetArtworkPage(browser, parentId)
 
-            override fun onAddMediaItems(
-                mediaSession: MediaSession,
-                controller: MediaSession.ControllerInfo,
-                mediaItems: List<MediaItem>
-            ): ListenableFuture<List<MediaItem>> {
-                if (stopped || !controllerAccess(controller).controlPlayback) {
-                    return deniedPlayback()
-                }
-                return try {
-                    val tree = resolver()
-                    val parent = tree.activeParent()
-                    val resolved = mediaItems.map { request ->
-                        val station = stationForMediaId(tree.canonicalParent(request.mediaId))
-                            ?: throw IllegalArgumentException("Unknown station")
-                        tree.stationItem(station, parent)
-                    }
-                    Futures.immediateFuture(resolved)
-                } catch (failure: Exception) {
-                    Futures.immediateFailedFuture(failure)
-                }
-            }
-        }
+                override fun resolveResumption(): MediaSession.MediaItemsWithStartPosition =
+                    this@StreamingRadioService.resolveResumption()
 
-    @Suppress("DEPRECATION")
-    private fun mediaKeyEvent(intent: Intent): KeyEvent? =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
-        } else {
-            intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
-        }
-
-    @androidx.annotation.OptIn(UnstableApi::class)
-    private fun <T : Any> libraryError(code: Int): ListenableFuture<LibraryResult<T>> =
-        Futures.immediateFuture(LibraryResult.ofError<T>(code))
-
-    private fun <T> deniedPlayback(): ListenableFuture<T> =
-        Futures.immediateFailedFuture(SecurityException("Playback access denied"))
-
-    @androidx.annotation.OptIn(UnstableApi::class)
-    private fun selectionFuture(
-        resolve: () -> MediaSession.MediaItemsWithStartPosition
-    ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> =
-        try {
-            Futures.immediateFuture(resolve())
-        } catch (failure: Exception) {
-            Futures.immediateFailedFuture(failure)
-        }
+                override fun resolveSelection(
+                    mediaItems: List<MediaItem>,
+                    startIndex: Int,
+                    startPositionMs: Long
+                ): MediaSession.MediaItemsWithStartPosition =
+                    this@StreamingRadioService.resolveSelection(mediaItems, startIndex, startPositionMs)
+            },
+            logTag = LOG_TAG
+        )
 
     @androidx.annotation.OptIn(UnstableApi::class)
     private fun resolveResumption(): MediaSession.MediaItemsWithStartPosition {
@@ -2255,7 +1933,7 @@ class StreamingRadioService : MediaLibraryService() {
             }
         }
         val position = when {
-            retainedItem != null && player != null -> player.currentPosition
+            retainedItem != null -> player!!.currentPosition
             requestedPositionMs >= 0L -> requestedPositionMs
             else -> C.TIME_UNSET
         }
@@ -2291,12 +1969,7 @@ class StreamingRadioService : MediaLibraryService() {
         playlistSyncJob = null
         catalogObservationJob?.cancel()
         catalogObservationJob = null
-        artworkRequests?.close()
-        artworkRequests = null
-        artworkBatchJob?.cancel()
-        artworkBatchJob = null
-        artworkObservationJob?.cancel()
-        artworkObservationJob = null
+        artworkPageCoordinator.stop()
 
         if (!serviceScope.isActive) {
             serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)

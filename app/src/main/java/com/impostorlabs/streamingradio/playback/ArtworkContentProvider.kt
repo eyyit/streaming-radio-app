@@ -33,6 +33,7 @@ import android.os.Binder
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
+import androidx.appcompat.content.res.AppCompatResources
 import com.impostorlabs.streamingradio.BuildConfig
 import com.impostorlabs.streamingradio.data.AppPreferences
 import java.io.File
@@ -352,7 +353,7 @@ class ArtworkContentProvider() : ContentProvider() {
             throw FileNotFoundException("Drawable resource is unavailable")
         }
 
-        return app.getDrawable(identifier)?.mutate()
+        return AppCompatResources.getDrawable(app, identifier)?.mutate()
             ?: throw FileNotFoundException("Drawable resource is unavailable")
     }
 

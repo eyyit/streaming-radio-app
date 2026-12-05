@@ -180,8 +180,7 @@ class PhoneGradientLoadingView(context: Context) : View(context) {
         animator?.cancel()
     }
 
-    private fun animatorsEnabled() = Build.VERSION.SDK_INT < 26 ||
-        ValueAnimator.areAnimatorsEnabled()
+    private fun animatorsEnabled() = ValueAnimator.areAnimatorsEnabled()
 
     private fun startRotation() {
         if (ringAnimator?.isStarted == true) return

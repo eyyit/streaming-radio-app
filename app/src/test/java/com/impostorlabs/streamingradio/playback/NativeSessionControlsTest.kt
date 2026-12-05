@@ -33,21 +33,18 @@ class NativeSessionControlsTest {
             ),
             NativeSessionControls.playerActions(
                 automotive = true,
-                artworkEnabled = false,
-                diagnosticMode = false
+                artworkEnabled = false
             )
         )
         assertEquals(
             listOf(
                 NativeSessionControls.PlayerAction.FAVORITE,
                 NativeSessionControls.PlayerAction.SHUFFLE,
-                NativeSessionControls.PlayerAction.TRACK_ART,
-                NativeSessionControls.PlayerAction.DIAGNOSTIC
+                NativeSessionControls.PlayerAction.TRACK_ART
             ),
             NativeSessionControls.playerActions(
                 automotive = true,
-                artworkEnabled = true,
-                diagnosticMode = true
+                artworkEnabled = true
             )
         )
     }
@@ -55,13 +52,13 @@ class NativeSessionControlsTest {
     @Test
     fun phoneActionsIncludeShuffleAndOmitAutomotiveArtworkControl() {
         assertEquals(
-            listOf(NativeSessionControls.PlayerAction.FAVORITE,
-                NativeSessionControls.PlayerAction.SHUFFLE,
-                NativeSessionControls.PlayerAction.DIAGNOSTIC),
+            listOf(
+                NativeSessionControls.PlayerAction.FAVORITE,
+                NativeSessionControls.PlayerAction.SHUFFLE
+            ),
             NativeSessionControls.playerActions(
                 automotive = false,
-                artworkEnabled = true,
-                diagnosticMode = true
+                artworkEnabled = true
             )
         )
     }

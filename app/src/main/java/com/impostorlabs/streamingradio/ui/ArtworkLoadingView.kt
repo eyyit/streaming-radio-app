@@ -103,7 +103,7 @@ private class RefreshMorphDrawable(density: Float) : Drawable() {
     private var opacityAlpha = 255
 
     fun setLoading(loading: Boolean) {
-        if (Build.VERSION.SDK_INT >= 26 && !ValueAnimator.areAnimatorsEnabled()) {
+        if (!ValueAnimator.areAnimatorsEnabled()) {
             suspendAnimation(loading)
             return
         }

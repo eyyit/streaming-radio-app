@@ -277,6 +277,7 @@ class ActiveStreamPlayerProxy(player: Player) : ForwardingPlayer(player) {
         if (!playback.playWhenReady || playback.mediaItemCount <= 0) return
         when (playback.playbackState) {
             Player.STATE_IDLE, Player.STATE_ENDED -> playback.prepare()
+            Player.STATE_BUFFERING, Player.STATE_READY -> Unit
         }
     }
 }

@@ -4054,6 +4054,8 @@ internal class UnifiedCastSheetController(
             return super.onTouchEvent(ev)
         }
 
+        override fun performClick(): Boolean = super.performClick()
+
         fun beginReconcileFocusSuppression() {
             suppressFocusScrollUntilPostLayout = true
         }
