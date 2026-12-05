@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "project": "Streaming Radio independent source candidate",
-  "gitHead": "adf968a20c0dc0c0c6541238683ee303d75a512e",
+  "gitHead": "a22642bce94265d829269688f9e572cce5cdbe74",
   "workingTree": "clean",
   "hashAlgorithm": "SHA-256",
   "selfHashExcluded": true,
@@ -472,8 +472,8 @@
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/StreamingRadioService.kt",
-      "size": 93914,
-      "sha256": "6b1d7879e5d20b2881c00af74ca4debd5edfae7bca426eb71d14a789b2127ab6"
+      "size": 95555,
+      "sha256": "19f1b4fcd2612e4e4486e99d11142a127a89070fd4fa22773ecd6663f4aeb11b"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/StreamMetadataCoordinator.kt",
@@ -1197,8 +1197,8 @@
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/StartupResumptionServiceTest.kt",
-      "size": 67433,
-      "sha256": "fe3ee1a28f29a14f3861c595ae75dc719532445bf4af531a3d84a26be6763954"
+      "size": 69687,
+      "sha256": "a4ca9913333fe63300189dd9fa140a8e5eedc88b317627ef777e7a10affaed1b"
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/StationArtworkPreloadPruneTest.kt",
@@ -1523,7 +1523,7 @@
     {
       "path": "gradle.properties",
       "size": 286,
-      "sha256": "d96534f98dbd6a072fe8916205ea33854101a7be23077c068bc9d3c281b16574"
+      "sha256": "e19928ae2f5c4ef374ff60618d06e52139efa54bcb1c1244f44a48520fceb2c7"
     },
     {
       "path": "gradle/wrapper/gradle-wrapper.jar",
