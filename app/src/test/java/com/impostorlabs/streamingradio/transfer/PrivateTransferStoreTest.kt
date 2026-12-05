@@ -44,6 +44,11 @@ class PrivateTransferStoreTest {
         assertTrue(other.all().isEmpty())
         restored.remove(record.id)
         assertTrue(original.all().isEmpty())
+        val hash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest((config.databaseUrl.trimEnd('/') + "|" + config.apiKey).toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+        val prefs = context.getSharedPreferences("phone-transfer-$hash", android.content.Context.MODE_PRIVATE)
+        assertFalse(prefs.contains("sessions"))
         assertEquals("StoredTransfer(redacted)", record.toString())
     }
 }

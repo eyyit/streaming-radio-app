@@ -101,7 +101,12 @@ android {
             buildConfigField("boolean", "ENABLE_ITUNES_ARTWORK", "false")
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
             isDebuggable = false
             val publicStarter = providers.gradleProperty("publicStarterPlaylistUrl").orElse("").get()
             require(publicStarter.isEmpty() || publicStarter.startsWith("https://")) {

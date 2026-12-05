@@ -14,8 +14,11 @@ import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 import java.util.Locale
 import java.util.concurrent.CancellationException
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -31,8 +34,31 @@ object SafeHttp {
     private const val REDIRECT_ALLOWANCE = 5
     private const val ADDRESS_CHARACTER_LIMIT = 8192
     private const val COPY_BUFFER_BYTES = 8192
-    private const val CANCELLATION_POLL_MILLIS = 10L
+    private const val CANCELLATION_POLL_MILLIS = 50L
+    private const val DISCONNECT_POOL_MAX_THREADS = 4
+    private const val DISCONNECT_KEEP_ALIVE_SECONDS = 30L
     private val redirectCodes = setOf(301, 302, 303, 307, 308)
+    private val disconnectThreadCounter = AtomicInteger(1)
+    private val watchdogScheduler = ScheduledThreadPoolExecutor(1) { work ->
+        Thread(work, "safe-http-watchdog").apply { isDaemon = true }
+    }.apply {
+        removeOnCancelPolicy = true
+        setExecuteExistingDelayedTasksAfterShutdownPolicy(false)
+        setContinueExistingPeriodicTasksAfterShutdownPolicy(false)
+    }
+    private val disconnectPool = ThreadPoolExecutor(
+        DISCONNECT_POOL_MAX_THREADS,
+        DISCONNECT_POOL_MAX_THREADS,
+        DISCONNECT_KEEP_ALIVE_SECONDS,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue()
+    ) { work ->
+        Thread(work, "safe-http-disconnect-${disconnectThreadCounter.getAndIncrement()}").apply {
+            isDaemon = true
+        }
+    }.apply {
+        allowCoreThreadTimeOut(true)
+    }
 
     private enum class StopReason {
         DEADLINE,
@@ -44,8 +70,8 @@ object SafeHttp {
      *
      * The watchdog runs independently of responseCode and InputStream.read:
      * checking time only between those calls cannot stop trickling headers.
-     * Each call owns its executor so a transport's disconnect cannot delay
-     * watchdogs belonging to unrelated calls.
+     * Disconnects are dispatched to a bounded daemon pool so a slow transport's
+     * disconnect cannot delay watchdogs belonging to unrelated calls.
      */
     private class RequestWindow(durationMillis: Int) : AutoCloseable {
         private val owner = Thread.currentThread()
@@ -53,23 +79,16 @@ object SafeHttp {
             System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(durationMillis.toLong())
         private val activeConnection = AtomicReference<HttpURLConnection?>()
         private val stopped = AtomicReference<StopReason?>()
-        private val executor = ScheduledThreadPoolExecutor(1) { work ->
-            Thread(work, "safe-http-watchdog").apply { isDaemon = true }
-        }.apply {
-            removeOnCancelPolicy = true
-            setExecuteExistingDelayedTasksAfterShutdownPolicy(false)
-            setContinueExistingPeriodicTasksAfterShutdownPolicy(false)
-        }
-        private val deadlineTask = executor.schedule(
+        private val deadlineTask = watchdogScheduler.schedule(
             { stop(StopReason.DEADLINE) },
             (endsAt - System.nanoTime()).coerceAtLeast(0L),
             TimeUnit.NANOSECONDS
         )
-        private val cancellationTask = executor.scheduleWithFixedDelay(
+        private val cancellationTask = watchdogScheduler.scheduleWithFixedDelay(
             {
                 if (owner.isInterrupted) stop(StopReason.INTERRUPTED)
             },
-            0L,
+            CANCELLATION_POLL_MILLIS,
             CANCELLATION_POLL_MILLIS,
             TimeUnit.MILLISECONDS
         )
@@ -113,14 +132,17 @@ object SafeHttp {
 
         private fun stop(reason: StopReason) {
             if (stopped.compareAndSet(null, reason)) {
-                activeConnection.getAndSet(null)?.let(::disconnect)
+                deadlineTask.cancel(false)
+                cancellationTask.cancel(false)
+                activeConnection.getAndSet(null)?.let { connection ->
+                    disconnectPool.execute { disconnect(connection) }
+                }
             }
         }
 
         override fun close() {
             deadlineTask.cancel(false)
             cancellationTask.cancel(false)
-            executor.shutdown()
             activeConnection.getAndSet(null)?.let(::disconnect)
         }
 

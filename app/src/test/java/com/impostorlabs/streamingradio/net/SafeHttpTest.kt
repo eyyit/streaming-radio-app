@@ -215,6 +215,56 @@ class SafeHttpTest {
         assertNull(SafeHttp.retryAfterSeconds(null))
     }
 
+    @Test fun sharedWatchdogEnforcesDeadlineAndThreadInterrupt() {
+        ServerSocket(0, 10, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 5000
+            val accepted = AtomicReference<Socket?>()
+            val stall = thread(name = "safe-http-stall-fixture", isDaemon = true) {
+                try {
+                    repeat(2) {
+                        val socket = server.accept()
+                        accepted.getAndSet(socket)?.close()
+                    }
+                } catch (_: IOException) {
+                }
+            }
+            try {
+                val url = "http://127.0.0.1:${server.localPort}/stall"
+                val timeoutError = try {
+                    SafeHttp.getText(url, 64, "test", timeoutMs = 200, allowHttp = true)
+                    null
+                } catch (error: IOException) {
+                    error
+                }
+                assertTrue(
+                    "Expected SocketTimeoutException on stalled response, got $timeoutError",
+                    timeoutError is java.net.SocketTimeoutException
+                )
+
+                val callerError = AtomicReference<Throwable?>()
+                val caller = thread(name = "safe-http-interrupt-caller", isDaemon = true) {
+                    try {
+                        SafeHttp.getText(url, 64, "test", timeoutMs = 5000, allowHttp = true)
+                    } catch (error: Throwable) {
+                        callerError.set(error)
+                    }
+                }
+                Thread.sleep(100)
+                caller.interrupt()
+                caller.join(2000)
+                assertFalse("Interrupted caller should exit promptly", caller.isAlive)
+                assertTrue(
+                    "Expected CancellationException on interrupt, got ${callerError.get()}",
+                    callerError.get() is java.util.concurrent.CancellationException
+                )
+            } finally {
+                server.close()
+                accepted.getAndSet(null)?.close()
+                stall.join(1000)
+            }
+        }
+    }
+
     private fun okResponse(bytes: ByteArray): ByteArray {
         val headers = (
             "HTTP/1.1 200 OK\r\nContent-Length: ${bytes.size}\r\n" +

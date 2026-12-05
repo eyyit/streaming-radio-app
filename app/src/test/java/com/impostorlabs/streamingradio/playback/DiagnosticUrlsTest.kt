@@ -25,6 +25,10 @@ class DiagnosticUrlsTest {
     @Test fun removesEveryEmbeddedUrlWithoutRemovingUsefulStatusText() {
         assertEquals("failed https://radio.example:8443/[redacted] then http://backup.example/[redacted] status=403",
             DiagnosticUrls.text("failed $signed then http://backup.example/token-path?q=private status=403"))
+        assertEquals("https://radio.example:8443/[redacted] timed out",
+            DiagnosticUrls.text("$signed timed out"))
+        assertEquals("[redacted-uri] failed",
+            DiagnosticUrls.text("file:///data/private failed"))
         assertEquals("[redacted-uri]", DiagnosticUrls.text("https://radio.example/\nprivate"))
         assertFalse(DiagnosticUrls.text("{\"url\":\"${signed.replace("/", "\\/")}\"}").contains("example-token"))
     }

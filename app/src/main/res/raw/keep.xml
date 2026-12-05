@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/ic_star_outline_aa,@drawable/ic_star_filled_aa,@drawable/*_aa,@id/mr_*" />

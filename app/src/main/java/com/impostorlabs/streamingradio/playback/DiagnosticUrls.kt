@@ -26,7 +26,11 @@ internal object DiagnosticUrls {
     fun text(value: String): String {
         val normalized = value.replace("\\/", "/")
         val standalone = normalized.trim()
-        if (addressAtStart.containsMatchIn(standalone)) return endpoint(standalone)
+        if (addressAtStart.containsMatchIn(standalone) &&
+            (!standalone.any(Char::isWhitespace) || standalone.any(Char::isISOControl))
+        ) {
+            return endpoint(standalone)
+        }
 
         return addressInMessage.replace(normalized) { address ->
             endpoint(address.value)

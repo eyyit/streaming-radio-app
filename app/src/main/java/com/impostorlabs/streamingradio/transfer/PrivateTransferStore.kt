@@ -55,6 +55,12 @@ class PrivateTransferStore(context: Context, config: TransferConfig) : TransferS
         if (values.size > PhoneTransferClient.MAX_PENDING_SESSIONS) {
             throw TransferException("Too many pending transfers; cleanup required")
         }
+        if (values.isEmpty()) {
+            if (!preferences.edit().remove("sessions").commit()) {
+                throw TransferException("Unable to clear transfer state")
+            }
+            return
+        }
         val array = JSONArray()
         values.forEach {
             array.put(JSONObject().put("id", it.id).put("secret", it.secret)
