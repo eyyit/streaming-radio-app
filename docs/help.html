@@ -5,38 +5,54 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Streaming Radio Quick-Start &amp; M3U Guide — Impostor Labs</title>
   <style>
-    :root { color-scheme: light dark; }
+    :root {
+      color-scheme: light dark;
+      --bg: #ffffff;
+      --fg: #1f2328;
+      --muted: #59636e;
+      --code-bg: #f4f6f8;
+      --code-border: #d8dee4;
+      --link: #0969da;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #121518;
+        --fg: #eceff3;
+        --muted: #9aa4b0;
+        --code-bg: #1d2228;
+        --code-border: #323a44;
+        --link: #82c0ff;
+      }
+    }
     body {
       font: 17px/1.6 system-ui, -apple-system, sans-serif;
       max-width: 760px;
       margin: 40px auto;
       padding: 0 24px 64px;
-      color: #20252b;
-      background: #ffffff;
+      color: var(--fg);
+      background: var(--bg);
     }
-    @media (prefers-color-scheme: dark) {
-      body { color: #e6e8eb; background: #14171a; }
-      pre, code { background: #1e2328; border-color: #2f363d; }
-      a { color: #7cb7ff; }
-    }
+    a { color: var(--link); }
     h1 { font-size: 1.75rem; line-height: 1.25; margin-bottom: 0.4rem; }
     h2 { font-size: 1.2rem; margin-top: 2rem; }
-    p.meta { color: #66707a; margin-top: 0; }
+    p.meta { color: var(--muted); margin-top: 0; }
     pre {
-      background: #f4f6f8;
-      border: 1px solid #d8dee4;
+      background: var(--code-bg);
+      border: 1px solid var(--code-border);
       border-radius: 8px;
       padding: 14px 16px;
       overflow-x: auto;
       font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: var(--fg);
     }
     code {
       font: 0.92em ui-monospace, SFMono-Regular, Menlo, monospace;
       padding: 1px 5px;
       border-radius: 4px;
-      background: #f4f6f8;
+      background: var(--code-bg);
+      color: var(--fg);
     }
-    pre code { padding: 0; background: none; }
+    pre code { padding: 0; background: transparent; }
     ul, ol { padding-left: 1.4rem; }
     li { margin: 0.4rem 0; }
   </style>
