@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Streaming Radio Quick-Start &amp; M3U Guide — Impostor Labs</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      font: 17px/1.6 system-ui, -apple-system, sans-serif;
+      max-width: 760px;
+      margin: 40px auto;
+      padding: 0 24px 64px;
+      color: #20252b;
+      background: #ffffff;
+    }
+    @media (prefers-color-scheme: dark) {
+      body { color: #e6e8eb; background: #14171a; }
+      pre, code { background: #1e2328; border-color: #2f363d; }
+      a { color: #7cb7ff; }
+    }
+    h1 { font-size: 1.75rem; line-height: 1.25; margin-bottom: 0.4rem; }
+    h2 { font-size: 1.2rem; margin-top: 2rem; }
+    p.meta { color: #66707a; margin-top: 0; }
+    pre {
+      background: #f4f6f8;
+      border: 1px solid #d8dee4;
+      border-radius: 8px;
+      padding: 14px 16px;
+      overflow-x: auto;
+      font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    code {
+      font: 0.92em ui-monospace, SFMono-Regular, Menlo, monospace;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: #f4f6f8;
+    }
+    pre code { padding: 0; background: none; }
+    ul, ol { padding-left: 1.4rem; }
+    li { margin: 0.4rem 0; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Streaming Radio — Quick-Start &amp; M3U Guide</h1>
+    <p class="meta">Impostor Labs · Android &amp; Android Automotive OS</p>
+
+    <p>
+      <strong>Streaming Radio</strong> is a bring-your-own-playlist internet radio player.
+      It ships with an empty library — no bundled third-party stations, no accounts, and no ads.
+      To start listening, add any hosted <code>.m3u</code> / <code>.m3u8</code> playlist URL
+      or import a local <code>.m3u</code> file.
+    </p>
+
+    <h2>1. Create a simple <code>.m3u</code> playlist</h2>
+    <p>
+      An M3U playlist is a plain text file saved with a <code>.m3u</code> extension (UTF-8).
+      Each station is two lines: an <code>#EXTINF</code> line with the station name, followed by
+      its direct audio stream URL (MP3, AAC, FLAC, Ogg, or HLS):
+    </p>
+<pre><code>#EXTM3U
+#EXTINF:-1 group-title="Jazz",My Jazz Station
+https://stream.example.com/jazz.mp3
+
+#EXTINF:-1 tvg-logo="https://cdn.example.com/rock.png" group-title="Rock",Classic Rock FM
+https://stream.example.com/rock.aac</code></pre>
+    <ul>
+      <li><code>#EXTM3U</code> must be the first line.</li>
+      <li><code>tvg-logo</code> (optional) sets a custom station logo over HTTPS.</li>
+      <li><code>group-title</code> (optional) groups stations by category/genre.</li>
+      <li>Do not put private passwords or access tokens in public playlist URLs.</li>
+    </ul>
+
+    <h2>2. Add your playlist on Android Phone</h2>
+    <ol>
+      <li>Open <strong>Streaming Radio</strong> and tap <strong>+ Add Playlist</strong> (or open <strong>Settings → Playlists</strong>).</li>
+      <li>Paste an <strong>HTTPS URL</strong> to a hosted <code>.m3u</code> file (for example, a GitHub Gist raw link or your own web server), <em>or</em> choose <strong>Import local file</strong> to load a <code>.m3u</code> file from your phone.</li>
+      <li>Tap a station to play. Swipe cover art left/right to switch stations, or tap the <strong>Cast</strong> icon in the top-right to play on Google Cast speakers.</li>
+    </ol>
+
+    <h2>3. Add your playlist on Android Automotive OS (AAOS)</h2>
+    <ol>
+      <li>While <strong>parked</strong>, open <strong>Streaming Radio → Settings → Playlists</strong>.</li>
+      <li>Enter a hosted <strong>HTTPS</strong> <code>.m3u</code> URL (with an optional display name) and tap <strong>Save</strong>.</li>
+      <li>Use your car's native Media app and steering-wheel Next/Previous controls while driving.</li>
+    </ol>
+
+    <h2>4. Troubleshooting</h2>
+    <ul>
+      <li><strong>Playlist URL won't load:</strong> Release builds require <code>https://</code> for hosted playlist URLs and artwork. Individual radio streams inside the playlist may use either <code>https://</code> or <code>http://</code>.</li>
+      <li><strong>No cover art:</strong> Enable automatic artwork in <strong>Settings</strong> or add <code>tvg-logo="https://..."</code> to your M3U entries.</li>
+      <li><strong>Cast speaker not listed:</strong> Ensure your phone and speaker are on the same Wi-Fi network and tap the Cast button to refresh discovery.</li>
+    </ul>
+
+    <h2>Need help?</h2>
+    <p>
+      Email <a href="mailto:impostor.labs@gmail.com">impostor.labs@gmail.com</a> with your device,
+      Android/AAOS version, and what happened.
+      See also the <a href="privacy.html">Privacy Policy</a>.
+    </p>
+  </main>
+</body>
+</html>
