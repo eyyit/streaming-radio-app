@@ -1490,25 +1490,42 @@ class StreamingRadioService : MediaLibraryService() {
         controller: MediaSession.ControllerInfo
     ): Boolean {
         if (
-            controller.uid < 0 ||
             controller.controllerVersion !=
             MediaSession.ControllerInfo.LEGACY_CONTROLLER_VERSION
         ) {
             return false
         }
 
+        val isSystemMediaSentinel =
+            controller.packageName == LEGACY_CONTROLLER_PACKAGE ||
+                controller.packageName == Intent.ACTION_MEDIA_BUTTON
+
+        if (controller.uid < 0) {
+            // Media3's MediaSessionService / MediaButtonReceiver and AAOS CarInputService
+            // can construct a legacy media-button controller with UNKNOWN_UID (-1).
+            return BuildConfig.IS_AUTOMOTIVE && isSystemMediaSentinel
+        }
+
+        val isSystemUid =
+            controller.uid == android.os.Process.SYSTEM_UID ||
+                controller.uid % 100_000 == android.os.Process.SYSTEM_UID
+
         return try {
-            val isLegacySystemSentinel =
-                controller.packageName == LEGACY_CONTROLLER_PACKAGE &&
-                    (controller.uid == android.os.Process.SYSTEM_UID ||
-                        controller.uid % 100_000 == android.os.Process.SYSTEM_UID)
-            if (isLegacySystemSentinel) {
+            if (
+                isSystemUid &&
+                (isSystemMediaSentinel ||
+                    controller.packageName == "android" ||
+                    controller.packageName == "com.android.car")
+            ) {
                 return true
             }
             val packages = packageManager.getPackagesForUid(controller.uid)
-            if (packages?.contains(controller.packageName) != true) {
+            val packageMatchesUid = packages?.contains(controller.packageName) == true
+            val crossUserHidden = BuildConfig.IS_AUTOMOTIVE && packages == null
+            if (!packageMatchesUid && !crossUserHidden) {
                 false
             } else if (
+                packageMatchesUid &&
                 checkPermission(
                     "android.permission.MEDIA_CONTENT_CONTROL",
                     -1,
@@ -1872,20 +1889,39 @@ class StreamingRadioService : MediaLibraryService() {
                 controllerInfo: MediaSession.ControllerInfo,
                 intent: Intent
             ): Boolean {
-                if (stopped || !controllerAccess(controllerInfo).controlPlayback) return true
-                if (intent.action != Intent.ACTION_MEDIA_BUTTON) return false
-                val event = mediaKeyEvent(intent) ?: return false
-                if (
-                    BuildConfig.IS_AUTOMOTIVE &&
-                    (event.keyCode == KeyEvent.KEYCODE_MEDIA_NEXT ||
-                        event.keyCode == KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-                ) {
-                    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                        navigateStationOrder(
-                            if (event.keyCode == KeyEvent.KEYCODE_MEDIA_NEXT) 1 else -1
-                        )
+                val allowed = !stopped && controllerAccess(controllerInfo).controlPlayback
+                val event = if (intent.action == Intent.ACTION_MEDIA_BUTTON) {
+                    mediaKeyEvent(intent)
+                } else {
+                    null
+                }
+                if (BuildConfig.IS_AUTOMOTIVE && event != null) {
+                    Log.i(
+                        LOG_TAG,
+                        "AAOS media button: key=${event.keyCode} action=${event.action} " +
+                            "repeat=${event.repeatCount} pkg=${controllerInfo.packageName} " +
+                            "uid=${controllerInfo.uid} trusted=${controllerInfo.isTrusted} " +
+                            "allowed=$allowed"
+                    )
+                }
+                if (!allowed) return true
+                if (intent.action != Intent.ACTION_MEDIA_BUTTON || event == null) return false
+                if (BuildConfig.IS_AUTOMOTIVE) {
+                    val delta = when (event.keyCode) {
+                        KeyEvent.KEYCODE_MEDIA_NEXT,
+                        KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD,
+                        KeyEvent.KEYCODE_MEDIA_STEP_FORWARD -> 1
+                        KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+                        KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD,
+                        KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD -> -1
+                        else -> 0
                     }
-                    return true
+                    if (delta != 0) {
+                        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                            navigateStationOrder(delta)
+                        }
+                        return true
+                    }
                 }
                 return (application as? StreamingRadioApp)
                     ?.handleRemoteMediaButton(event) == true

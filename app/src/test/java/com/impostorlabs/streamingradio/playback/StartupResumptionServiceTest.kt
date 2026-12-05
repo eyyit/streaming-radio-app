@@ -724,6 +724,55 @@ class StartupResumptionServiceTest {
                 stations[0].channelId,
                 RadioStation.parseChannelId(player.currentMediaItem!!.mediaId)
             )
+
+            // AAOS CarInputService / MediaButtonReceiver with com.android.car (user 0 SYSTEM_UID)
+            // and UNKNOWN_UID (-1) ACTION_MEDIA_BUTTON sentinel + KEYCODE_MEDIA_SKIP_FORWARD/BACKWARD.
+            val carInputController = MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+                "com.android.car",
+                -1,
+                android.os.Process.SYSTEM_UID,
+                MediaSession.ControllerInfo.LEGACY_CONTROLLER_VERSION,
+                0,
+                false,
+                Bundle.EMPTY,
+                true
+            )
+            val unknownUidMediaButton = MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+                Intent.ACTION_MEDIA_BUTTON,
+                -1,
+                -1,
+                MediaSession.ControllerInfo.LEGACY_CONTROLLER_VERSION,
+                0,
+                false,
+                Bundle.EMPTY,
+                true
+            )
+            val skipForwardDown = Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(
+                Intent.EXTRA_KEY_EVENT,
+                android.view.KeyEvent(
+                    android.view.KeyEvent.ACTION_DOWN,
+                    android.view.KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD
+                )
+            )
+            val skipBackwardDown = Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(
+                Intent.EXTRA_KEY_EVENT,
+                android.view.KeyEvent(
+                    android.view.KeyEvent.ACTION_DOWN,
+                    android.view.KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD
+                )
+            )
+            assertTrue(callback.onConnect(session, carInputController).isAccepted)
+            assertTrue(callback.onConnect(session, unknownUidMediaButton).isAccepted)
+            assertTrue(callback.onMediaButtonEvent(session, carInputController, skipForwardDown))
+            assertEquals(
+                stations[1].channelId,
+                RadioStation.parseChannelId(player.currentMediaItem!!.mediaId)
+            )
+            assertTrue(callback.onMediaButtonEvent(session, unknownUidMediaButton, skipBackwardDown))
+            assertEquals(
+                stations[0].channelId,
+                RadioStation.parseChannelId(player.currentMediaItem!!.mediaId)
+            )
         }
     }
 
