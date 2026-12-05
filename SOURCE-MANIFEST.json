@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "project": "Streaming Radio independent source candidate",
-  "gitHead": "86139415e3ceeaee2134c42d540398b5c180b6f9",
+  "gitHead": "2aadda9ccd047504889d30bf87d823180ad7c663",
   "workingTree": "clean",
   "hashAlgorithm": "SHA-256",
   "selfHashExcluded": true,
@@ -1512,8 +1512,8 @@
     },
     {
       "path": "docs/privacy.html",
-      "size": 5011,
-      "sha256": "f7f2d46fdaf7b71f4f81df791b386bd38a27f74c4a4d5dfba8bcfd07f461a16f"
+      "size": 5207,
+      "sha256": "fb352a0af546ccce24befaa700309d156e3ad06cfdeac92a6e3627e6d20e917c"
     },
     {
       "path": "docs/public/BUILD.md",
