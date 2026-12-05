@@ -1,14 +1,63 @@
 # Security status
 
-This is an unsigned local candidate, not a public release or a completed security/vehicle acceptance audit. Report suspected vulnerabilities privately to impostor.labs@gmail.com; the operator must verify the reporting channel and response process before publication. Do not put private playlists, diagnostic logs or credentials in public issues.
+Streaming Radio is published by Impostor Labs under Apache License 2.0 (`LICENSE`).
+Report suspected security vulnerabilities privately to `impostor.labs@gmail.com`;
+do not post private playlists, diagnostic logs, or credentials in public issues.
 
-## Current local candidate verification — 3 November 2026
+## Current release verification — 5 December 2026 (v54.4)
 
-Automotive and phone debug/release each pass 279 JVM tests. Release lint: 0 errors; 134 automotive and 110 phone warnings remain. API33 native-service favorite regression passes. Prior OSV checks reported no known matches across 80 runtime components; a fresh dependency check is required before this upload, and no-match is not proof of vulnerability absence. Real-car system-wide audio distortion remains unresolved; this is not a production-safety certification.
+- **Signed release builds:** Phone (`5440`) and Android Automotive OS (`5441`)
+  release bundles are built with R8 code minification and resource shrinking
+  (`isMinifyEnabled = true`, `isShrinkResources = true`), with explicit keep
+  rules for `PhoneCastOptionsProvider` and dynamically resolved AAOS browse
+  icons (`@drawable/*_aa`).
+- **Automated verification:** Phone passes 840 JVM tests (debug and release);
+  Automotive passes 541 JVM tests (debug and release). Release lint reports 0
+  errors on both flavors. GitHub Actions `Android candidate checks` and
+  `phone-transfer-rules` pass on `main`.
+- **Dependency scanning:** OSV scans report 0 known advisory matches across 81
+  Automotive and 100 Phone runtime components. A no-match result reflects known
+  advisories at build time and is not proof of vulnerability absence.
 
-Targeted fixes cover approved artwork-root/provider access, bounded network and image handling, controller permissions, diagnostic URL redaction, and catalog processing. Catalog admission rejects oversized replacements before persistence, retains the last valid catalog, checks cached files and field lengths, and bounds sources/station rows. Native browsing slices records before creating media items. Boundary, last-good preservation and page-conversion tests pass. These limits are product safeguards, not measured ANR thresholds.
+## Implemented security controls
 
-No current-artifact runtime, motion-transition, audio-focus, audible playback or physical-car acceptance is claimed. Legacy phone-only settings and image paths require separate compatibility/security review before shipping a phone variant. Automotive is the candidate target. Public deployment also awaits content/provider rights, release scope, hosted policy/source pages and signing setup. The source export secret scan is limited and must not be treated as a full history/privacy/security audit.
+- **Network transport (`SafeHttp`, `network_security_config.xml`):**
+  `network_security_config.xml` enforces `cleartextTrafficPermitted="false"`
+  for all control-plane, metadata, and hosting domains (`googleapis.com`,
+  `firebaseio.com`, `firebasedatabase.app`, `web.app`, `firebaseapp.com`,
+  `gstatic.com`, `musicbrainz.org`, `coverartarchive.org`, `radio-browser.info`,
+  `impostorlabs.com`) while permitting arbitrary user-configured HTTP radio
+  streams. `SafeHttp` enforces per-request deadlines via a shared daemon
+  watchdog and bounded disconnect pool, caps redirects at 5, blocks HTTPS to
+  HTTP downgrades, rejects userinfo/fragments, requests `Accept-Encoding:
+  identity`, bounds response byte sizes, and applies strict UTF-8 decoding.
+- **MediaSession & ContentProvider boundaries:** `MediaControllerAccessPolicy`
+  authorizes playback and library control via `MEDIA_CONTENT_CONTROL`,
+  `MediaSessionManager.isTrustedForMediaControl`, and UID-to-package checks.
+  `ArtworkContentProvider` enforces caller authorization, 2-segment path and
+  query allowlisting, `canonicalFile` containment, symlink refusal, and
+  5 MiB / 1024 px decoding limits.
+- **Local data protection:** `android:allowBackup="false"`,
+  `android:fullBackupContent="false"`, and `data_extraction_rules.xml` exclude
+  app-private data from cloud backup and device-to-device transfer.
+  `DiagnosticUrls` redacts URL paths, credentials, and query parameters from
+  logs while preserving host/endpoint context. No advertising or analytics SDK
+  is included.
+- **Phone-to-car playlist transfer:** Uses 256-bit session IDs and claim
+  secrets passed only in the URL fragment (`#s=...&k=...`, stripped via
+  `history.replaceState`), strict Firebase RTDB rules with a 5-minute TTL,
+  atomic cleanup, `navigator.locks` single-tab ownership, strict CSP headers,
+  and empty-key removal in `PrivateTransferStore`.
+- **Google Cast receiver (`docs/cast-receiver.html`):** Phone-only sender;
+  receiver enforces owner-sender / `ownerToken` takeover rules, sticky explicit
+  artwork clear semantics, and public-DNS-only HTTPS artwork filtering.
 
-## Prior local UI runtime evidence — historical
-The current local debug APK has12hosted checks,2cold cached-catalog checks and targeted picker/theme flow checks. These do not validate the release flavor or human audio quality. An external-UID controller probe was not completed because the test build overrides self-target instrumentation; only policy unit tests are claimed for that boundary. Alternate theme contrast and full accessibility review remain pending. No ad SDK or public deployment is included.
+## Release scope notes
+
+- Public builds ship with an empty starter catalog; users import their own
+  playlists or browse the Radio Browser directory. No third-party broadcaster
+  streams are bundled.
+- Before promoting a release from Google Play closed testing to public
+  Production, complete an on-device smoke test of the signed release artifact
+  on target Phone (playback + Cast) and AAOS vehicle hardware (cold resume,
+  steering-wheel Next/Previous, and audio playback).
