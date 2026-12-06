@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "project": "Streaming Radio independent source candidate",
-  "gitHead": "e72f227f56b9b23179d6042b7052c181c6ca501f",
+  "gitHead": "7c75e66fde958492dee660627d07cce903429c2b",
   "workingTree": "clean",
   "hashAlgorithm": "SHA-256",
   "selfHashExcluded": true,
@@ -47,8 +47,8 @@
     },
     {
       "path": "app/build.gradle.kts",
-      "size": 10878,
-      "sha256": "13df458560d8d8d22cb9bc7b6075f0ec56180c3bb30277980c89000cfcf56726"
+      "size": 10956,
+      "sha256": "2cacdc98d40756aef0ca0fb0e6a68db323c04fe49082c640f2d68cda3bbd7f70"
     },
     {
       "path": "app/src/androidTest/java/com/impostorlabs/streamingradio/data/PlaylistRefreshCancellationRegression.kt",
@@ -227,8 +227,8 @@
     },
     {
       "path": "app/src/main/assets/legal/privacy-policy.txt",
-      "size": 4618,
-      "sha256": "a36bd1c20e3c359fe228bc4c15076145e1d92c8577a0bf4a3ab43829c514a4c8"
+      "size": 4671,
+      "sha256": "62b08679e1da851d07d7e620da3108c54c8d4850378b249431c36cd8c3213ed7"
     },
     {
       "path": "app/src/main/assets/legal/runtime-dependency-notices.txt",
@@ -372,8 +372,8 @@
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/CatalogSearchTerms.kt",
-      "size": 8704,
-      "sha256": "3ae218f68cbf6d3d04fbf3e94379734475ec00940fcad4951be0b255b9e1db93"
+      "size": 15247,
+      "sha256": "e9146d99d661afbfcf20a176d22e1d739f61fbe86a5a3a939b0c8b311e111798"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/CollectionQueue.kt",
@@ -437,8 +437,8 @@
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/ReleaseCatalog.kt",
-      "size": 12834,
-      "sha256": "80efab498f269b075bbbe3e931d93a45681317f52a7823654cd7b76cd36712a8"
+      "size": 13261,
+      "sha256": "8a3e6fd34181e06ff89c4ca13ad6f622c3f63b468c73de74040ec60cfa7ad000"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/SessionMetadataComposer.kt",
@@ -482,8 +482,8 @@
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/StreamingRadioService.kt",
-      "size": 80840,
-      "sha256": "72dd68bfc92cfc4420e6d09aa088fb903d913a0f06b1f2ed16d6fc0c9dc8a572"
+      "size": 80503,
+      "sha256": "3cdb977a630e68067085a9e2f85f4ce03e33c82e1fb0baf66a2ed825e1120347"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/StreamMetadataCoordinator.kt",
@@ -492,13 +492,13 @@
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/StreamRecoveryCoordinator.kt",
-      "size": 24955,
-      "sha256": "326b80eed3e6c6b2b350f2e0d495e90b579d3aeb48c8ef54e0008cdae3825fbf"
+      "size": 24994,
+      "sha256": "b8ef198bf836f10a741448a1c57e90a4e14eecc5d0873d8cce13df7cbefb5713"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/TrackArtworkResolver.kt",
-      "size": 16371,
-      "sha256": "e69bcd69d1969bec99385385ce2e3c5e0f412155f45fdace50e0955d121f7fdf"
+      "size": 24744,
+      "sha256": "4088ac55bf8f28226f9c0f24867c46cb9e76977ce4fe0b0587b6533a1d6d1bd3"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/TrackArtworkStore.kt",
@@ -772,8 +772,8 @@
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneCastReceiverDialog.kt",
-      "size": 190578,
-      "sha256": "5c5dad6f5d8d63bb8bc023d93c359aa20fd689fb51c224c66ab11ea97db9b5d9"
+      "size": 205423,
+      "sha256": "7f13888ec8fc1556ffc46360be1085e5328222ed2f36fb14a77264bfbe6d1109"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneCastRouting.kt",
@@ -822,8 +822,8 @@
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneLibraryActivity.kt",
-      "size": 43957,
-      "sha256": "0befa985b6816513110d76d1209ab217e321f7af5a761b0c63e2109bf194b4ad"
+      "size": 44530,
+      "sha256": "db41eb3ec7c63560f9e30862e025f41fede3f91d5a686f7f6a165b57fbacdd74"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneM3uFile.kt",
@@ -832,13 +832,13 @@
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhonePlaybackActivity.kt",
-      "size": 52805,
-      "sha256": "a393cf3132764f3376fb253c7b8bfef0a6fbcb34694aaf2de249f3be21d1db71"
+      "size": 57104,
+      "sha256": "15efc515a30af6e8d187d30b54e8c2d839d96e3a44a7f2ddc56ce287d6694ff6"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhonePlayerActivity.kt",
-      "size": 14251,
-      "sha256": "4c81c96a3e3a9434c0d2cf805dd6162b66e40515824aa0e8abc24cfd709d0008"
+      "size": 24064,
+      "sha256": "97cd7a13ce665e9ce7748a8eaff24c82c3e716a7df49a034d37e75a57ddba0a4"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhonePlayerGestureGuide.kt",
@@ -857,8 +857,8 @@
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneSettingsActivity.kt",
-      "size": 14819,
-      "sha256": "5029cefa88eac4d5f8214d1cc19de7125317fdde52c01385569cd1f3f705a8dd"
+      "size": 21463,
+      "sha256": "0da4de23210f4920cefe71047e8c33a9134dbb00ff03362a1493d3aff1c6de70"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneStationAdapter.kt",
@@ -874,6 +874,11 @@
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneStationArtworkCache.kt",
       "size": 17620,
       "sha256": "551b0fab57e8b81318ec00cbe6479300a3dbef97e3c452bf7ce0c9fd932184b5"
+    },
+    {
+      "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneTipJarBilling.kt",
+      "size": 9404,
+      "sha256": "f54c22f56fa781a2a4e616144d969a16c18e1389f5b3e0801d724d0127bcb912"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneUi.kt",
@@ -987,8 +992,8 @@
     },
     {
       "path": "app/src/phone/res/values/strings.xml",
-      "size": 9500,
-      "sha256": "4e983a0fa51bf8a218ff8b9c930cfbb77ec05774991e1cb1d0ce8e55aa100472"
+      "size": 10834,
+      "sha256": "6e118ac0913bd5baa43b3da286b1dfa543289238e0af0a18c370cb0c2e193188"
     },
     {
       "path": "app/src/phone/res/values/styles.xml",
@@ -1217,8 +1222,8 @@
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/StartupResumptionServiceTest.kt",
-      "size": 69687,
-      "sha256": "a4ca9913333fe63300189dd9fa140a8e5eedc88b317627ef777e7a10affaed1b"
+      "size": 69222,
+      "sha256": "724bbd096d10f3caed4186fddc979d603dc877b0d93e50c0d298c7dac6490214"
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/StationArtworkPreloadPruneTest.kt",
@@ -1262,8 +1267,8 @@
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/TrackArtworkResolverTest.kt",
-      "size": 37898,
-      "sha256": "ba5627d45b4daf19302b89e28d627a3bdf8ea7ae2ea6ce4e8ef9c6221635c3bd"
+      "size": 41532,
+      "sha256": "6febc17892136d6d9f9086992d9be9ce93921952513c52455285b97899be1e75"
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/TrackArtworkStorePolicyTest.kt",
@@ -1377,8 +1382,8 @@
     },
     {
       "path": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastLegacyRouteVolumeTest.kt",
-      "size": 100251,
-      "sha256": "8f7badfe2beb774421d30bb24cdf78c8bd935900148aa8380e8f14e7b3e558da"
+      "size": 114388,
+      "sha256": "7a1d5e152fd9a7796b3eba6190fd4b1a4c1a0d77cf37256a00927c05bcf09827"
     },
     {
       "path": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastMediaKeyServiceTest.kt",
@@ -1427,8 +1432,8 @@
     },
     {
       "path": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneExpandedPlayerTest.kt",
-      "size": 6180,
-      "sha256": "4f22c65503cccc975e3bb8ff8c1691eda272586c664257322aebe31816698dcc"
+      "size": 8185,
+      "sha256": "aa8bc5447cc11c73db1399438531969fe3c1cf4569b03802b43e9b4cf351b766"
     },
     {
       "path": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneFlowUiTest.kt",
@@ -1459,6 +1464,11 @@
       "path": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneStationAdapterUpdateTest.kt",
       "size": 18908,
       "sha256": "a97d255725544a25e002a1be081d5fb554589e42c96bede8c556bf92964e3069"
+    },
+    {
+      "path": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneTipJarTest.kt",
+      "size": 6038,
+      "sha256": "5f9465b2bdef917f51cb4a1aea12c1b470df71f2235939c0b820199a3d067718"
     },
     {
       "path": "build.gradle.kts",
@@ -1512,8 +1522,8 @@
     },
     {
       "path": "docs/privacy.html",
-      "size": 5207,
-      "sha256": "fb352a0af546ccce24befaa700309d156e3ad06cfdeac92a6e3627e6d20e917c"
+      "size": 5260,
+      "sha256": "85a24e54d5aa0f8f405aa8b0cb2dcd4d8c26b4862da527b5d48bd17330df374c"
     },
     {
       "path": "docs/public/BUILD.md",
@@ -1543,7 +1553,7 @@
     {
       "path": "gradle.properties",
       "size": 286,
-      "sha256": "7155f436badafe8e93355855c29ba735088688b60ca3f0fd2d1dd8925cf2b934"
+      "sha256": "33f179c07f5e4e7be28d777c13507ed8c166ed7daa5e8a7cef4a138ad244b1e3"
     },
     {
       "path": "gradle/wrapper/gradle-wrapper.jar",
@@ -1667,8 +1677,8 @@
     },
     {
       "path": "THIRD-PARTY-NOTICES.md",
-      "size": 27285,
-      "sha256": "84229a6c45384ea518f4d838104f2241e7615c7a780e7467d125a21a34704c99"
+      "size": 27826,
+      "sha256": "5f47afe9c242a0c57283b767b2c23514163e8bf85c1b3c9a767913afb017ee1a"
     },
     {
       "path": "tools/aaos-fixture-server.cjs",
