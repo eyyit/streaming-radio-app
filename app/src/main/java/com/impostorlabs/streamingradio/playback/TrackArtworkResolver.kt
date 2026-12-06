@@ -101,6 +101,16 @@ object TrackArtworkResolver {
     ): RecordingMeta? =
         CandidateVerification.match(performer, title, candidate, excludedUrls)
 
+    /** Accepts either a strict match or a guarded fuzzy match returned by [lookupRecording]. */
+    fun acceptLookupCandidate(
+        performer: String,
+        title: String,
+        candidate: RecordingMeta,
+        excludedUrls: Set<String>
+    ): RecordingMeta? =
+        CandidateVerification.match(performer, title, candidate, excludedUrls)
+            ?: CandidateVerification.matchFuzzy(performer, title, candidate, excludedUrls)
+
     suspend fun lookupRecording(
         performer: String,
         title: String,
@@ -192,6 +202,7 @@ object TrackArtworkResolver {
         var usedProbes = 0
         var completedQueries = true
 
+        var musicBrainzFailure: Exception? = null
         for (expression in CatalogSearchTerms.musicBrainzQueries(artist, track)) {
             currentCoroutineContext().ensureActive()
             if (usedProbes >= ReleaseCatalog.MAX_ARTWORK_PROBES) {
@@ -200,13 +211,29 @@ object TrackArtworkResolver {
             }
 
             val queryParameter = URLEncoder.encode(expression, "UTF-8")
-            val response = requestSchedule.runSearch {
-                SafeHttp.getText(
-                    url = "https://musicbrainz.org/ws/2/recording/" +
-                        "?query=$queryParameter&fmt=json&limit=100",
-                    maxBytes = MAX_SEARCH_BYTES,
-                    userAgent = USER_AGENT
-                )
+            val response = try {
+                requestSchedule.runSearch {
+                    SafeHttp.getText(
+                        url = "https://musicbrainz.org/ws/2/recording/" +
+                            "?query=$queryParameter&fmt=json&limit=100",
+                        maxBytes = MAX_SEARCH_BYTES,
+                        userAgent = USER_AGENT
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: SafeHttp.HttpStatusException) {
+                musicBrainzFailure = failure
+                completedQueries = false
+                break
+            } catch (failure: IOException) {
+                musicBrainzFailure = failure
+                completedQueries = false
+                break
+            } catch (failure: JSONException) {
+                musicBrainzFailure = failure
+                completedQueries = false
+                break
             }
             currentCoroutineContext().ensureActive()
 
@@ -237,63 +264,67 @@ object TrackArtworkResolver {
         }
 
         // Stage 2: Fuzzy MusicBrainz fallback when exact queries find no cover art.
-        for (expression in CatalogSearchTerms.musicBrainzFuzzyQueries(artist, track)) {
-            currentCoroutineContext().ensureActive()
-            if (usedProbes >= ReleaseCatalog.MAX_ARTWORK_PROBES) {
-                completedQueries = false
-                break
-            }
-
-            val queryParameter = URLEncoder.encode(expression, "UTF-8")
-            val response = try {
-                requestSchedule.runSearch {
-                    SafeHttp.getText(
-                        url = "https://musicbrainz.org/ws/2/recording/" +
-                            "?query=$queryParameter&fmt=json&limit=50",
-                        maxBytes = MAX_SEARCH_BYTES,
-                        userAgent = USER_AGENT
-                    )
+        if (musicBrainzFailure == null) {
+            for (expression in CatalogSearchTerms.musicBrainzFuzzyQueries(artist, track)) {
+                currentCoroutineContext().ensureActive()
+                if (usedProbes >= ReleaseCatalog.MAX_ARTWORK_PROBES) {
+                    completedQueries = false
+                    break
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                completedQueries = false
-                break
-            }
-            currentCoroutineContext().ensureActive()
 
-            val selection = ReleaseCatalog.select(
-                body = response,
-                performer = artist,
-                title = track,
-                excludedUrls = omittedCovers + examinedCovers,
-                probeBudget = ReleaseCatalog.MAX_ARTWORK_PROBES - usedProbes,
-                fuzzy = true
-            ) { address ->
+                val queryParameter = URLEncoder.encode(expression, "UTF-8")
+                val response = try {
+                    requestSchedule.runSearch {
+                        SafeHttp.getText(
+                            url = "https://musicbrainz.org/ws/2/recording/" +
+                                "?query=$queryParameter&fmt=json&limit=50",
+                            maxBytes = MAX_SEARCH_BYTES,
+                            userAgent = USER_AGENT
+                        )
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    completedQueries = false
+                    break
+                }
                 currentCoroutineContext().ensureActive()
-                examinedCovers.add(address)
-                usedProbes++
-                val available = CandidateVerification.probe(address)
-                currentCoroutineContext().ensureActive()
-                available
-            }
 
-            if (selection is ReleaseCatalog.Result.Found) {
-                val accepted = CandidateVerification.matchFuzzy(
-                    artist,
-                    track,
-                    selection.candidate,
-                    omittedCovers
-                )
-                if (accepted != null) return SearchCompletion(accepted)
+                val selection = ReleaseCatalog.select(
+                    body = response,
+                    performer = artist,
+                    title = track,
+                    excludedUrls = omittedCovers + examinedCovers,
+                    probeBudget = ReleaseCatalog.MAX_ARTWORK_PROBES - usedProbes,
+                    fuzzy = true
+                ) { address ->
+                    currentCoroutineContext().ensureActive()
+                    examinedCovers.add(address)
+                    usedProbes++
+                    val available = CandidateVerification.probe(address)
+                    currentCoroutineContext().ensureActive()
+                    available
+                }
+
+                if (selection is ReleaseCatalog.Result.Found) {
+                    val accepted = CandidateVerification.matchFuzzy(
+                        artist,
+                        track,
+                        selection.candidate,
+                        omittedCovers
+                    )
+                    if (accepted != null) return SearchCompletion(accepted)
+                }
             }
         }
 
-        // Stage 3: Deezer public Search API fallback (high-res 1000x1000 cover_xl, no API key).
+        // Stage 3: Deezer public Search API fallback (runs even if MusicBrainz rate-limited/failed).
         val deezerResult = searchDeezerFallback(artist, track, omittedCovers)
         if (deezerResult != null) {
             return SearchCompletion(deezerResult)
         }
+
+        musicBrainzFailure?.let { throw it }
 
         return SearchCompletion(
             meta = null,

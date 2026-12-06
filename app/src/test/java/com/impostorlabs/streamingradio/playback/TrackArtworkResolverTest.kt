@@ -1090,4 +1090,32 @@ class TrackArtworkResolverTest {
         }]}"""
         assertNull(TrackArtworkResolver.selectDeezerCandidate(placeholderBody, "M83", "Midnight City"))
     }
+
+    @Test
+    fun acceptLookupCandidateKeepsHipHopFuzzyMatchesThatStrictFilterRejects() {
+        val candidate = info(
+            artist = "Future",
+            title = "Like That",
+            art = "https://cdn-images.dzcdn.net/images/cover/future123/1000x1000-000000-80-0-0.jpg"
+        )
+        assertNull(
+            TrackArtworkResolver.matchingAlternative(
+                "Future, Metro Boomin, Kendrick Lamar",
+                "Like That - Dirty",
+                candidate,
+                emptySet()
+            )
+        )
+        assertEquals(
+            candidate,
+            TrackArtworkResolver.acceptLookupCandidate(
+                "Future, Metro Boomin, Kendrick Lamar",
+                "Like That - Dirty",
+                candidate,
+                emptySet()
+            )
+        )
+        assertTrue(CatalogSearchTerms.fuzzyArtistMatch("Drake / 21 Savage", listOf("Drake")))
+        assertTrue(CatalogSearchTerms.fuzzyArtistMatch("Kendrick Lamar w/ SZA", listOf("Kendrick Lamar")))
+    }
 }

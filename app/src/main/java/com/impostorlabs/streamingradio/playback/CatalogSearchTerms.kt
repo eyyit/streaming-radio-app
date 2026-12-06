@@ -81,9 +81,18 @@ object CatalogSearchTerms {
         }
         val reqLead = CanonicalText.key(normalizeArtistConjunctions(stripLeadingThe(PerformerCredits.leadName(requested))))
         val candLead = CanonicalText.key(normalizeArtistConjunctions(stripLeadingThe(PerformerCredits.leadName(candidates.first()))))
-        if (reqLead.isEmpty() || candLead.isEmpty()) return false
-        if (reqLead == candLead) return true
-        return minOf(reqLead.length, candLead.length) >= 5 && Comparison.similarity(reqLead, candLead) >= 0.85
+        if (reqLead.isNotEmpty() && candLead.isNotEmpty()) {
+            if (reqLead == candLead) return true
+            if (minOf(reqLead.length, candLead.length) >= 5 && Comparison.similarity(reqLead, candLead) >= 0.85) {
+                return true
+            }
+        }
+        // Handle comma/slash-separated multi-artist credits (common on hip-hop/rap radio, e.g. "Future, Metro Boomin, Kendrick Lamar").
+        val reqFirst = CanonicalText.key(normalizeArtistConjunctions(stripLeadingThe(PerformerCredits.firstSegment(requested))))
+        val candFirst = CanonicalText.key(normalizeArtistConjunctions(stripLeadingThe(PerformerCredits.firstSegment(candidates.first()))))
+        if (reqFirst.isEmpty() || candFirst.isEmpty()) return false
+        if (reqFirst == candFirst) return true
+        return minOf(reqFirst.length, candFirst.length) >= 5 && Comparison.similarity(reqFirst, candFirst) >= 0.85
     }
 
     internal fun cleanSearchQueryText(artist: String, title: String): Pair<String, String> {
@@ -143,7 +152,7 @@ object CatalogSearchTerms {
             RegexOption.IGNORE_CASE
         )
         private val dashNeutralSuffix = Regex(
-            """\s+[-–—]\s+(?:(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?|radio\s+edit|radio\s+mix|single\s+version|album\s+version|original\s+mix|clean(?:\s+version)?|explicit(?:\s+version)?|edit)\s*$""",
+            """\s+[-–—]\s+(?:(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?|radio\s+edit|radio\s+mix|radio|single\s+version|album\s+version|original\s+mix|clean(?:\s+version)?|dirty(?:\s+version)?|censored|uncensored|explicit(?:\s+version)?|main(?:\s+version)?|edit)\s*$""",
             RegexOption.IGNORE_CASE
         )
 
@@ -199,6 +208,17 @@ object CatalogSearchTerms {
             RegexOption.IGNORE_CASE
         )
         private val jointMarker = Regex("""\s+(?:&|x)\s+""", RegexOption.IGNORE_CASE)
+
+        private val multiArtistDelimiter = Regex(
+            """(?:\s+(?:featuring|feat\.?|ft\.?|f/|w/|with|&|x|\+|vs\.?)\s+|,\s*|\s*/\s*)""",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun firstSegment(credit: String): String =
+            multiArtistDelimiter.split(CanonicalText.spacing(credit))
+                .firstOrNull { it.isNotBlank() }
+                ?.trim()
+                ?: CanonicalText.spacing(credit)
 
         fun leadName(credit: String): String {
             val parsed = parse(credit)

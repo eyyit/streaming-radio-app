@@ -432,7 +432,7 @@ internal class StreamMetadataCoordinator(
                 }
 
                 is TrackArtworkResolver.ArtworkLookupOutcome.Found -> {
-                    val recording = TrackArtworkResolver.matchingAlternative(
+                    val recording = TrackArtworkResolver.acceptLookupCandidate(
                         performer,
                         title,
                         result.meta,
