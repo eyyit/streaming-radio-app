@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "project": "Streaming Radio independent source candidate",
-  "gitHead": "e72f227f56b9b23179d6042b7052c181c6ca501f",
+  "gitHead": "e461e439d497313e7e7aa609a50b4a9cba809e1d",
   "workingTree": "clean",
   "hashAlgorithm": "SHA-256",
   "selfHashExcluded": true,
@@ -772,8 +772,8 @@
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneCastReceiverDialog.kt",
-      "size": 190578,
-      "sha256": "5c5dad6f5d8d63bb8bc023d93c359aa20fd689fb51c224c66ab11ea97db9b5d9"
+      "size": 190641,
+      "sha256": "7bb24a87768025e5879ea2c9eeb26636f2f88cdc8228e8282c5281a8e67c9573"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneCastRouting.kt",
@@ -1377,8 +1377,8 @@
     },
     {
       "path": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastLegacyRouteVolumeTest.kt",
-      "size": 100251,
-      "sha256": "8f7badfe2beb774421d30bb24cdf78c8bd935900148aa8380e8f14e7b3e558da"
+      "size": 106821,
+      "sha256": "a7526146803ccbb13dc3a4f83e0c062bb02727a4af5698ceb3d3d0bc326e3520"
     },
     {
       "path": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastMediaKeyServiceTest.kt",
@@ -1543,7 +1543,7 @@
     {
       "path": "gradle.properties",
       "size": 286,
-      "sha256": "7155f436badafe8e93355855c29ba735088688b60ca3f0fd2d1dd8925cf2b934"
+      "sha256": "33f179c07f5e4e7be28d777c13507ed8c166ed7daa5e8a7cef4a138ad244b1e3"
     },
     {
       "path": "gradle/wrapper/gradle-wrapper.jar",
