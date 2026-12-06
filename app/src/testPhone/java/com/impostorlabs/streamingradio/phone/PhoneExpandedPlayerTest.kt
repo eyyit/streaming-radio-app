@@ -108,6 +108,36 @@ class PhoneExpandedPlayerTest {
         assertTrue(activity.isFinishing)
     }
 
+    @Test fun longPressTrackCopiesArtistAndTitleToClipboard() = withPlayer { activity ->
+        val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        assertTrue(activity.copyTrackMetadataToClipboard("Midnight City", "M83", "Radio Nova"))
+        assertEquals("M83 - Midnight City", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+        assertFalse(activity.copyTrackMetadataToClipboard("Add a playlist to start", ""))
+        assertFalse(activity.copyTrackMetadataToClipboard("Radio Nova", "", "Radio Nova"))
+    }
+
+    @Test fun trackSearchChipsBuildYtMusicAndSpotifyIntentsAndHideWhenNoTrack() = withPlayer { activity ->
+        val root = activity.findViewById<ViewGroup>(android.R.id.content)
+        val chipsRow = root.findViewWithTag<View>("phone_track_action_chips")
+        assertNotNull(chipsRow)
+        assertEquals("Chips must stay invisible when no track is playing", View.INVISIBLE, chipsRow.visibility)
+        assertNotNull(root.findViewWithTag<View>("phone_track_chip_copy"))
+        assertNotNull(root.findViewWithTag<View>("phone_track_chip_yt_music"))
+        assertNotNull(root.findViewWithTag<View>("phone_track_chip_spotify"))
+
+        val ytIntents = activity.buildYouTubeMusicSearchIntents("M83 - Midnight City")
+        assertEquals(2, ytIntents.size)
+        assertEquals("com.google.android.apps.youtube.music", ytIntents[0].`package`)
+        assertEquals("https://music.youtube.com/search?q=M83%20-%20Midnight%20City", ytIntents[0].dataString)
+        assertNull(ytIntents[1].`package`)
+
+        val spotifyIntents = activity.buildSpotifySearchIntents("M83 - Midnight City")
+        assertEquals(2, spotifyIntents.size)
+        assertEquals("com.spotify.music", spotifyIntents[0].`package`)
+        assertEquals("spotify:search:M83%20-%20Midnight%20City", spotifyIntents[0].dataString)
+        assertEquals("https://open.spotify.com/search/M83%20-%20Midnight%20City", spotifyIntents[1].dataString)
+    }
+
     private fun withPlayer(check: (PhonePlayerActivity) -> Unit) {
         val host = Robolectric.buildActivity(PhonePlayerActivity::class.java)
         host.get().setTheme(R.style.Theme_StreamingRadioPhone)

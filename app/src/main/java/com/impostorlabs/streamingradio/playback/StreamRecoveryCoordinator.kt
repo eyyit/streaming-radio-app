@@ -365,11 +365,11 @@ class StreamRecoveryCoordinator(
         if (!BuildConfig.IS_AUTOMOTIVE) return true
 
         // Resolved radio items are live even when a progressive stream's
-        // timeline reports a finite duration after a clean disconnect.
+        // timeline reports a finite duration after a clean disconnect, and
+        // must reconnect instead of advancing to the next station in queue.
         // Other AAOS media keeps its normal completion behavior.
         val item = player.currentMediaItem ?: return false
-        return item.mediaMetadata.mediaType == MediaMetadata.MEDIA_TYPE_RADIO_STATION &&
-            !player.hasNextMediaItem()
+        return item.mediaMetadata.mediaType == MediaMetadata.MEDIA_TYPE_RADIO_STATION
     }
 
     private fun isAuthoritativePause(reason: Int): Boolean =

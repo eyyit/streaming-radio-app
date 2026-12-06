@@ -123,6 +123,7 @@ object ReleaseCatalog {
         title: String,
         excludedUrls: Set<String> = emptySet(),
         probeBudget: Int = MAX_ARTWORK_PROBES,
+        fuzzy: Boolean = false,
         probeArtwork: suspend (String) -> Boolean
     ): Result {
         val allowance = probeBudget.coerceIn(0, MAX_ARTWORK_PROBES)
@@ -137,7 +138,7 @@ object ReleaseCatalog {
             for (index in 0 until response.size) {
                 currentCoroutineContext().ensureActive()
                 val decoded = response.recordingAt(index) ?: continue
-                val eligible = eligibleRecording(decoded, performer, title, acceptsLive)
+                val eligible = eligibleRecording(decoded, performer, title, acceptsLive, fuzzy)
                     ?: continue
                 add(eligible)
             }
@@ -228,10 +229,21 @@ object ReleaseCatalog {
         recording: DecodedRecording,
         performer: String,
         title: String,
-        acceptsLive: Boolean
+        acceptsLive: Boolean,
+        fuzzy: Boolean = false
     ): EligibleRecording? {
-        if (!CatalogSearchTerms.sameRecordingTitle(title, recording.title)) return null
-        if (!CatalogSearchTerms.sameArtistCredits(performer, recording.artists)) return null
+        val titleMatches = if (fuzzy) {
+            CatalogSearchTerms.fuzzyRecordingTitleMatch(title, recording.title)
+        } else {
+            CatalogSearchTerms.sameRecordingTitle(title, recording.title)
+        }
+        if (!titleMatches) return null
+        val artistMatches = if (fuzzy) {
+            CatalogSearchTerms.fuzzyArtistMatch(performer, recording.artists)
+        } else {
+            CatalogSearchTerms.sameArtistCredits(performer, recording.artists)
+        }
+        if (!artistMatches) return null
 
         val releases = recording.releases.filter { release ->
             suitableEdition(release.edition, acceptsLive) &&
@@ -331,9 +343,9 @@ object ReleaseCatalog {
 
     private fun imageAddress(kind: CoverKind, id: String): String {
         val segment = URLEncoder.encode(id, "UTF-8").replace("+", "%20")
-        // Request the archive's front-500 rendition. A URL alone never verifies an image;
-        // the caller's probe must accept this exact address before it can be selected.
-        return "https://coverartarchive.org/${kind.path}/$segment/front-500"
+        // Request the archive's front-1200 rendition (falls back to original if smaller).
+        // A URL alone never verifies an image; the caller's probe must accept this exact address.
+        return "https://coverartarchive.org/${kind.path}/$segment/front-1200"
     }
 
     private fun jsonObjects(array: JSONArray?): List<JSONObject> =

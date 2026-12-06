@@ -36,6 +36,7 @@ import com.impostorlabs.streamingradio.data.AppPreferences
 @androidx.annotation.OptIn(UnstableApi::class)
 class PhoneSettingsActivity : AppCompatActivity() {
     private lateinit var prefs: AppPreferences
+    private var tipJarGateway: TipJarGateway? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -138,6 +139,21 @@ class PhoneSettingsActivity : AppCompatActivity() {
             shareDiagnosticLogs()
         }
         content.addView(PhoneUi.divider(this))
+        addPreferenceRowWithSummary(
+            parent = content,
+            label = R.string.phone_settings_tip_jar,
+            summary = R.string.phone_settings_tip_jar_summary,
+            rowTag = "phone_settings_tip_jar_row"
+        ) {
+            showTipJarDialog()
+        }
+        content.addView(PhoneUi.divider(this))
+    }
+
+    override fun onDestroy() {
+        tipJarGateway?.close()
+        tipJarGateway = null
+        super.onDestroy()
     }
 
     private fun shareDiagnosticLogs() {
@@ -339,6 +355,143 @@ class PhoneSettingsActivity : AppCompatActivity() {
             .setMessage(documents)
             .setPositiveButton(android.R.string.ok, null)
             .show()
+    }
+
+    private fun showTipJarDialog() {
+        val gateway = tipJarGateway ?: PhoneTipJarFactory.create(this).also { tipJarGateway = it }
+        val container = PhoneUi.column(this).apply {
+            setPadding(dp(24), dp(8), dp(24), dp(8))
+        }
+        container.addView(
+            PhoneUi.text(this, getString(R.string.phone_tip_jar_body), 14f, muted = true)
+        )
+        container.addView(PhoneUi.gap(this, 16))
+
+        val priceViews = mutableMapOf<TipJarTier, TextView>()
+        val rowViews = mutableMapOf<TipJarTier, View>()
+
+        fun addTierRow(tier: TipJarTier, labelRes: Int, summaryRes: Int? = null) {
+            val row = PhoneUi.row(this).apply {
+                tag = "tip_jar_tier_${tier.productId}"
+                minimumHeight = dp(52)
+                background = PhoneUi.shape(this@PhoneSettingsActivity, PhoneUi.CONTROL, radius = 12)
+                setPadding(dp(16), dp(10), dp(16), dp(10))
+                isClickable = true
+                isFocusable = true
+                isEnabled = false
+                alpha = 0.55f
+                ViewCompat.setAccessibilityDelegate(this, object : AccessibilityDelegateCompat() {
+                    override fun onInitializeAccessibilityNodeInfo(
+                        host: View,
+                        info: AccessibilityNodeInfoCompat
+                    ) {
+                        super.onInitializeAccessibilityNodeInfo(host, info)
+                        info.className = Button::class.java.name
+                    }
+                })
+            }
+            val labels = PhoneUi.column(this).apply {
+                addView(PhoneUi.text(this@PhoneSettingsActivity, getString(labelRes), 15f).apply {
+                    setTypeface(typeface, Typeface.BOLD)
+                })
+                if (summaryRes != null) {
+                    addView(PhoneUi.text(this@PhoneSettingsActivity, getString(summaryRes), 12f, muted = true))
+                }
+            }
+            val price = PhoneUi.text(this, "…", 15f).apply {
+                setTypeface(typeface, Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginStart = dp(12)
+                }
+            }
+            row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(price)
+            container.addView(
+                row,
+                LinearLayout.LayoutParams(-1, -2).apply {
+                    bottomMargin = dp(10)
+                }
+            )
+            priceViews[tier] = price
+            rowViews[tier] = row
+        }
+
+        addTierRow(TipJarTier.SMALL, R.string.phone_tip_jar_small)
+        addTierRow(TipJarTier.MEDIUM, R.string.phone_tip_jar_medium)
+        addTierRow(TipJarTier.LARGE, R.string.phone_tip_jar_large)
+        addTierRow(TipJarTier.CUSTOM, R.string.phone_tip_jar_custom, R.string.phone_tip_jar_custom_summary)
+
+        val status = PhoneUi.text(this, getString(R.string.phone_tip_jar_loading), 12f, muted = true).apply {
+            tag = "tip_jar_status"
+        }
+        container.addView(PhoneUi.gap(this, 4))
+        container.addView(status)
+
+        val dialog = MaterialAlertDialogBuilder(this, R.style.ThemeOverlay_StreamingRadioPhone_BufferDialog)
+            .setTitle(R.string.phone_settings_tip_jar)
+            .setView(container)
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+
+        for ((tier, row) in rowViews) {
+            row.setOnClickListener {
+                if (!row.isEnabled) return@setOnClickListener
+                gateway.launchTip(this, tier) { outcome ->
+                    if (isFinishing || isDestroyed) return@launchTip
+                    status.text = when (outcome) {
+                        TipJarPurchaseOutcome.THANKS -> getString(R.string.phone_tip_jar_thanks)
+                        TipJarPurchaseOutcome.PENDING -> getString(R.string.phone_tip_jar_pending)
+                        TipJarPurchaseOutcome.CANCELLED -> getString(R.string.phone_tip_jar_footer)
+                        TipJarPurchaseOutcome.ERROR -> getString(R.string.phone_tip_jar_error)
+                    }
+                }
+            }
+        }
+
+        dialog.show()
+
+        gateway.loadCatalog { state ->
+            if (isFinishing || isDestroyed || !dialog.isShowing) return@loadCatalog
+            when (state) {
+                TipJarState.Loading -> {
+                    status.text = getString(R.string.phone_tip_jar_loading)
+                }
+                is TipJarState.Ready -> {
+                    status.text = getString(R.string.phone_tip_jar_footer)
+                    for (tier in TipJarTier.entries) {
+                        val rawPrice = state.formattedPrices[tier]
+                        val row = rowViews[tier] ?: continue
+                        val priceView = priceViews[tier] ?: continue
+                        if (rawPrice != null) {
+                            priceView.text = if (tier.isMultiQuantity) {
+                                getString(R.string.phone_tip_jar_custom_price_format, rawPrice)
+                            } else {
+                                rawPrice
+                            }
+                            row.isEnabled = true
+                            row.alpha = 1f
+                        } else {
+                            priceView.text = "—"
+                            row.isEnabled = false
+                            row.alpha = 0.45f
+                        }
+                    }
+                }
+                TipJarState.Unavailable -> {
+                    status.text = getString(R.string.phone_tip_jar_unavailable)
+                    for (tier in TipJarTier.entries) {
+                        priceViews[tier]?.text = "—"
+                        rowViews[tier]?.apply {
+                            isEnabled = false
+                            alpha = 0.45f
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun dp(value: Int) = PhoneUi.dp(this, value)

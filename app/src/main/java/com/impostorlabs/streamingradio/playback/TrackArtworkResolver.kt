@@ -17,6 +17,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONException
+import org.json.JSONObject
 
 object TrackArtworkResolver {
     data class RecordingMeta(
@@ -42,6 +43,7 @@ object TrackArtworkResolver {
     private const val MAX_SEARCH_BYTES = 2 * 1024 * 1024
     private const val MAX_PROBE_BYTES = 5 * 1024 * 1024
     private const val MUSICBRAINZ_REQUEST_SPACING_MS = 1_100L
+    private const val DEEZER_REQUEST_SPACING_MS = 250L
 
     // Maintained application contact published in docs/privacy.html.
     private val USER_AGENT =
@@ -52,6 +54,8 @@ object TrackArtworkResolver {
     private val lookupGate = Mutex()
     private val storedResults = RecordingCache()
     private val requestSchedule = RequestSchedule()
+    private val deezerGate = Mutex()
+    private var nextDeezerMs = 0L
     private var revision = 0L
 
     private data class RecordingIdentity(
@@ -232,12 +236,183 @@ object TrackArtworkResolver {
             }
         }
 
+        // Stage 2: Fuzzy MusicBrainz fallback when exact queries find no cover art.
+        for (expression in CatalogSearchTerms.musicBrainzFuzzyQueries(artist, track)) {
+            currentCoroutineContext().ensureActive()
+            if (usedProbes >= ReleaseCatalog.MAX_ARTWORK_PROBES) {
+                completedQueries = false
+                break
+            }
+
+            val queryParameter = URLEncoder.encode(expression, "UTF-8")
+            val response = try {
+                requestSchedule.runSearch {
+                    SafeHttp.getText(
+                        url = "https://musicbrainz.org/ws/2/recording/" +
+                            "?query=$queryParameter&fmt=json&limit=50",
+                        maxBytes = MAX_SEARCH_BYTES,
+                        userAgent = USER_AGENT
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                completedQueries = false
+                break
+            }
+            currentCoroutineContext().ensureActive()
+
+            val selection = ReleaseCatalog.select(
+                body = response,
+                performer = artist,
+                title = track,
+                excludedUrls = omittedCovers + examinedCovers,
+                probeBudget = ReleaseCatalog.MAX_ARTWORK_PROBES - usedProbes,
+                fuzzy = true
+            ) { address ->
+                currentCoroutineContext().ensureActive()
+                examinedCovers.add(address)
+                usedProbes++
+                val available = CandidateVerification.probe(address)
+                currentCoroutineContext().ensureActive()
+                available
+            }
+
+            if (selection is ReleaseCatalog.Result.Found) {
+                val accepted = CandidateVerification.matchFuzzy(
+                    artist,
+                    track,
+                    selection.candidate,
+                    omittedCovers
+                )
+                if (accepted != null) return SearchCompletion(accepted)
+            }
+        }
+
+        // Stage 3: Deezer public Search API fallback (high-res 1000x1000 cover_xl, no API key).
+        val deezerResult = searchDeezerFallback(artist, track, omittedCovers)
+        if (deezerResult != null) {
+            return SearchCompletion(deezerResult)
+        }
+
         return SearchCompletion(
             meta = null,
             cacheableMiss = omittedCovers.isEmpty() &&
                 completedQueries &&
                 usedProbes < ReleaseCatalog.MAX_ARTWORK_PROBES
         )
+    }
+
+    private suspend fun searchDeezerFallback(
+        artist: String,
+        track: String,
+        omittedCovers: Set<String>
+    ): RecordingMeta? {
+        val (cleanArtist, cleanTrack) = CatalogSearchTerms.cleanSearchQueryText(artist, track)
+        val queries = listOf(
+            "artist:\"$artist\" track:\"$track\"",
+            "$cleanArtist $cleanTrack"
+        ).map(String::trim).filter(String::isNotEmpty).distinct()
+
+        for (query in queries) {
+            currentCoroutineContext().ensureActive()
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val body = try {
+                runDeezerSearch {
+                    SafeHttp.getText(
+                        url = "https://api.deezer.com/search?q=$encoded&limit=10",
+                        maxBytes = MAX_SEARCH_BYTES,
+                        userAgent = USER_AGENT
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return null
+            }
+            currentCoroutineContext().ensureActive()
+            selectDeezerCandidate(body, artist, track, omittedCovers)?.let { return it }
+        }
+        return null
+    }
+
+    private suspend fun runDeezerSearch(request: () -> String): String = deezerGate.withLock {
+        val pauseMs = (nextDeezerMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        if (pauseMs > 0L) delay(pauseMs)
+        currentCoroutineContext().ensureActive()
+        try {
+            request()
+        } finally {
+            nextDeezerMs = SystemClock.elapsedRealtime() + DEEZER_REQUEST_SPACING_MS
+        }
+    }
+
+    internal fun selectDeezerCandidate(
+        body: String,
+        artist: String,
+        track: String,
+        omittedCovers: Set<String> = emptySet()
+    ): RecordingMeta? {
+        val rows = try {
+            JSONObject(body).optJSONArray("data") ?: return null
+        } catch (_: JSONException) {
+            return null
+        }
+        val candidates = buildList {
+            for (index in 0 until rows.length()) {
+                val item = rows.optJSONObject(index) ?: continue
+                val title = item.optString("title").trim().takeIf { it.isNotEmpty() } ?: continue
+                val titleShort = item.optString("title_short").trim().takeIf { it.isNotEmpty() }
+                val artistName = item.optJSONObject("artist")?.optString("name")?.trim()
+                    ?.takeIf { it.isNotEmpty() } ?: continue
+                val album = item.optJSONObject("album")
+                val albumTitle = album?.optString("title")?.trim()?.takeIf { it.isNotEmpty() }
+                val coverUrl = listOfNotNull(
+                    album?.optString("cover_xl")?.trim(),
+                    album?.optString("cover_big")?.trim()
+                ).mapNotNull { CandidateVerification.secureUrl(it) }
+                    .firstOrNull { url ->
+                        url !in omittedCovers &&
+                            !url.contains("/images/cover//") &&
+                            !url.endsWith("/cover/1000x1000-000000-80-0-0.jpg")
+                    } ?: continue
+                val durationSec = item.optLong("duration", -1L)
+                val lengthMs = if (durationSec > 0L) durationSec * 1_000L else null
+                add(
+                    RecordingMeta(
+                        coverUrl = coverUrl,
+                        recordingTitle = title,
+                        artistCredit = artistName,
+                        releaseTitle = albumTitle,
+                        lengthMs = lengthMs
+                    ) to titleShort
+                )
+            }
+        }
+
+        // Strict pass first so exact studio matches always win over title_short or fuzzy matches.
+        for ((meta, _) in candidates) {
+            CandidateVerification.match(artist, track, meta, omittedCovers)?.let { return it }
+        }
+        for ((meta, titleShort) in candidates) {
+            if (titleShort != null &&
+                titleShort != meta.recordingTitle &&
+                CatalogSearchTerms.fuzzyRecordingTitleMatch(track, meta.recordingTitle.orEmpty())
+            ) {
+                CandidateVerification.match(
+                    artist,
+                    track,
+                    meta.copy(recordingTitle = titleShort),
+                    omittedCovers
+                )?.let { return it.copy(recordingTitle = meta.recordingTitle) }
+            }
+        }
+
+        // Fuzzy fallback pass with version-mismatch protection.
+        for ((meta, _) in candidates) {
+            CandidateVerification.matchFuzzy(artist, track, meta, omittedCovers)?.let { return it }
+        }
+        return null
     }
 
     private class RecordingCache {
@@ -406,6 +581,36 @@ object TrackArtworkResolver {
                     artist,
                     namedArtist.split(creditSeparator)
                 )
+            ) {
+                return null
+            }
+
+            return supplied.copy(
+                coverUrl = address,
+                recordingTitle = namedTrack,
+                artistCredit = namedArtist
+            )
+        }
+
+        fun matchFuzzy(
+            artist: String,
+            track: String,
+            supplied: RecordingMeta,
+            omittedCovers: Set<String>
+        ): RecordingMeta? {
+            val address = secureUrl(supplied.coverUrl) ?: return null
+            if (address in omittedCovers) return null
+
+            val namedTrack = supplied.recordingTitle?.trim()
+                ?.takeIf { it.isNotEmpty() } ?: return null
+            val namedArtist = supplied.artistCredit?.trim()
+                ?.takeIf { it.isNotEmpty() } ?: return null
+
+            if (!CatalogSearchTerms.fuzzyRecordingTitleMatch(track, namedTrack)) {
+                return null
+            }
+            if (!CatalogSearchTerms.fuzzyArtistMatch(artist, listOf(namedArtist)) &&
+                !CatalogSearchTerms.fuzzyArtistMatch(artist, namedArtist.split(creditSeparator))
             ) {
                 return null
             }

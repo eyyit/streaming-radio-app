@@ -1,6 +1,11 @@
 package com.impostorlabs.streamingradio.phone
 
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
+import android.content.Context
+import android.os.Build
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.ColorStateList
@@ -347,6 +352,117 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
     }
 
     protected fun message(value: String) = Toast.makeText(this, value, Toast.LENGTH_SHORT).show()
+
+    protected fun attachTrackLongPressCopy(
+        vararg views: TextView,
+        titleProvider: () -> CharSequence?,
+        artistProvider: () -> CharSequence?
+    ) {
+        val listener = View.OnLongClickListener { view ->
+            val copied = copyTrackMetadataToClipboard(titleProvider(), artistProvider())
+            if (copied) {
+                view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            }
+            copied
+        }
+        views.forEach { view ->
+            view.isLongClickable = true
+            view.setOnLongClickListener(listener)
+        }
+    }
+
+    internal fun formatTrackSearchQuery(
+        rawTitle: CharSequence?,
+        rawArtist: CharSequence?,
+        stationTitle: CharSequence? = null
+    ): String? {
+        val title = rawTitle?.toString()?.trim().orEmpty()
+        val artist = rawArtist?.toString()?.trim().orEmpty()
+        val station = stationTitle?.toString()?.trim().orEmpty()
+        if (title.isBlank() && artist.isBlank()) return null
+        if (artist.isBlank() && (
+                title == "Add a playlist to start" ||
+                title == "Casting" ||
+                (station.isNotBlank() && title.equals(station, ignoreCase = true))
+            )
+        ) {
+            return null
+        }
+        return when {
+            artist.isNotBlank() && title.isNotBlank() -> "$artist - $title"
+            title.isNotBlank() -> title
+            else -> artist
+        }
+    }
+
+    internal fun copyTrackMetadataToClipboard(
+        rawTitle: CharSequence?,
+        rawArtist: CharSequence?,
+        stationTitle: CharSequence? = null
+    ): Boolean {
+        val formatted = formatTrackSearchQuery(rawTitle, rawArtist, stationTitle) ?: return false
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+        clipboard.setPrimaryClip(ClipData.newPlainText("Track", formatted))
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            message("Copied: $formatted")
+        }
+        return true
+    }
+
+    internal fun buildYouTubeMusicSearchIntents(query: String): List<Intent> {
+        val encoded = Uri.encode(query)
+        val uri = Uri.parse("https://music.youtube.com/search?q=$encoded")
+        return listOf(
+            Intent(Intent.ACTION_VIEW, uri).setPackage("com.google.android.apps.youtube.music"),
+            Intent(Intent.ACTION_VIEW, uri)
+        )
+    }
+
+    internal fun buildSpotifySearchIntents(query: String): List<Intent> {
+        val encoded = Uri.encode(query)
+        return listOf(
+            Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:$encoded"))
+                .setPackage("com.spotify.music"),
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com/search/$encoded"))
+        )
+    }
+
+    internal fun openTrackSearchInYouTubeMusic(
+        rawTitle: CharSequence?,
+        rawArtist: CharSequence?,
+        stationTitle: CharSequence? = null
+    ): Boolean {
+        val query = formatTrackSearchQuery(rawTitle, rawArtist, stationTitle) ?: return false
+        return launchFirstResolvableIntent(
+            buildYouTubeMusicSearchIntents(query),
+            "No app available to open YouTube Music"
+        )
+    }
+
+    internal fun openTrackSearchInSpotify(
+        rawTitle: CharSequence?,
+        rawArtist: CharSequence?,
+        stationTitle: CharSequence? = null
+    ): Boolean {
+        val query = formatTrackSearchQuery(rawTitle, rawArtist, stationTitle) ?: return false
+        return launchFirstResolvableIntent(
+            buildSpotifySearchIntents(query),
+            "No app available to open Spotify"
+        )
+    }
+
+    private fun launchFirstResolvableIntent(intents: List<Intent>, errorMessage: String): Boolean {
+        for (intent in intents) {
+            try {
+                startActivity(intent)
+                return true
+            } catch (_: ActivityNotFoundException) {
+                // Try next fallback target (e.g. web URL if app is not installed).
+            }
+        }
+        message(errorMessage)
+        return false
+    }
 
     protected fun animateStationArea(view: View, controls: View? = null) {
         stationArea = view

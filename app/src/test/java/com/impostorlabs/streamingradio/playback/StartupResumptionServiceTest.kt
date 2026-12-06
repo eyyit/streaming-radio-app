@@ -849,7 +849,7 @@ class StartupResumptionServiceTest {
     }
 
     @Test
-    fun finiteEofRejoinsPhoneStationAndExplicitPlayAndSkipsStillWork() {
+    fun finiteEofRejoinsStationAndExplicitPlayAndSkipsStillWork() {
         settings.activeBrowseParent = imported
         val stations = catalog.all()
         withFiniteService { finite, wrapper, autoTransitions ->
@@ -864,39 +864,31 @@ class StartupResumptionServiceTest {
             finite.prepare()
             wrapper.play()
 
-            if (BuildConfig.IS_AUTOMOTIVE) {
-                pumpUntil { stations.last().channelId in autoTransitions }
-                assertTrue(
-                    "AAOS retains automatic station advancement",
-                    stations.last().channelId in autoTransitions
-                )
-            } else {
-                pumpUntil { cleanEnds > 0 && finite.playWhenReady }
-                assertTrue("The source must actually reach EOF", cleanEnds > 0)
-                assertEquals(
-                    "EOF must not choose a neighboring phone station",
-                    emptyList<String>(),
-                    autoTransitions
-                )
-                assertEquals(stations.first().channelId,
-                    RadioStation.parseChannelId(finite.currentMediaItem!!.mediaId))
-                assertTrue(
-                    "Clean EOF must rejoin the same station automatically",
-                    finite.playWhenReady
-                )
-                wrapper.pause()
-                assertFalse("An explicit pause remains authoritative", finite.playWhenReady)
-                wrapper.play()
-                assertEquals(stations.first().channelId,
-                    RadioStation.parseChannelId(finite.currentMediaItem!!.mediaId))
-                assertTrue(finite.playWhenReady)
-                wrapper.seekToNextMediaItem()
-                assertEquals(stations.last().channelId,
-                    RadioStation.parseChannelId(finite.currentMediaItem!!.mediaId))
-                wrapper.seekToPrevious()
-                assertEquals(stations.first().channelId,
-                    RadioStation.parseChannelId(finite.currentMediaItem!!.mediaId))
-            }
+            pumpUntil { cleanEnds > 0 && finite.playWhenReady }
+            assertTrue("The source must actually reach EOF", cleanEnds > 0)
+            assertEquals(
+                "EOF must not choose a neighboring station",
+                emptyList<String>(),
+                autoTransitions
+            )
+            assertEquals(stations.first().channelId,
+                RadioStation.parseChannelId(finite.currentMediaItem!!.mediaId))
+            assertTrue(
+                "Clean EOF must rejoin the same station automatically",
+                finite.playWhenReady
+            )
+            wrapper.pause()
+            assertFalse("An explicit pause remains authoritative", finite.playWhenReady)
+            wrapper.play()
+            assertEquals(stations.first().channelId,
+                RadioStation.parseChannelId(finite.currentMediaItem!!.mediaId))
+            assertTrue(finite.playWhenReady)
+            wrapper.seekToNextMediaItem()
+            assertEquals(stations.last().channelId,
+                RadioStation.parseChannelId(finite.currentMediaItem!!.mediaId))
+            wrapper.seekToPrevious()
+            assertEquals(stations.first().channelId,
+                RadioStation.parseChannelId(finite.currentMediaItem!!.mediaId))
         }
     }
 
@@ -1464,7 +1456,7 @@ class StartupResumptionServiceTest {
             .apply {
                 shuffleModeEnabled = false
                 repeatMode = Player.REPEAT_MODE_OFF
-                pauseAtEndOfMediaItems = !BuildConfig.IS_AUTOMOTIVE
+                pauseAtEndOfMediaItems = true
             }
     }
 

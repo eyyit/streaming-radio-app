@@ -94,6 +94,11 @@ class PhoneCastChooserDialogFragment : MediaRouteChooserDialogFragment() {
         super.dismissAllowingStateLoss()
     }
 
+    override fun dismissNow() {
+        (dialog as? PhoneCastChooserDialog)?.allowExplicitDismiss()
+        super.dismissNow()
+    }
+
     override fun onDestroyView() {
         (dialog as? PhoneCastChooserDialog)?.allowExplicitDismiss()
         super.onDestroyView()
@@ -112,6 +117,11 @@ class PhoneCastReceiverDialogFragment : MediaRouteControllerDialogFragment() {
     override fun dismissAllowingStateLoss() {
         (dialog as? PhoneCastReceiverDialog)?.allowExplicitDismiss()
         super.dismissAllowingStateLoss()
+    }
+
+    override fun dismissNow() {
+        (dialog as? PhoneCastReceiverDialog)?.allowExplicitDismiss()
+        super.dismissNow()
     }
 
     override fun onDestroyView() {
@@ -155,6 +165,8 @@ internal class PhoneCastChooserDialog(context: Context) :
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        setCancelable(true)
+        setCanceledOnTouchOutside(true)
         setContentView(sheet.createView())
         sheet.applyWindowStyle(window)
         sheet.refresh()
@@ -163,6 +175,8 @@ internal class PhoneCastChooserDialog(context: Context) :
     override fun onStart() {
         explicitDismissAllowed = false
         super.onStart()
+        setCancelable(true)
+        setCanceledOnTouchOutside(true)
         attached = true
         sheet.applyWindowStyle(window)
         sheet.onStart()
@@ -186,7 +200,7 @@ internal class PhoneCastChooserDialog(context: Context) :
         explicitDismissAllowed = true
     }
 
-    private fun dismissExplicitly() {
+    internal fun dismissExplicitly() {
         explicitDismissAllowed = true
         super.dismiss()
     }
@@ -206,28 +220,15 @@ internal class PhoneCastChooserDialog(context: Context) :
     }
 
     override fun dismiss() {
-        if (!explicitDismissAllowed && isShowing && !isHostActivityFinishing() &&
-            isInternalMediaRouteChooserAutoDismiss()
-        ) {
-            // Keep the unified sheet open seamlessly across connect and into active control.
+        if (!explicitDismissAllowed && isShowing && !isHostActivityFinishing()) {
+            // Keep the unified sheet open seamlessly across initial connect, speaker switches,
+            // and handoff to This Phone until explicitly closed by the user or DialogFragment.
+            // Avoids inspecting stack frames, which breaks under R8 horizontal class merging.
             sheet.rebindAndRefresh()
             sheet.checkConnectReadiness()
             return
         }
         super.dismiss()
-    }
-
-    private fun isInternalMediaRouteChooserAutoDismiss(): Boolean {
-        val baseName = MediaRouteChooserDialog::class.java.name
-        val selfName = PhoneCastChooserDialog::class.java.name
-        val appPkgPrefix = "${PhoneCastChooserDialog::class.java.`package`?.name ?: "com.impostorlabs.streamingradio.phone"}."
-        val trace = Throwable().stackTrace
-        for (frame in trace) {
-            val cls = frame.className
-            if (cls == baseName || cls.startsWith("$baseName$")) return true
-            if (cls.startsWith(appPkgPrefix) && cls != selfName && !cls.startsWith("$selfName$")) return false
-        }
-        return false
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
@@ -266,11 +267,17 @@ internal class PhoneCastReceiverDialog(context: Context) :
         setVolumeControlEnabled(false)
     }
 
-    override fun onCreateMediaControlView(savedInstanceState: Bundle?): View = sheet.createView()
+    override fun onCreateMediaControlView(savedInstanceState: Bundle?): View {
+        setCancelable(true)
+        setCanceledOnTouchOutside(true)
+        return sheet.createView()
+    }
 
     override fun onStart() {
         explicitDismissAllowed = false
         super.onStart()
+        setCancelable(true)
+        setCanceledOnTouchOutside(true)
         sheet.applyWindowStyle(window)
         chromeAdapter?.detach()
         chromeAdapter = AndroidXChromeAdapter(this).also { it.attach() }
@@ -288,7 +295,7 @@ internal class PhoneCastReceiverDialog(context: Context) :
         explicitDismissAllowed = true
     }
 
-    private fun dismissExplicitly() {
+    internal fun dismissExplicitly() {
         explicitDismissAllowed = true
         super.dismiss()
     }
@@ -308,26 +315,14 @@ internal class PhoneCastReceiverDialog(context: Context) :
     }
 
     override fun dismiss() {
-        if (!explicitDismissAllowed && isShowing && !isHostActivityFinishing() &&
-            isInternalMediaRouteAutoDismiss()
-        ) {
+        if (!explicitDismissAllowed && isShowing && !isHostActivityFinishing()) {
+            // Keep the unified sheet open seamlessly across speaker switches and handoff to
+            // This Phone until explicitly closed by the user or DialogFragment.
+            // Avoids inspecting stack frames, which breaks under R8 horizontal class merging.
             sheet.rebindAndRefresh()
             return
         }
         super.dismiss()
-    }
-
-    private fun isInternalMediaRouteAutoDismiss(): Boolean {
-        val baseName = MediaRouteControllerDialog::class.java.name
-        val selfName = PhoneCastReceiverDialog::class.java.name
-        val appPkgPrefix = "${PhoneCastReceiverDialog::class.java.`package`?.name ?: "com.impostorlabs.streamingradio.phone"}."
-        val trace = Throwable().stackTrace
-        for (frame in trace) {
-            val cls = frame.className
-            if (cls == baseName || cls.startsWith("$baseName$")) return true
-            if (cls.startsWith(appPkgPrefix) && cls != selfName && !cls.startsWith("$selfName$")) return false
-        }
-        return false
     }
 
     internal fun stopForTest() = onStop()
@@ -420,6 +415,11 @@ internal class PhoneCastReceiverDialog(context: Context) :
                             (view.background as? ColorDrawable)?.color != Color.TRANSPARENT
                         ) {
                             view.setBackgroundColor(Color.TRANSPARENT)
+                        }
+                        if (name == "mr_expandable_area") {
+                            view.setOnClickListener {
+                                (dialog as? PhoneCastReceiverDialog)?.dismissExplicitly() ?: dialog.dismiss()
+                            }
                         }
                     }
                 }
@@ -543,7 +543,6 @@ internal class UnifiedCastSheetController(
     private var readyPollRunnable: Runnable? = null
     private var notifiedConnectedForCurrentAttempt = false
 
-    private var playHereDismissPending = false
     private var lastLoggedSpeakersSummary: String? = null
     private var localErrorNotice: String? = null
     private var lastCastingVisualMode: Boolean? = null
@@ -579,6 +578,8 @@ internal class UnifiedCastSheetController(
     private val memberSettleUntilMs = mutableMapOf<String, Long>()
     private val memberPendingVolumeRunnables = mutableMapOf<String, Runnable>()
     private val memberLastWriteMs = mutableMapOf<String, Long>()
+    private val masterDragMemberBaselines = mutableMapOf<String, Pair<Int, Int>>()
+    private var masterDragStartProgress = 0
 
     private data class UnifiedEntry(
         val canonicalKey: String,
@@ -1161,12 +1162,14 @@ internal class UnifiedCastSheetController(
             bodyContent = bodyCol,
             footerDivider = footDiv,
             footerView = footWrap,
-            largeFont = largeFont
+            largeFont = largeFont,
+            onSwipeDismiss = { onRequestDismiss() }
         ).apply {
             tag = "cast_speakers_modal_panel"
             background = borderedShape(SHEET_SURFACE, SHEET_BORDER, radiusDp = 28, strokeWidthDp = 1)
             clipToOutline = true
             elevation = dp(16).toFloat()
+            isClickable = true
             ViewCompat.setAccessibilityPaneTitle(this, context.getString(R.string.cast_speakers_title))
         }
         panelView = panel
@@ -1176,6 +1179,7 @@ internal class UnifiedCastSheetController(
             clipChildren = false
             clipToPadding = false
             setPadding(dp(8), dp(12), dp(8), dp(8))
+            setOnClickListener { onRequestDismiss() }
             addView(panel, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         }
     }
@@ -1223,12 +1227,17 @@ internal class UnifiedCastSheetController(
                             groupTouchInvalidated = true
                             groupDragSession = null
                             groupDragClient = null
+                            masterDragMemberBaselines.clear()
                             refresh()
                             return
                         }
+                        val deltaFromStart = value - masterDragStartProgress
                         groupVolumeOptimisticValue = value
                         volumePct?.text = "${value * 2}%"
-                        writeVolumeForBound(dragSession, dragClient, value)
+                        if (!applyRelativeMembersFromBaselines(deltaFromStart, immediate = false)) {
+                            writeVolumeForBound(dragSession, dragClient, value)
+                            syncVisibleMemberSlidersFromBaselines(deltaFromStart)
+                        }
                     } else {
                         val live = ownedReceiver()
                         val remote = client
@@ -1238,9 +1247,13 @@ internal class UnifiedCastSheetController(
                             refresh()
                             return
                         }
+                        val delta = value - groupVolumeOptimisticValue
                         groupVolumeOptimisticValue = value
                         volumePct?.text = "${value * 2}%"
-                        writeVolumeForBound(live, remote, value)
+                        if (!adjustAllActiveSpeakersRelatively(delta, immediate = true)) {
+                            writeVolumeForBound(live, remote, value)
+                            syncVisibleMemberSlidersByDelta(delta)
+                        }
                         scheduleGroupVolumeSettle(live, remote)
                     }
                 } else if (!groupTouchInProgress && SystemClock.elapsedRealtime() >= groupVolumeSettleUntilMs) {
@@ -1256,13 +1269,16 @@ internal class UnifiedCastSheetController(
                     groupTouchInvalidated = true
                     groupDragSession = null
                     groupDragClient = null
+                    masterDragMemberBaselines.clear()
                     refresh()
                     return
                 }
                 groupTouchInvalidated = false
                 groupDragSession = live
                 groupDragClient = remote
+                masterDragStartProgress = view.progress
                 groupVolumeOptimisticValue = view.progress
+                captureMasterDragMemberBaselines()
                 groupVolumeSettleRunnable?.let { mainHandler.removeCallbacks(it) }
             }
 
@@ -1270,24 +1286,31 @@ internal class UnifiedCastSheetController(
                 val dragSession = groupDragSession
                 val dragClient = groupDragClient
                 val wasValid = groupTouchInProgress && !groupTouchInvalidated
+                val deltaFromStart = view.progress - masterDragStartProgress
                 groupTouchInProgress = false
                 groupTouchInvalidated = false
                 groupDragSession = null
                 groupDragClient = null
                 if (!wasValid || verifyLiveMutationOwnership(dragSession, dragClient) == null) {
+                    masterDragMemberBaselines.clear()
                     invalidateGroupVolumeGesture()
                     refresh()
                     return
                 }
                 groupVolumeOptimisticValue = view.progress
                 volumePct?.text = "${view.progress * 2}%"
-                writeVolumeForBound(dragSession, dragClient, view.progress)
+                if (!applyRelativeMembersFromBaselines(deltaFromStart, immediate = true)) {
+                    writeVolumeForBound(dragSession, dragClient, view.progress)
+                    syncVisibleMemberSlidersFromBaselines(deltaFromStart)
+                }
+                masterDragMemberBaselines.clear()
                 scheduleGroupVolumeSettle(dragSession!!, dragClient!!)
             }
         }
 
     fun onStart() {
-        playHereDismissPending = false
+        panelView?.animate()?.cancel()
+        panelView?.translationY = 0f
         lastCastingVisualMode = null
         activeSessionSinceMs = 0L
         stickyKnownGroups.clear()
@@ -1712,17 +1735,6 @@ internal class UnifiedCastSheetController(
         // Operation / error banner (only shown for BulkAdding Cancel or errors so single taps never jump header height)
         renderOperationBanner(coordinator)
 
-        if (playHereDismissPending && !owned &&
-            coordinator?.state is PhoneCastSpeakerCoordinator.OpState.Idle
-        ) {
-            playHereDismissPending = false
-            if (coordinator.activeNotice() == null && localErrorNotice == null) {
-                scrollView?.finishReconcilePass()
-                onRequestDismiss()
-                return
-            }
-        }
-
         // Calm Bottom Footer (always same height: quiet Done when idle -> Stop Casting when casting)
         val canStop = canStopSession()
         val canDisconnectOwned = owned && runCatching {
@@ -1853,22 +1865,21 @@ internal class UnifiedCastSheetController(
     private fun handleThisPhoneTap() {
         if (!hasConnectedCastSession()) return
         val routing = PhoneCastRouting.currentOrNull()
-        val hasCastMediaToHandoff = ownedReceiver() != null &&
-            (routing == null || routing.controller.isCasting() || routing.controller.pendingTargetStationId() != null)
+        val hasCastMediaToHandoff = ownedReceiver() != null && routing != null &&
+            (routing.controller.isCasting() || routing.controller.pendingTargetStationId() != null)
         if (hasCastMediaToHandoff) {
             invalidateGroupVolumeGesture()
             cancelPendingMemberVolumes()
             if (routing?.playLocallyFromCast() == true) {
-                playHereDismissPending = true
                 localErrorNotice = null
-                refresh()
+                rebindAndRefresh()
             } else {
-                playHereDismissPending = false
                 localErrorNotice = context.getString(R.string.cast_speakers_err_handoff_failed)
                 refresh()
             }
         } else if (canStopSession()) {
-            handleStopCastingTap()
+            invalidateGroupVolumeGesture()
+            stopCastSession(dismissOnSuccess = false)
         }
     }
 
@@ -1892,6 +1903,10 @@ internal class UnifiedCastSheetController(
     }
 
     private fun handleStopCastingTap() {
+        stopCastSession(dismissOnSuccess = true)
+    }
+
+    private fun stopCastSession(dismissOnSuccess: Boolean) {
         if (canStopSession()) {
             cancelPendingMemberVolumes()
             val routing = PhoneCastRouting.currentOrNull()
@@ -1902,7 +1917,12 @@ internal class UnifiedCastSheetController(
             val ended = routing?.controller?.endCastSessionWithGuard(true, endAction)
                 ?: runCatching(endAction).isSuccess
             if (ended) {
-                onRequestDismiss()
+                localErrorNotice = null
+                if (dismissOnSuccess) {
+                    onRequestDismiss()
+                } else {
+                    rebindAndRefresh()
+                }
             } else {
                 localErrorNotice = context.getString(R.string.cast_speakers_err_stop_failed)
                 refresh()
@@ -1977,12 +1997,22 @@ internal class UnifiedCastSheetController(
         } else null
 
         // Header subtitle
+        val coordinator = routing?.speakerCoordinator
+        val isLocalHandoff = coordinator?.state is PhoneCastSpeakerCoordinator.OpState.LocalHandoff
+        val notice = coordinator?.activeNotice()
+        val noticeMsg = localErrorNotice ?: notice?.message
+        val noticeIsError = localErrorNotice != null || notice?.isError == true
         val connName = connectingRouteName
+        val showNoticeInHeader = !noticeMsg.isNullOrBlank() && connName.isNullOrBlank() && !isLocalHandoff
+        headerSubtitle?.setTextColor(if (showNoticeInHeader && noticeIsError) SOFT_CORAL else PhoneUi.MUTED)
         headerSubtitle?.text = when {
+            showNoticeInHeader -> noticeMsg!!
             !connName.isNullOrBlank() && connectRetryAttempt > 0 ->
                 context.getString(R.string.cast_sheet_status_retrying)
             !connName.isNullOrBlank() ->
                 context.getString(R.string.cast_chooser_connecting_status, connName)
+            isLocalHandoff ->
+                context.getString(R.string.cast_speakers_status_handoff)
             else -> context.getString(R.string.cast_speakers_this_phone)
         }
 
@@ -1990,14 +2020,17 @@ internal class UnifiedCastSheetController(
         val localPlaying = routing?.isLocalPlaying() == true
         thisPhoneIcon?.imageTintList = ColorStateList.valueOf(PhoneUi.TEXT)
         thisPhoneSub?.text = context.getString(
-            if (localPlaying) R.string.cast_sheet_this_phone_playing
-            else R.string.cast_sheet_this_phone_ready
+            when {
+                isLocalHandoff -> R.string.cast_speakers_status_handoff
+                localPlaying -> R.string.cast_sheet_this_phone_playing
+                else -> R.string.cast_sheet_this_phone_ready
+            }
         )
         thisPhoneIndicator?.apply {
-            visibility = View.VISIBLE
+            visibility = if (isLocalHandoff) View.GONE else View.VISIBLE
             state = AirPlayCheckCircle.State.SELECTED
         }
-        thisPhoneSpinner?.visibility = View.GONE
+        thisPhoneSpinner?.visibility = if (isLocalHandoff) View.VISIBLE else View.GONE
         thisPhoneRow?.apply {
             isEnabled = false
             alpha = 1f
@@ -3269,6 +3302,7 @@ internal class UnifiedCastSheetController(
     // Initial Cast connect with bounded automatic retries (no jarring dialog swap!)
     private fun startInitialConnect(routeId: String, name: String) {
         if (connectingRouteId != null) return
+        PhoneCastRouting.currentOrNull()?.speakerCoordinator?.interruptForSupersedingAction()
         PhoneCastVerboseLog.log("Dialog", "TAP initialConnect name='$name' routeId=$routeId scrollY=${scrollView?.scrollY}")
         connectingRouteId = routeId
         connectingRouteName = name
@@ -3578,19 +3612,160 @@ internal class UnifiedCastSheetController(
         }
     }
 
+    private fun activeWritableSpeakerHolders(): List<Triple<String, UnifiedSpeakerRowHolder, ActiveMemberDrag>> {
+        val result = mutableListOf<Triple<String, UnifiedSpeakerRowHolder, ActiveMemberDrag>>()
+        for (holder in speakerRowHolders.values) {
+            if (holder.root.visibility != View.VISIBLE || holder.volRow.visibility != View.VISIBLE) continue
+            if (!holder.seekBar.isEnabled) continue
+            val speakerId = holder.boundSeekSpeakerId ?: continue
+            val drag = boundMemberDragIdentities[speakerId] ?: continue
+            if (drag.volMax <= 0) continue
+            result.add(Triple(speakerId, holder, drag))
+        }
+        return result
+    }
+
+    private fun visibleActiveSpeakerHolders(): List<Pair<String, UnifiedSpeakerRowHolder>> {
+        val result = mutableListOf<Pair<String, UnifiedSpeakerRowHolder>>()
+        for (holder in speakerRowHolders.values) {
+            if (holder.root.visibility != View.VISIBLE || holder.volRow.visibility != View.VISIBLE) continue
+            if (holder.indicator.state == AirPlayCheckCircle.State.UNSELECTED) continue
+            val speakerId = holder.boundSeekSpeakerId ?: holder.canonicalKey
+            if (holder.seekBar.max <= 0) continue
+            result.add(speakerId to holder)
+        }
+        return result
+    }
+
+    private fun captureMasterDragMemberBaselines() {
+        masterDragMemberBaselines.clear()
+        for ((speakerId, holder) in visibleActiveSpeakerHolders()) {
+            masterDragMemberBaselines[speakerId] = holder.seekBar.progress to holder.seekBar.max
+        }
+    }
+
+    private fun scaledMemberDelta(deltaMaster: Int, volMax: Int): Int {
+        if (deltaMaster == 0 || volMax <= 0) return 0
+        val raw = (deltaMaster / 50f) * volMax
+        val rounded = raw.roundToInt()
+        return if (rounded != 0) rounded else if (deltaMaster > 0) 1 else -1
+    }
+
+    private fun applyRelativeMembersFromBaselines(deltaMaster: Int, immediate: Boolean): Boolean {
+        val writable = activeWritableSpeakerHolders()
+        if (writable.size <= 1) return false
+        val settleUntil = SystemClock.elapsedRealtime() + VOLUME_SETTLE_MS
+        for ((speakerId, holder, drag) in writable) {
+            val baseline = masterDragMemberBaselines[speakerId]?.first ?: holder.seekBar.progress
+            val nextVal = (baseline + scaledMemberDelta(deltaMaster, drag.volMax)).coerceIn(0, drag.volMax)
+            holder.seekBar.progress = nextVal
+            holder.pct.text = "${((nextVal.toFloat() / drag.volMax) * 100f).roundToInt()}%"
+            cachedMemberVolumeByKey[holder.canonicalKey] = nextVal to drag.volMax
+            memberSettleUntilMs[speakerId] = settleUntil
+            scheduleCoalescedMemberVolume(
+                boundSession = drag.session,
+                boundClient = drag.client,
+                boundControllerId = drag.controllerId,
+                memberRouteId = speakerId,
+                writableAxRouteId = drag.writableAxRouteId,
+                value = nextVal,
+                immediate = immediate
+            )
+        }
+        return true
+    }
+
+    private fun adjustAllActiveSpeakersRelatively(deltaMaster: Int, immediate: Boolean): Boolean {
+        val writable = activeWritableSpeakerHolders()
+        if (writable.size <= 1) return false
+        val settleUntil = SystemClock.elapsedRealtime() + VOLUME_SETTLE_MS
+        for ((speakerId, holder, drag) in writable) {
+            val nextVal = (holder.seekBar.progress + scaledMemberDelta(deltaMaster, drag.volMax))
+                .coerceIn(0, drag.volMax)
+            holder.seekBar.progress = nextVal
+            holder.pct.text = "${((nextVal.toFloat() / drag.volMax) * 100f).roundToInt()}%"
+            cachedMemberVolumeByKey[holder.canonicalKey] = nextVal to drag.volMax
+            memberSettleUntilMs[speakerId] = settleUntil
+            scheduleCoalescedMemberVolume(
+                boundSession = drag.session,
+                boundClient = drag.client,
+                boundControllerId = drag.controllerId,
+                memberRouteId = speakerId,
+                writableAxRouteId = drag.writableAxRouteId,
+                value = nextVal,
+                immediate = immediate
+            )
+        }
+        return true
+    }
+
+    private fun syncVisibleMemberSlidersFromBaselines(deltaMaster: Int) {
+        val settleUntil = SystemClock.elapsedRealtime() + VOLUME_SETTLE_MS
+        for ((speakerId, holder) in visibleActiveSpeakerHolders()) {
+            val volMax = holder.seekBar.max
+            if (volMax <= 0) continue
+            val baseline = masterDragMemberBaselines[speakerId]?.first ?: holder.seekBar.progress
+            val nextVal = (baseline + scaledMemberDelta(deltaMaster, volMax)).coerceIn(0, volMax)
+            holder.seekBar.progress = nextVal
+            holder.pct.text = "${((nextVal.toFloat() / volMax) * 100f).roundToInt()}%"
+            cachedMemberVolumeByKey[holder.canonicalKey] = nextVal to volMax
+            memberSettleUntilMs[speakerId] = settleUntil
+        }
+    }
+
+    private fun syncVisibleMemberSlidersByDelta(deltaMaster: Int) {
+        if (deltaMaster == 0) return
+        val settleUntil = SystemClock.elapsedRealtime() + VOLUME_SETTLE_MS
+        for ((speakerId, holder) in visibleActiveSpeakerHolders()) {
+            val volMax = holder.seekBar.max
+            if (volMax <= 0) continue
+            val nextVal = (holder.seekBar.progress + scaledMemberDelta(deltaMaster, volMax))
+                .coerceIn(0, volMax)
+            holder.seekBar.progress = nextVal
+            holder.pct.text = "${((nextVal.toFloat() / volMax) * 100f).roundToInt()}%"
+            cachedMemberVolumeByKey[holder.canonicalKey] = nextVal to volMax
+            memberSettleUntilMs[speakerId] = settleUntil
+        }
+    }
+
     fun handleVolumeKeyDown(keyCode: Int): Boolean {
         if (keyCode != KeyEvent.KEYCODE_VOLUME_UP && keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) {
             return false
         }
         if (!hasConnectedCastSession()) return false
+        val direction = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) 1 else -1
         val view = slider
+        if (adjustAllActiveSpeakersRelatively(direction, immediate = true)) {
+            val writable = activeWritableSpeakerHolders()
+            val avgNormalized = if (writable.isNotEmpty()) {
+                writable.map { (_, holder, drag) ->
+                    (holder.seekBar.progress.toFloat() / drag.volMax) * 50f
+                }.average().roundToInt().coerceIn(0, 50)
+            } else {
+                ((view?.progress ?: 0) + direction).coerceIn(0, 50)
+            }
+            groupVolumeOptimisticValue = avgNormalized
+            view?.progress = avgNormalized
+            volumePct?.text = "${avgNormalized * 2}%"
+            val live = ownedReceiver()
+            val remote = client
+            if (live != null && remote != null) {
+                scheduleGroupVolumeSettle(live, remote)
+            }
+            return true
+        }
         if (view?.isEnabled == true) {
-            val value = (view.progress + if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) 1 else -1)
-                .coerceIn(0, 50)
+            val value = (view.progress + direction).coerceIn(0, 50)
             groupVolumeOptimisticValue = value
             view.progress = value
             volumePct?.text = "${value * 2}%"
             writeVolume(value)
+            syncVisibleMemberSlidersByDelta(direction)
+            val live = ownedReceiver()
+            val remote = client
+            if (live != null && remote != null) {
+                scheduleGroupVolumeSettle(live, remote)
+            }
         }
         return true
     }
@@ -3827,10 +4002,137 @@ internal class UnifiedCastSheetController(
         private val bodyContent: LinearLayout,
         private val footerDivider: View,
         private val footerView: View,
-        private val largeFont: Boolean
+        private val largeFont: Boolean,
+        private val onSwipeDismiss: () -> Unit
     ) : LinearLayout(context) {
         private var footerSticky = true
         private var pendingModeSwitch = false
+        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        private var trackingSwipe = false
+        private var draggingSheet = false
+        private var downRawX = 0f
+        private var downRawY = 0f
+        private var dragStartRawY = 0f
+        private var lastRawY = 0f
+        private var lastEventTimeMs = 0L
+        private var lastVelocityPxPerSec = 0f
+
+        private fun isPointInView(view: View, localX: Float, localY: Float): Boolean =
+            localX >= view.left && localX <= view.right && localY >= view.top && localY <= view.bottom
+
+        private fun isPointInSeekBar(parent: View, x: Float, y: Float): Boolean {
+            if (parent is SeekBar) return true
+            if (parent is ViewGroup) {
+                for (i in parent.childCount - 1 downTo 0) {
+                    val child = parent.getChildAt(i)
+                    if (child.visibility != View.VISIBLE) continue
+                    val cx = x + parent.scrollX - child.left
+                    val cy = y + parent.scrollY - child.top
+                    if (cx >= 0f && cx < child.width && cy >= 0f && cy < child.height) {
+                        if (isPointInSeekBar(child, cx, cy)) return true
+                    }
+                }
+            }
+            return false
+        }
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    draggingSheet = false
+                    lastVelocityPxPerSec = 0f
+                    val inHeader = isPointInView(headerView, ev.x, ev.y)
+                    val atTopOfScroll = scrollBody.scrollY <= 0 && !isPointInSeekBar(this, ev.x, ev.y)
+                    trackingSwipe = inHeader || atTopOfScroll
+                    downRawX = ev.rawX
+                    downRawY = ev.rawY
+                    lastRawY = ev.rawY
+                    lastEventTimeMs = ev.eventTime
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (trackingSwipe) {
+                        val dx = ev.rawX - downRawX
+                        val dy = ev.rawY - downRawY
+                        if (dy > touchSlop && dy > abs(dx) * 1.25f) {
+                            draggingSheet = true
+                            dragStartRawY = ev.rawY
+                            lastRawY = ev.rawY
+                            lastEventTimeMs = ev.eventTime
+                            parent?.requestDisallowInterceptTouchEvent(true)
+                            return true
+                        }
+                        if (abs(dx) > touchSlop || dy < -touchSlop) {
+                            trackingSwipe = false
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    trackingSwipe = false
+                    draggingSheet = false
+                }
+            }
+            return super.onInterceptTouchEvent(ev)
+        }
+
+        override fun onTouchEvent(ev: MotionEvent): Boolean {
+            if (!draggingSheet && !trackingSwipe) {
+                return super.onTouchEvent(ev)
+            }
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    val dyFromDown = ev.rawY - downRawY
+                    if (!draggingSheet && dyFromDown > touchSlop) {
+                        draggingSheet = true
+                        dragStartRawY = ev.rawY
+                    }
+                    if (draggingSheet) {
+                        val dt = (ev.eventTime - lastEventTimeMs).coerceAtLeast(1L)
+                        lastVelocityPxPerSec = ((ev.rawY - lastRawY) / dt.toFloat()) * 1000f
+                        lastRawY = ev.rawY
+                        lastEventTimeMs = ev.eventTime
+                        translationY = (ev.rawY - dragStartRawY).coerceAtLeast(0f)
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    val wasDragging = draggingSheet
+                    trackingSwipe = false
+                    draggingSheet = false
+                    if (wasDragging) {
+                        val dismissDistance = PhoneUi.dp(context, 72).toFloat()
+                        val dismissVelocity = PhoneUi.dp(context, 500).toFloat()
+                        if (translationY >= dismissDistance || lastVelocityPxPerSec >= dismissVelocity) {
+                            if (height <= 0) {
+                                translationY = 0f
+                                onSwipeDismiss()
+                            } else {
+                                animate()
+                                    .translationY(height.toFloat())
+                                    .setDuration(150L)
+                                    .withEndAction {
+                                        translationY = 0f
+                                        onSwipeDismiss()
+                                    }
+                                    .start()
+                            }
+                        } else {
+                            animate().translationY(0f).setDuration(180L).start()
+                        }
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    val wasDragging = draggingSheet
+                    trackingSwipe = false
+                    draggingSheet = false
+                    if (wasDragging) {
+                        animate().translationY(0f).setDuration(180L).start()
+                        return true
+                    }
+                }
+            }
+            return super.onTouchEvent(ev)
+        }
 
         init {
             orientation = VERTICAL

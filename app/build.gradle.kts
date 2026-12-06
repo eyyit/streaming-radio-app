@@ -242,6 +242,7 @@ dependencies {
     implementation("com.google.guava:guava:33.7.2-android")
 
     add("phoneImplementation", "com.google.android.gms:play-services-cast-framework:22.3.1")
+    add("phoneImplementation", "com.android.billingclient:billing-ktx:9.1.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.17")

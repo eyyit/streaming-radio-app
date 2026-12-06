@@ -2,9 +2,23 @@ package com.impostorlabs.streamingradio.phone
 
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
+import android.view.Gravity
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -28,7 +42,12 @@ class PhonePlayerActivity : PhonePlaybackActivity() {
     private lateinit var playerArtistText: TextView
     private lateinit var playerStationText: TextView
     private lateinit var playerCollectionText: TextView
+    private lateinit var trackActionChipsRow: LinearLayout
+    private lateinit var copyChip: View
+    private lateinit var ytMusicChip: View
+    private lateinit var spotifyChip: View
     private lateinit var playerScrollPanel: ScrollView
+    private var currentDisplayedStationTitle: String? = null
 
     private val gestureGuidePreferences by lazy {
         getSharedPreferences("phone_player_gesture_guide", Context.MODE_PRIVATE)
@@ -112,7 +131,7 @@ class PhonePlayerActivity : PhonePlaybackActivity() {
                     }
                     val availableArtworkHeight =
                         View.MeasureSpec.getSize(heightMeasureSpec) - dp(32) -
-                            reservedDetailsHeight - playbackStatusHeight()
+                            reservedDetailsHeight - dp(56) - playbackStatusHeight()
                     playerArtwork.layoutParams.width = minOf(
                         (availableTextWidth - dp(16)).coerceAtLeast(0),
                         availableArtworkHeight.coerceAtLeast(dp(72))
@@ -169,6 +188,61 @@ class PhonePlayerActivity : PhonePlaybackActivity() {
             label.setOnClickListener { revealStationList(centerActive = true) }
             playerContent.addView(label)
         }
+        attachTrackLongPressCopy(
+            playerTitleText,
+            playerArtistText,
+            titleProvider = { playerTitleText.text },
+            artistProvider = { playerArtistText.text }
+        )
+        copyChip = createTrackActionChip(
+            tag = "phone_track_chip_copy",
+            label = "Copy",
+            contentDescription = "Copy track and artist",
+            iconDrawable = TrackChipIconDrawable(TrackChipIconKind.COPY, dp(15))
+        ) {
+            copyTrackMetadataToClipboard(
+                playerTitleText.text,
+                playerArtistText.text,
+                currentDisplayedStationTitle
+            )
+        }
+        ytMusicChip = createTrackActionChip(
+            tag = "phone_track_chip_yt_music",
+            label = "YT Music",
+            contentDescription = "Search in YouTube Music",
+            iconDrawable = TrackChipIconDrawable(TrackChipIconKind.YOUTUBE_MUSIC, dp(16))
+        ) {
+            openTrackSearchInYouTubeMusic(
+                playerTitleText.text,
+                playerArtistText.text,
+                currentDisplayedStationTitle
+            )
+        }
+        spotifyChip = createTrackActionChip(
+            tag = "phone_track_chip_spotify",
+            label = "Spotify",
+            contentDescription = "Search in Spotify",
+            iconDrawable = TrackChipIconDrawable(TrackChipIconKind.SPOTIFY, dp(16))
+        ) {
+            openTrackSearchInSpotify(
+                playerTitleText.text,
+                playerArtistText.text,
+                currentDisplayedStationTitle
+            )
+        }
+        trackActionChipsRow = LinearLayout(this@PhonePlayerActivity).apply {
+            tag = "phone_track_action_chips"
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_HORIZONTAL or Gravity.CENTER_VERTICAL
+            visibility = View.INVISIBLE
+            addView(copyChip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
+            addView(ytMusicChip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
+            addView(spotifyChip, LinearLayout.LayoutParams(-2, -2))
+        }
+        playerContent.addView(
+            trackActionChipsRow,
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
+        )
         playerArtwork.attachDetails(
             playerTitleText,
             playerArtistText,
@@ -240,9 +314,15 @@ class PhonePlayerActivity : PhonePlaybackActivity() {
                 displayedStation?.title ?: receiverSnapshot?.title ?: "Add a playlist to start"
             }
         }
-        val displayedStationLabel = (displayedStation?.title ?: receiverSnapshot?.title)
-            ?.let { "Station: $it" }.orEmpty()
+        val displayedStationName = displayedStation?.title ?: receiverSnapshot?.title
+        currentDisplayedStationTitle = displayedStationName
+        val displayedStationLabel = displayedStationName?.let { "Station: $it" }.orEmpty()
         val displayedCollection = presentPlayerQuality(displayedOutput, displayedQuality)
+        val hasSearchableTrack = formatTrackSearchQuery(
+            displayedTitle,
+            displayedArtist,
+            displayedStationName
+        ) != null
 
         hasGuideStation = displayedStation != null || !receiverSnapshot?.title.isNullOrBlank()
         scheduleGestureGuide()
@@ -258,7 +338,158 @@ class PhonePlayerActivity : PhonePlaybackActivity() {
                 label.isClickable = stationAvailable
                 label.isFocusable = stationAvailable
             }
+            trackActionChipsRow.visibility = if (hasSearchableTrack) View.VISIBLE else View.INVISIBLE
+            listOf(copyChip, ytMusicChip, spotifyChip).forEach { chip ->
+                chip.isEnabled = hasSearchableTrack
+                chip.isClickable = hasSearchableTrack
+                chip.isFocusable = hasSearchableTrack
+            }
         }
+    }
+
+    private fun createTrackActionChip(
+        tag: String,
+        label: String,
+        contentDescription: String,
+        iconDrawable: Drawable,
+        onClick: () -> Unit
+    ): View {
+        val pillShape = GradientDrawable().apply {
+            setColor(PhoneUi.SURFACE)
+            cornerRadius = dp(999).toFloat()
+            setStroke(dp(1), 0x80778390.toInt())
+        }
+        val pillBg = RippleDrawable(
+            ColorStateList.valueOf(0x33ffffff),
+            pillShape,
+            pillShape
+        )
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = pillBg
+            setPadding(dp(11), dp(7), dp(12), dp(7))
+            minimumHeight = dp(36)
+            val icon = ImageView(this@PhonePlayerActivity).apply {
+                setImageDrawable(iconDrawable)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            val text = PhoneUi.text(this@PhonePlayerActivity, label, 13f).apply {
+                setTypeface(typeface, Typeface.BOLD)
+                maxLines = 1
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            addView(icon, LinearLayout.LayoutParams(iconDrawable.intrinsicWidth, iconDrawable.intrinsicHeight).apply {
+                marginEnd = dp(6)
+            })
+            addView(text, LinearLayout.LayoutParams(-2, -2))
+        }
+        return FrameLayout(this).apply {
+            this.tag = tag
+            this.contentDescription = contentDescription
+            minimumHeight = dp(48)
+            isClickable = true
+            isFocusable = true
+            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = Button::class.java.name
+                }
+            }
+            addView(pill, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private enum class TrackChipIconKind { COPY, YOUTUBE_MUSIC, SPOTIFY }
+
+    private class TrackChipIconDrawable(
+        private val kind: TrackChipIconKind,
+        private val sizePx: Int
+    ) : Drawable() {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val path = Path()
+        private val rect = RectF()
+
+        override fun getIntrinsicWidth(): Int = sizePx
+        override fun getIntrinsicHeight(): Int = sizePx
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val w = b.width().toFloat()
+            val h = b.height().toFloat()
+            if (w <= 0f || h <= 0f) return
+            val cx = b.exactCenterX()
+            val cy = b.exactCenterY()
+            val r = minOf(w, h) / 2f
+
+            when (kind) {
+                TrackChipIconKind.COPY -> {
+                    paint.style = Paint.Style.STROKE
+                    paint.color = PhoneUi.TEXT
+                    paint.strokeWidth = maxOf(1.4f, r * 0.2f)
+                    val sw = w * 0.52f
+                    val sh = h * 0.62f
+                    val rad = r * 0.22f
+                    rect.set(b.left + w * 0.14f, b.top + h * 0.12f, b.left + w * 0.14f + sw, b.top + h * 0.12f + sh)
+                    canvas.drawRoundRect(rect, rad, rad, paint)
+                    paint.style = Paint.Style.FILL
+                    paint.color = PhoneUi.SURFACE
+                    rect.set(b.left + w * 0.34f, b.top + h * 0.26f, b.left + w * 0.34f + sw, b.top + h * 0.26f + sh)
+                    canvas.drawRoundRect(rect, rad, rad, paint)
+                    paint.style = Paint.Style.STROKE
+                    paint.color = PhoneUi.TEXT
+                    canvas.drawRoundRect(rect, rad, rad, paint)
+                }
+                TrackChipIconKind.YOUTUBE_MUSIC -> {
+                    paint.style = Paint.Style.FILL
+                    paint.color = 0xffff0000.toInt()
+                    canvas.drawCircle(cx, cy, r, paint)
+                    paint.style = Paint.Style.STROKE
+                    paint.color = Color.WHITE
+                    paint.strokeWidth = maxOf(1f, r * 0.11f)
+                    canvas.drawCircle(cx, cy, r * 0.62f, paint)
+                    paint.style = Paint.Style.FILL
+                    path.reset()
+                    path.moveTo(cx - r * 0.18f, cy - r * 0.30f)
+                    path.lineTo(cx + r * 0.34f, cy)
+                    path.lineTo(cx - r * 0.18f, cy + r * 0.30f)
+                    path.close()
+                    canvas.drawPath(path, paint)
+                }
+                TrackChipIconKind.SPOTIFY -> {
+                    paint.style = Paint.Style.FILL
+                    paint.color = 0xff1db954.toInt()
+                    canvas.drawCircle(cx, cy, r, paint)
+                    paint.style = Paint.Style.STROKE
+                    paint.color = 0xff0d0e12.toInt()
+                    paint.strokeCap = Paint.Cap.ROUND
+                    paint.strokeWidth = maxOf(1.2f, r * 0.17f)
+                    for (i in 0..2) {
+                        val yOff = (-0.24f + i * 0.26f) * r
+                        val halfSpan = (0.52f - i * 0.08f) * r
+                        val arch = (0.16f - i * 0.02f) * r
+                        path.reset()
+                        path.moveTo(cx - halfSpan, cy + yOff + arch * 0.4f)
+                        path.quadTo(cx, cy + yOff - arch, cx + halfSpan, cy + yOff + arch * 0.55f)
+                        canvas.drawPath(path, paint)
+                    }
+                }
+            }
+        }
+
+        override fun setAlpha(alpha: Int) {
+            paint.alpha = alpha
+            invalidateSelf()
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            paint.colorFilter = colorFilter
+            invalidateSelf()
+        }
+
+        @Deprecated("Deprecated in Android Drawable")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 
     override fun onPause() {

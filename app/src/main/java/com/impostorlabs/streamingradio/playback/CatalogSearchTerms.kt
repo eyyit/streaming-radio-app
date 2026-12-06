@@ -19,11 +19,84 @@ object CatalogSearchTerms {
         return listOf(exactQuery, expandedQuery, jointExpandedQuery).distinct()
     }
 
+    /** Relaxed Lucene queries used only as a second pass when exact MusicBrainz search finds no artwork. */
+    fun musicBrainzFuzzyQueries(artist: String, title: String): List<String> {
+        val cleanedTitle = TitleQualifiers.stripDashNeutralSuffix(TitleQualifiers.recordingName(title))
+        val leadArtist = PerformerCredits.leadName(artist)
+        val strippedArtist = stripLeadingThe(leadArtist)
+        val titleWords = CanonicalText.words(cleanedTitle)
+        val artistWords = CanonicalText.words(strippedArtist)
+        if (titleWords.isBlank() || artistWords.isBlank()) return emptyList()
+        val exactSet = musicBrainzQueries(artist, title).toSet()
+        val candidates = buildList {
+            if (cleanedTitle != title.trim() || strippedArtist != artist.trim()) {
+                add(SearchQuery.recording(listOf(strippedArtist), cleanedTitle))
+            }
+            add("artist:(${SearchQuery.escapeTokens(artistWords)}) AND recording:(${SearchQuery.escapeTokens(titleWords)})")
+        }
+        return candidates.distinct().filterNot { it in exactSet }
+    }
+
     fun sameRecordingTitle(requested: String, candidate: String): Boolean =
         Comparison.sameName(
             TitleQualifiers.recordingName(requested),
             TitleQualifiers.recordingName(candidate)
         )
+
+    /** Guarded fuzzy title match for second-pass fallback: strips neutral dash suffixes, tolerates minor typos/truncation, and still rejects version mismatches. */
+    fun fuzzyRecordingTitleMatch(requested: String, candidate: String): Boolean {
+        if (sameRecordingTitle(requested, candidate)) return true
+        val reqClean = TitleQualifiers.stripDashNeutralSuffix(TitleQualifiers.recordingName(requested))
+        val candClean = TitleQualifiers.stripDashNeutralSuffix(TitleQualifiers.recordingName(candidate))
+        if (TitleQualifiers.hasVersionQualifier(candClean) && !TitleQualifiers.hasVersionQualifier(reqClean)) {
+            return false
+        }
+        val reqKey = CanonicalText.key(reqClean)
+        val candKey = CanonicalText.key(candClean)
+        if (reqKey.isEmpty() || candKey.isEmpty()) return false
+        if (reqKey == candKey) return true
+        val shorter = minOf(reqKey.length, candKey.length)
+        if (shorter >= 10 && (reqKey.startsWith(candKey) || candKey.startsWith(reqKey))) {
+            return true
+        }
+        if (shorter >= 5 && Comparison.similarity(reqKey, candKey) >= 0.84) {
+            return true
+        }
+        return false
+    }
+
+    internal fun fuzzyArtistMatch(requested: String, candidates: List<String>): Boolean {
+        if (sameArtistCredits(requested, candidates)) return true
+        if (requested.isBlank() || candidates.isEmpty() || candidates.any(String::isBlank)) {
+            return false
+        }
+        val reqFull = CanonicalText.key(normalizeArtistConjunctions(stripLeadingThe(requested)))
+        val candJoined = candidates.joinToString(" & ")
+        val candFull = CanonicalText.key(normalizeArtistConjunctions(stripLeadingThe(candJoined)))
+        if (reqFull.isNotEmpty() && candFull.isNotEmpty()) {
+            if (reqFull == candFull) return true
+            if (minOf(reqFull.length, candFull.length) >= 5 && Comparison.similarity(reqFull, candFull) >= 0.85) {
+                return true
+            }
+        }
+        val reqLead = CanonicalText.key(normalizeArtistConjunctions(stripLeadingThe(PerformerCredits.leadName(requested))))
+        val candLead = CanonicalText.key(normalizeArtistConjunctions(stripLeadingThe(PerformerCredits.leadName(candidates.first()))))
+        if (reqLead.isEmpty() || candLead.isEmpty()) return false
+        if (reqLead == candLead) return true
+        return minOf(reqLead.length, candLead.length) >= 5 && Comparison.similarity(reqLead, candLead) >= 0.85
+    }
+
+    internal fun cleanSearchQueryText(artist: String, title: String): Pair<String, String> {
+        val cleanedArtist = stripLeadingThe(PerformerCredits.leadName(artist))
+        val cleanedTitle = TitleQualifiers.stripDashNeutralSuffix(TitleQualifiers.recordingName(title))
+        return cleanedArtist to cleanedTitle
+    }
+
+    private fun stripLeadingThe(value: String): String =
+        value.trim().replaceFirst(Regex("""^the\s+""", RegexOption.IGNORE_CASE), "").trim()
+
+    private fun normalizeArtistConjunctions(value: String): String =
+        value.replace(Regex("""\s+(?:&|\+|and)\s+""", RegexOption.IGNORE_CASE), " and ")
 
     internal fun sameArtistCredits(requested: String, candidates: List<String>): Boolean {
         if (requested.isBlank() || candidates.isEmpty() || candidates.any(String::isBlank)) {
@@ -69,6 +142,26 @@ object CatalogSearchTerms {
             """(?:\s[-–—:]\s*|\s)live(?:\s+(?:at|in|from)\b.*)?$""",
             RegexOption.IGNORE_CASE
         )
+        private val dashNeutralSuffix = Regex(
+            """\s+[-–—]\s+(?:(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?|radio\s+edit|radio\s+mix|single\s+version|album\s+version|original\s+mix|clean(?:\s+version)?|explicit(?:\s+version)?|edit)\s*$""",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun stripDashNeutralSuffix(title: String): String {
+            var current = CanonicalText.spacing(title)
+            var previous: String
+            do {
+                previous = current
+                current = dashNeutralSuffix.replace(previous, "").trim()
+            } while (current != previous)
+            return current
+        }
+
+        fun hasVersionQualifier(title: String): Boolean {
+            val words = CanonicalText.words(title)
+            if (versionTerms.containsMatchIn(words)) return true
+            return mixTerm.containsMatchIn(words) && !neutralMix.containsMatchIn(words)
+        }
 
         fun recordingName(title: String): String {
             var remaining = CanonicalText.spacing(title)
@@ -106,6 +199,11 @@ object CatalogSearchTerms {
             RegexOption.IGNORE_CASE
         )
         private val jointMarker = Regex("""\s+(?:&|x)\s+""", RegexOption.IGNORE_CASE)
+
+        fun leadName(credit: String): String {
+            val parsed = parse(credit)
+            return parsed.firstOrNull()?.takeIf(String::isNotBlank) ?: CanonicalText.spacing(credit)
+        }
 
         fun parse(credit: String): List<String> {
             val sections = guestMarker.split(CanonicalText.spacing(credit))
@@ -190,9 +288,42 @@ object CatalogSearchTerms {
         // Sorting ignores credit order while retaining repeated performers.
         private fun creditKeys(credits: List<String>): List<String> =
             credits.map(CanonicalText::key).sorted()
+
+        fun similarity(a: String, b: String): Double {
+            if (a == b) return 1.0
+            val maxLen = maxOf(a.length, b.length)
+            if (maxLen == 0) return 1.0
+            val dist = levenshtein(a, b)
+            return 1.0 - (dist.toDouble() / maxLen.toDouble())
+        }
+
+        private fun levenshtein(a: String, b: String): Int {
+            var prev = IntArray(b.length + 1) { it }
+            var curr = IntArray(b.length + 1)
+            for (i in 1..a.length) {
+                curr[0] = i
+                val ca = a[i - 1]
+                for (j in 1..b.length) {
+                    val cost = if (ca == b[j - 1]) 0 else 1
+                    curr[j] = minOf(
+                        prev[j] + 1,
+                        curr[j - 1] + 1,
+                        prev[j - 1] + cost
+                    )
+                }
+                val tmp = prev
+                prev = curr
+                curr = tmp
+            }
+            return prev[b.length]
+        }
     }
 
     private object SearchQuery {
+        private val luceneSpecial = Regex("""([+\-&|!(){}\[\]^"~*?:\\/])""")
+
+        fun escapeTokens(words: String): String =
+            luceneSpecial.replace(words.trim(), """\$1""")
         fun recording(artists: List<String>, title: String): String {
             val fields = artists.map { quotedField("artist", it) } +
                 quotedField("recording", title)

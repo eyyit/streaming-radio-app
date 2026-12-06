@@ -44,10 +44,10 @@ class TrackArtworkResolverTest {
     )
 
     private fun releaseUrl(id: String) =
-        "https://coverartarchive.org/release/$id/front-500"
+        "https://coverartarchive.org/release/$id/front-1200"
 
     private fun groupUrl(id: String) =
-        "https://coverartarchive.org/release-group/$id/front-500"
+        "https://coverartarchive.org/release-group/$id/front-1200"
 
     private fun searchBody(releases: String): String =
         """{"recordings":[{
@@ -1020,5 +1020,74 @@ class TrackArtworkResolverTest {
                 "CALYPSO GENE"
             ).any { it.contains("artist:\"ARMAND HAMMER\"") && it.contains("artist:\"THE ALCHEMIST\"") }
         )
+    }
+
+    @Test
+    fun fuzzyFallbackMatchesDashSuffixesLeadingTheTyposAndLeadArtistWhileRejectingVersionMismatches() = runBlocking {
+        assertTrue(CatalogSearchTerms.fuzzyRecordingTitleMatch("Midnight City - Radio Edit", "Midnight City"))
+        assertTrue(CatalogSearchTerms.fuzzyRecordingTitleMatch("Bohemian Rhapsody - Remastered 2011", "Bohemian Rhapsody"))
+        assertTrue(CatalogSearchTerms.fuzzyRecordingTitleMatch("Coastal Gloww", "Coastal Glow"))
+        assertFalse(CatalogSearchTerms.fuzzyRecordingTitleMatch("Midnight City", "Midnight City (Live)"))
+        assertFalse(CatalogSearchTerms.fuzzyRecordingTitleMatch("Midnight City", "Midnight City (Karaoke)"))
+
+        assertTrue(CatalogSearchTerms.fuzzyArtistMatch("The Beatles", listOf("Beatles")))
+        assertTrue(CatalogSearchTerms.fuzzyArtistMatch("Florence + The Machine", listOf("Florence and the Machine")))
+        assertTrue(CatalogSearchTerms.fuzzyArtistMatch("Daft Punk feat. Pharrell Williams", listOf("Daft Punk")))
+        assertFalse(CatalogSearchTerms.fuzzyArtistMatch("Daft Punk", listOf("Radiohead")))
+
+        val body = """{"recordings":[{
+            "title":"Midnight City",
+            "artist-credit":[{"name":"M83"}],
+            "releases":[{"id":"m83-rel","title":"Hurry Up, We're Dreaming"}]
+        }]}"""
+        val strictResult = ReleaseCatalog.select(body, "M83", "Midnight City - Radio Edit") { true }
+        assertEquals(ReleaseCatalog.Result.NotFound, strictResult)
+
+        val fuzzyResult = ReleaseCatalog.select(body, "M83", "Midnight City - Radio Edit", fuzzy = true) { true }
+        assertEquals(
+            releaseUrl("m83-rel"),
+            (fuzzyResult as ReleaseCatalog.Result.Found).candidate.coverUrl
+        )
+    }
+
+    @Test
+    fun deezerFallbackPrefersHighResCoverXlStrictThenFuzzyAndRejectsPlaceholders() {
+        val body = """{"data":[
+            {
+                "title":"Midnight City (Live)",
+                "title_short":"Midnight City",
+                "duration":250,
+                "artist":{"name":"M83"},
+                "album":{"title":"Live Album","cover_xl":"https://cdn-images.dzcdn.net/images/cover/live123/1000x1000-000000-80-0-0.jpg"}
+            },
+            {
+                "title":"Midnight City",
+                "title_short":"Midnight City",
+                "duration":243,
+                "artist":{"name":"M83"},
+                "album":{"title":"Hurry Up, We're Dreaming","cover_xl":"https://cdn-images.dzcdn.net/images/cover/abc123/1000x1000-000000-80-0-0.jpg","cover_big":"https://cdn-images.dzcdn.net/images/cover/abc123/500x500-000000-80-0-0.jpg"}
+            }
+        ]}"""
+
+        val exact = TrackArtworkResolver.selectDeezerCandidate(body, "M83", "Midnight City")
+        assertEquals(
+            "https://cdn-images.dzcdn.net/images/cover/abc123/1000x1000-000000-80-0-0.jpg",
+            exact?.coverUrl
+        )
+        assertEquals("Hurry Up, We're Dreaming", exact?.releaseTitle)
+        assertEquals(243_000L, exact?.lengthMs)
+
+        val fuzzy = TrackArtworkResolver.selectDeezerCandidate(body, "M83", "Midnight City - Radio Edit")
+        assertEquals(
+            "https://cdn-images.dzcdn.net/images/cover/abc123/1000x1000-000000-80-0-0.jpg",
+            fuzzy?.coverUrl
+        )
+
+        val placeholderBody = """{"data":[{
+            "title":"Midnight City",
+            "artist":{"name":"M83"},
+            "album":{"title":"Blank","cover_xl":"https://cdn-images.dzcdn.net/images/cover//1000x1000-000000-80-0-0.jpg"}
+        }]}"""
+        assertNull(TrackArtworkResolver.selectDeezerCandidate(placeholderBody, "M83", "Midnight City"))
     }
 }

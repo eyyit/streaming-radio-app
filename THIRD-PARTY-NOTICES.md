@@ -108,6 +108,18 @@ the bundled runtime notice file. Do not assign a blanket Apache-2.0 license
 to Google Play Services. Resources supplied by the Cast SDK remain subject
 to their upstream notices and terms.
 
+## Phone-specific Google Play Billing integration
+
+The phone configuration additionally requests
+`com.android.billingclient:billing-ktx:9.1.0` for the optional Settings Tip Jar
+(consumable one-time tips and multi-quantity custom tip). The automotive
+configuration does not declare this dependency.
+
+Google's SDK terms apply separately from the application license:
+
+- [Android SDK License Agreement](https://developer.android.com/studio/terms.html).
+- [Google Play Billing Library terms](https://developer.android.com/google/play/billing).
+
 ## Components in the verified dual-release resolution record
 
 The first four tables organize the 80 baseline shared components in the

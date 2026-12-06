@@ -342,12 +342,7 @@ class StreamingRadioService : MediaLibraryService() {
             }
     }
 
-    private fun shouldPauseAtEndOfMediaItems(): Boolean {
-        val effectiveMode = settings?.let {
-            it.playMode.effective(it.mostListenedModeEnabled)
-        }
-        return !BuildConfig.IS_AUTOMOTIVE || effectiveMode == QueuePlayMode.SHUFFLE
-    }
+    private fun shouldPauseAtEndOfMediaItems(): Boolean = true
 
     @androidx.annotation.OptIn(UnstableApi::class)
     private class RoutingMediaSourceFactory(
@@ -925,11 +920,10 @@ class StreamingRadioService : MediaLibraryService() {
 
             if (
                 recovery == null &&
-                !BuildConfig.IS_AUTOMOTIVE &&
                 player.playbackState == Player.STATE_ENDED &&
                 player.playWhenReady
             ) {
-                rejoinCurrentPhoneStream()
+                rejoinCurrentStream()
             }
         }
 
@@ -973,11 +967,10 @@ class StreamingRadioService : MediaLibraryService() {
             }
             if (
                 recovery == null &&
-                !BuildConfig.IS_AUTOMOTIVE &&
                 !playWhenReady &&
                 reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM
             ) {
-                rejoinCurrentPhoneStream()
+                rejoinCurrentStream()
             } else {
                 updateDurationAccounting()
             }
@@ -1006,10 +999,10 @@ class StreamingRadioService : MediaLibraryService() {
     }
 
     @androidx.annotation.OptIn(UnstableApi::class)
-    private fun rejoinCurrentPhoneStream() {
+    private fun rejoinCurrentStream() {
         // An attached coordinator owns EOF, connectivity and pause authorization.
         // Keep this fallback only for service bindings without a coordinator.
-        if (recovery != null || stopped || BuildConfig.IS_AUTOMOTIVE || rejoiningPhoneStream) return
+        if (recovery != null || stopped || rejoiningPhoneStream) return
         val player = engine ?: return
         if (player.currentMediaItem == null || currentStation() == null) return
 

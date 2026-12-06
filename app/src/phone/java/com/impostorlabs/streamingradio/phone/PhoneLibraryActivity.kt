@@ -535,6 +535,15 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
         listOf(libraryTrackTitle, libraryTrackArtist, libraryStationTitle).forEach {
             summaryLabels.addView(it)
         }
+        listOf(libraryTrackTitle, libraryTrackArtist).forEach {
+            it.setOnClickListener { openLibrarySummary() }
+        }
+        attachTrackLongPressCopy(
+            libraryTrackTitle,
+            libraryTrackArtist,
+            titleProvider = { libraryTrackTitle.text },
+            artistProvider = { libraryTrackArtist.text }
+        )
         libraryArtwork.attachDetails(
             libraryTrackTitle,
             libraryTrackArtist,
@@ -594,6 +603,12 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
             qualityLabel
         )
         playerLabels.forEach(playerDetails::addView)
+        attachTrackLongPressCopy(
+            libraryTrackTitle,
+            libraryTrackArtist,
+            titleProvider = { libraryTrackTitle.text },
+            artistProvider = { libraryTrackArtist.text }
+        )
         libraryArtwork.attachDetails(*playerLabels.toTypedArray())
 
         val playerScroll = object : ScrollView(this@PhoneLibraryActivity) {
