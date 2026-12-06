@@ -150,7 +150,7 @@ class PhoneCastLegacyRouteVolumeTest {
                 `when`(manager.currentCastSession).thenReturn(mock(CastSession::class.java))
                 mediaEvents.value.onStatusUpdated()
                 assertFalse("A stale dialog cannot control a replacement session", slider.isEnabled)
-                dialog.dismiss()
+                fragment.dismissNow()
                 verify(cast).removeCastListener(volumeEvents.value)
                 verify(remote).unregisterCallback(mediaEvents.value)
             }
@@ -201,7 +201,7 @@ class PhoneCastLegacyRouteVolumeTest {
             assertEquals("Restarted dialog must update volume slider", 35, slider.progress)
             assertNotNull(dialog.window!!.decorView.findViewWithTag<View>("cast_speakers_unified_list"))
             assertTrue(dialog.window!!.decorView.findViewWithTag<View>("cast_stop_casting_btn").isEnabled)
-            dialog.dismiss()
+            dialog.dismissExplicitly()
         }
         activityController.pause().stop().destroy()
     }
@@ -344,7 +344,7 @@ class PhoneCastLegacyRouteVolumeTest {
             verify(replacementSession).setVolume(seek.progress / 50.0)
             assertTrue(step > 0)
 
-            dialog.dismiss()
+            dialog.dismissExplicitly()
         }
         router.removeCallback(callback)
         router.removeProvider(provider)
@@ -406,7 +406,7 @@ class PhoneCastLegacyRouteVolumeTest {
             assertTrue("Stop Casting must stay >= 48dp in constrained viewport", stopBtn.measuredHeight >= minTargetPx)
             assertTrue("Disconnect must stay >= 48dp in constrained viewport", discBtn.measuredHeight >= minTargetPx)
             assertTrue("Play here must stay >= 48dp in constrained viewport", playHere.measuredHeight >= minTargetPx)
-            dialog.dismiss()
+            dialog.dismissExplicitly()
         }
         activityController.pause().stop().destroy()
     }
@@ -644,7 +644,7 @@ class PhoneCastLegacyRouteVolumeTest {
             shadowOf(Looper.getMainLooper()).idle()
             assertEquals("Evicted member SeekBar MOVE/UP must never write to recreated replacement attachment", writesBeforeOldMove, memberWrites.size)
 
-            dialog.dismiss()
+            dialog.dismissExplicitly()
             shadowOf(Looper.getMainLooper()).idle()
         }
         activityController.pause().stop().destroy()
@@ -814,7 +814,7 @@ class PhoneCastLegacyRouteVolumeTest {
             val offsetAfter = topInBody(row4Before) - scroll.scrollY
             assertEquals("Viewport scroll anchor must keep surviving row stationary when sliders expand above", offsetBefore, offsetAfter)
 
-            dialog.dismiss()
+            dialog.dismissExplicitly()
             shadowOf(Looper.getMainLooper()).idle()
         }
         activityController.pause().stop().destroy()
@@ -995,7 +995,7 @@ class PhoneCastLegacyRouteVolumeTest {
             assertTrue(rowCBefore.hasFocus())
             assertEquals(scrollBefore, scroll.scrollY)
 
-            dialog.dismiss()
+            dialog.dismissExplicitly()
             shadowOf(Looper.getMainLooper()).idle()
         }
         activityController.pause().stop().destroy()
@@ -1248,7 +1248,7 @@ class PhoneCastLegacyRouteVolumeTest {
                 bottomAfterTop >= scroll.scrollY && bottomAfterBottom <= scroll.scrollY + scroll.height
             )
 
-            dialog.dismiss()
+            dialog.dismissExplicitly()
             shadowOf(Looper.getMainLooper()).idle()
         }
         activityController.pause().stop().destroy()
@@ -1307,7 +1307,7 @@ class PhoneCastLegacyRouteVolumeTest {
             shadowOf(Looper.getMainLooper()).idle()
             val idleOwnedStopBtn = dialogIdleOwned.window!!.decorView.findViewWithTag<View>("cast_stop_casting_btn")
             assertTrue("Idle owned receiver media must keep Stop Casting enabled", idleOwnedStopBtn.isEnabled)
-            dialogIdleOwned.dismiss()
+            dialogIdleOwned.dismissExplicitly()
 
             // Reopen with foreign media active: Stop Casting must stay disabled,
             // while Disconnect must allow safely detaching without stopping foreign playback.
@@ -1324,7 +1324,7 @@ class PhoneCastLegacyRouteVolumeTest {
             assertTrue("Foreign receiver media must enable Disconnect", foreignDiscBtn.isEnabled)
             assertTrue("Clicking Disconnect on foreign media must succeed", foreignDiscBtn.performClick())
             verify(manager).endCurrentSession(false)
-            dialogForeign.dismiss()
+            dialogForeign.dismissExplicitly()
         }
         activityController.pause().stop().destroy()
     }
@@ -1368,7 +1368,7 @@ class PhoneCastLegacyRouteVolumeTest {
             )
             verify(cast).setMute(false)
             verify(cast).setVolume(0.02)
-            dialog.dismiss()
+            dialog.dismissExplicitly()
         }
         activityController.pause().stop().destroy()
     }
@@ -1493,7 +1493,7 @@ class PhoneCastLegacyRouteVolumeTest {
         assertTrue("Unified sheet must notify session connected once ready", transitioned)
         assertTrue("Unified sheet must stay open and morph in place instead of swapping dialogs", dialog.isShowing)
 
-        dialog.dismiss()
+        dialog.dismissExplicitly()
         activityController.pause().stop().destroy()
     }
 
@@ -1547,7 +1547,7 @@ class PhoneCastLegacyRouteVolumeTest {
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(View.GONE, banner.visibility)
 
-        dialog.dismiss()
+        dialog.dismissExplicitly()
         activityController.pause().stop().destroy()
     }
 
@@ -1584,7 +1584,7 @@ class PhoneCastLegacyRouteVolumeTest {
                 val grpList = decor.findViewWithTag<android.view.ViewGroup>("cast_groups_displays_list")
                 assertEquals("Chooser must fail closed when Cast selector is null", 0, devList.childCount)
                 assertEquals(0, grpList.childCount)
-                dialog.dismiss()
+                dialog.dismissExplicitly()
             }
         }
         activityController.pause().stop().destroy()
@@ -1646,7 +1646,7 @@ class PhoneCastLegacyRouteVolumeTest {
         assertTrue("GROUPS ($grpIdx) must appear above SPEAKERS ($spkIdx)", grpIdx < spkIdx)
         assertTrue("SPEAKERS ($spkIdx) must appear above DISPLAYS ($dispIdx)", spkIdx < dispIdx)
 
-        dialog.dismiss()
+        dialog.dismissExplicitly()
         activityController.pause().stop().destroy()
     }
 
@@ -1732,7 +1732,7 @@ class PhoneCastLegacyRouteVolumeTest {
         assertEquals("Selected speaker row top must not shift by even 1px", eastTopBefore, topInBody(eastRow))
         assertEquals("Scroll offset must stay at 0", 0, scroll.scrollY)
 
-        dialog.dismiss()
+        dialog.dismissExplicitly()
         activityController.pause().stop().destroy()
     }
 
@@ -1849,8 +1849,139 @@ class PhoneCastLegacyRouteVolumeTest {
             assertFalse("Foreign media must disable adding speakers", westRow.isEnabled)
             assertFalse("Foreign media must disable switching groups", groupRow.isEnabled)
 
-            dialog.dismiss()
+            dialog.dismissExplicitly()
             shadowOf(Looper.getMainLooper()).idle()
+        }
+        activityController.pause().stop().destroy()
+    }
+
+    @Test fun initialCastChooserBlocksNonExplicitDismissOnFirstSpeakerSelectEvenUnderR8Merging() {
+        val activityController = Robolectric.buildActivity(FragmentActivity::class.java)
+        val activity = activityController.get()
+        activity.setTheme(R.style.Theme_StreamingRadioPhone)
+        activityController.create().start().resume().visible()
+
+        val eastId = "com.google.android.gms/.cast.media.CastMediaRouteProviderService:east-1"
+        val dialog = PhoneCastChooserDialog(activity)
+        dialog.routesOverrideForTest = {
+            listOf(
+                PhoneCastSpeakerState.AvailableSpeaker(
+                    id = eastId,
+                    name = "East Speaker",
+                    kind = PhoneCastSpeakerState.SpeakerKind.SPEAKER,
+                    canAddToGroup = false,
+                    subtitle = "Google Home"
+                )
+            )
+        }
+        dialog.selectRouteHandlerForTest = {
+            // Simulate AndroidX MediaRouteChooserDialog$MediaRouterCallback.onRouteSelected()
+            // calling dialog.dismiss() from an R8-merged/obfuscated class outside MediaRouteChooserDialog.
+            dialog.dismiss()
+            true
+        }
+        dialog.isSessionReadyForTest = { false }
+        dialog.show()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(dialog.isShowing)
+
+        val decor = dialog.window!!.decorView
+        val castEastBtn = decor.findViewWithTag<View>("cast_chooser_item_east-1")
+        assertTrue(castEastBtn.performClick())
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(
+            "Selecting the first speaker must NEVER auto-close the Cast sheet even when dismiss() is called from an obfuscated callback",
+            dialog.isShowing
+        )
+
+        // Direct non-explicit dismiss() must also stay blocked while dialog is showing.
+        dialog.dismiss()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue("Non-explicit dismiss() must keep chooser open until user closes it", dialog.isShowing)
+
+        // Explicit Done button MUST close the dialog.
+        val doneBtn = decor.findViewWithTag<View>("cast_idle_done_btn")
+        assertTrue(doneBtn.performClick())
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse("Explicit Done button must close the chooser dialog", dialog.isShowing)
+
+        // Reopen and verify cancel() (Back / tap outside) also closes the dialog.
+        dialog.show()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(dialog.isShowing)
+        dialog.cancel()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse("Back / outside cancel() must close the chooser dialog", dialog.isShowing)
+
+        activityController.pause().stop().destroy()
+    }
+
+    @Test fun switchingFromSpeakersToThisPhoneKeepsDialogOpenInIdleStateUntilExplicitClose() {
+        val activityController = Robolectric.buildActivity(FragmentActivity::class.java)
+        val activity = activityController.get()
+        activity.setTheme(R.style.Theme_StreamingRadioPhone)
+        activityController.create().start().resume().visible()
+
+        val cast = mock(CastSession::class.java)
+        val castContext = mock(CastContext::class.java)
+        val manager = mock(SessionManager::class.java)
+        val remote = mock(RemoteMediaClient::class.java)
+        var currentSession: CastSession? = cast
+        var isConnected = true
+        `when`(castContext.sessionManager).thenReturn(manager)
+        `when`(manager.currentCastSession).thenAnswer { currentSession }
+        `when`(cast.isConnected).thenAnswer { isConnected }
+        `when`(cast.volume).thenReturn(0.20)
+        `when`(cast.remoteMediaClient).thenReturn(remote)
+        `when`(remote.mediaInfo).thenReturn(null)
+        `when`(remote.mediaStatus).thenReturn(null)
+        `when`(remote.hasMediaSession()).thenReturn(false)
+
+        var dialogRef: PhoneCastReceiverDialog? = null
+        org.mockito.Mockito.doAnswer {
+            // Simulate Cast session ending + AndroidX MediaRouteControllerDialog calling dismiss()
+            // on route unselect / switch back to phone.
+            isConnected = false
+            currentSession = null
+            dialogRef?.dismiss()
+            null
+        }.`when`(manager).endCurrentSession(true)
+
+        mockStatic(CastContext::class.java).use { sdk ->
+            sdk.`when`<CastContext> { CastContext.getSharedInstance(any(Context::class.java)) }
+                .thenReturn(castContext)
+            val dialog = PhoneCastReceiverDialog(activity)
+            dialogRef = dialog
+            dialog.show()
+            shadowOf(Looper.getMainLooper()).idle()
+
+            val decor = dialog.window!!.decorView
+            val mediaEvents = org.mockito.ArgumentCaptor.forClass(RemoteMediaClient.Callback::class.java)
+            verify(remote).registerCallback(mediaEvents.capture())
+            // Confirm idle owned receiver so This Phone row is enabled.
+            mediaEvents.value.onStatusUpdated()
+            shadowOf(Looper.getMainLooper()).idle()
+
+            val playHere = decor.findViewWithTag<View>("cast_play_here_chip")
+            assertTrue("This Phone row must be enabled while casting", playHere.isEnabled)
+            assertTrue(playHere.performClick())
+            shadowOf(Looper.getMainLooper()).idle()
+
+            verify(manager).endCurrentSession(true)
+            assertTrue(
+                "Switching from speakers to This Phone must NOT auto-close the Cast dialog",
+                dialog.isShowing
+            )
+            val doneBtn = decor.findViewWithTag<View>("cast_idle_done_btn")
+            val stopBtn = decor.findViewWithTag<View>("cast_stop_casting_btn")
+            assertEquals("Idle Done button must appear after switching output to This Phone", View.VISIBLE, doneBtn.visibility)
+            assertEquals("Stop Casting button must hide once output is back on This Phone", View.GONE, stopBtn.visibility)
+
+            // User closes the dialog themselves via Close X button.
+            val closeBtn = decor.findViewWithTag<View>("cast_dialog_close_btn")
+            assertTrue(closeBtn.performClick())
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse("Explicit Close button must close the dialog after switching to This Phone", dialog.isShowing)
         }
         activityController.pause().stop().destroy()
     }

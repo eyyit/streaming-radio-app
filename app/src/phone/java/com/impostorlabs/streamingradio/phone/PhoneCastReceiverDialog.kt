@@ -94,6 +94,11 @@ class PhoneCastChooserDialogFragment : MediaRouteChooserDialogFragment() {
         super.dismissAllowingStateLoss()
     }
 
+    override fun dismissNow() {
+        (dialog as? PhoneCastChooserDialog)?.allowExplicitDismiss()
+        super.dismissNow()
+    }
+
     override fun onDestroyView() {
         (dialog as? PhoneCastChooserDialog)?.allowExplicitDismiss()
         super.onDestroyView()
@@ -112,6 +117,11 @@ class PhoneCastReceiverDialogFragment : MediaRouteControllerDialogFragment() {
     override fun dismissAllowingStateLoss() {
         (dialog as? PhoneCastReceiverDialog)?.allowExplicitDismiss()
         super.dismissAllowingStateLoss()
+    }
+
+    override fun dismissNow() {
+        (dialog as? PhoneCastReceiverDialog)?.allowExplicitDismiss()
+        super.dismissNow()
     }
 
     override fun onDestroyView() {
@@ -186,7 +196,7 @@ internal class PhoneCastChooserDialog(context: Context) :
         explicitDismissAllowed = true
     }
 
-    private fun dismissExplicitly() {
+    internal fun dismissExplicitly() {
         explicitDismissAllowed = true
         super.dismiss()
     }
@@ -206,28 +216,15 @@ internal class PhoneCastChooserDialog(context: Context) :
     }
 
     override fun dismiss() {
-        if (!explicitDismissAllowed && isShowing && !isHostActivityFinishing() &&
-            isInternalMediaRouteChooserAutoDismiss()
-        ) {
-            // Keep the unified sheet open seamlessly across connect and into active control.
+        if (!explicitDismissAllowed && isShowing && !isHostActivityFinishing()) {
+            // Keep the unified sheet open seamlessly across initial connect, speaker switches,
+            // and handoff to This Phone until explicitly closed by the user or DialogFragment.
+            // Avoids inspecting stack frames, which breaks under R8 horizontal class merging.
             sheet.rebindAndRefresh()
             sheet.checkConnectReadiness()
             return
         }
         super.dismiss()
-    }
-
-    private fun isInternalMediaRouteChooserAutoDismiss(): Boolean {
-        val baseName = MediaRouteChooserDialog::class.java.name
-        val selfName = PhoneCastChooserDialog::class.java.name
-        val appPkgPrefix = "${PhoneCastChooserDialog::class.java.`package`?.name ?: "com.impostorlabs.streamingradio.phone"}."
-        val trace = Throwable().stackTrace
-        for (frame in trace) {
-            val cls = frame.className
-            if (cls == baseName || cls.startsWith("$baseName$")) return true
-            if (cls.startsWith(appPkgPrefix) && cls != selfName && !cls.startsWith("$selfName$")) return false
-        }
-        return false
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
@@ -288,7 +285,7 @@ internal class PhoneCastReceiverDialog(context: Context) :
         explicitDismissAllowed = true
     }
 
-    private fun dismissExplicitly() {
+    internal fun dismissExplicitly() {
         explicitDismissAllowed = true
         super.dismiss()
     }
@@ -308,26 +305,14 @@ internal class PhoneCastReceiverDialog(context: Context) :
     }
 
     override fun dismiss() {
-        if (!explicitDismissAllowed && isShowing && !isHostActivityFinishing() &&
-            isInternalMediaRouteAutoDismiss()
-        ) {
+        if (!explicitDismissAllowed && isShowing && !isHostActivityFinishing()) {
+            // Keep the unified sheet open seamlessly across speaker switches and handoff to
+            // This Phone until explicitly closed by the user or DialogFragment.
+            // Avoids inspecting stack frames, which breaks under R8 horizontal class merging.
             sheet.rebindAndRefresh()
             return
         }
         super.dismiss()
-    }
-
-    private fun isInternalMediaRouteAutoDismiss(): Boolean {
-        val baseName = MediaRouteControllerDialog::class.java.name
-        val selfName = PhoneCastReceiverDialog::class.java.name
-        val appPkgPrefix = "${PhoneCastReceiverDialog::class.java.`package`?.name ?: "com.impostorlabs.streamingradio.phone"}."
-        val trace = Throwable().stackTrace
-        for (frame in trace) {
-            val cls = frame.className
-            if (cls == baseName || cls.startsWith("$baseName$")) return true
-            if (cls.startsWith(appPkgPrefix) && cls != selfName && !cls.startsWith("$selfName$")) return false
-        }
-        return false
     }
 
     internal fun stopForTest() = onStop()
@@ -543,7 +528,6 @@ internal class UnifiedCastSheetController(
     private var readyPollRunnable: Runnable? = null
     private var notifiedConnectedForCurrentAttempt = false
 
-    private var playHereDismissPending = false
     private var lastLoggedSpeakersSummary: String? = null
     private var localErrorNotice: String? = null
     private var lastCastingVisualMode: Boolean? = null
@@ -1287,7 +1271,6 @@ internal class UnifiedCastSheetController(
         }
 
     fun onStart() {
-        playHereDismissPending = false
         lastCastingVisualMode = null
         activeSessionSinceMs = 0L
         stickyKnownGroups.clear()
@@ -1712,17 +1695,6 @@ internal class UnifiedCastSheetController(
         // Operation / error banner (only shown for BulkAdding Cancel or errors so single taps never jump header height)
         renderOperationBanner(coordinator)
 
-        if (playHereDismissPending && !owned &&
-            coordinator?.state is PhoneCastSpeakerCoordinator.OpState.Idle
-        ) {
-            playHereDismissPending = false
-            if (coordinator.activeNotice() == null && localErrorNotice == null) {
-                scrollView?.finishReconcilePass()
-                onRequestDismiss()
-                return
-            }
-        }
-
         // Calm Bottom Footer (always same height: quiet Done when idle -> Stop Casting when casting)
         val canStop = canStopSession()
         val canDisconnectOwned = owned && runCatching {
@@ -1853,22 +1825,21 @@ internal class UnifiedCastSheetController(
     private fun handleThisPhoneTap() {
         if (!hasConnectedCastSession()) return
         val routing = PhoneCastRouting.currentOrNull()
-        val hasCastMediaToHandoff = ownedReceiver() != null &&
-            (routing == null || routing.controller.isCasting() || routing.controller.pendingTargetStationId() != null)
+        val hasCastMediaToHandoff = ownedReceiver() != null && routing != null &&
+            (routing.controller.isCasting() || routing.controller.pendingTargetStationId() != null)
         if (hasCastMediaToHandoff) {
             invalidateGroupVolumeGesture()
             cancelPendingMemberVolumes()
             if (routing?.playLocallyFromCast() == true) {
-                playHereDismissPending = true
                 localErrorNotice = null
-                refresh()
+                rebindAndRefresh()
             } else {
-                playHereDismissPending = false
                 localErrorNotice = context.getString(R.string.cast_speakers_err_handoff_failed)
                 refresh()
             }
         } else if (canStopSession()) {
-            handleStopCastingTap()
+            invalidateGroupVolumeGesture()
+            stopCastSession(dismissOnSuccess = false)
         }
     }
 
@@ -1892,6 +1863,10 @@ internal class UnifiedCastSheetController(
     }
 
     private fun handleStopCastingTap() {
+        stopCastSession(dismissOnSuccess = true)
+    }
+
+    private fun stopCastSession(dismissOnSuccess: Boolean) {
         if (canStopSession()) {
             cancelPendingMemberVolumes()
             val routing = PhoneCastRouting.currentOrNull()
@@ -1902,7 +1877,12 @@ internal class UnifiedCastSheetController(
             val ended = routing?.controller?.endCastSessionWithGuard(true, endAction)
                 ?: runCatching(endAction).isSuccess
             if (ended) {
-                onRequestDismiss()
+                localErrorNotice = null
+                if (dismissOnSuccess) {
+                    onRequestDismiss()
+                } else {
+                    rebindAndRefresh()
+                }
             } else {
                 localErrorNotice = context.getString(R.string.cast_speakers_err_stop_failed)
                 refresh()
@@ -1977,12 +1957,22 @@ internal class UnifiedCastSheetController(
         } else null
 
         // Header subtitle
+        val coordinator = routing?.speakerCoordinator
+        val isLocalHandoff = coordinator?.state is PhoneCastSpeakerCoordinator.OpState.LocalHandoff
+        val notice = coordinator?.activeNotice()
+        val noticeMsg = localErrorNotice ?: notice?.message
+        val noticeIsError = localErrorNotice != null || notice?.isError == true
         val connName = connectingRouteName
+        val showNoticeInHeader = !noticeMsg.isNullOrBlank() && connName.isNullOrBlank() && !isLocalHandoff
+        headerSubtitle?.setTextColor(if (showNoticeInHeader && noticeIsError) SOFT_CORAL else PhoneUi.MUTED)
         headerSubtitle?.text = when {
+            showNoticeInHeader -> noticeMsg!!
             !connName.isNullOrBlank() && connectRetryAttempt > 0 ->
                 context.getString(R.string.cast_sheet_status_retrying)
             !connName.isNullOrBlank() ->
                 context.getString(R.string.cast_chooser_connecting_status, connName)
+            isLocalHandoff ->
+                context.getString(R.string.cast_speakers_status_handoff)
             else -> context.getString(R.string.cast_speakers_this_phone)
         }
 
@@ -1990,14 +1980,17 @@ internal class UnifiedCastSheetController(
         val localPlaying = routing?.isLocalPlaying() == true
         thisPhoneIcon?.imageTintList = ColorStateList.valueOf(PhoneUi.TEXT)
         thisPhoneSub?.text = context.getString(
-            if (localPlaying) R.string.cast_sheet_this_phone_playing
-            else R.string.cast_sheet_this_phone_ready
+            when {
+                isLocalHandoff -> R.string.cast_speakers_status_handoff
+                localPlaying -> R.string.cast_sheet_this_phone_playing
+                else -> R.string.cast_sheet_this_phone_ready
+            }
         )
         thisPhoneIndicator?.apply {
-            visibility = View.VISIBLE
+            visibility = if (isLocalHandoff) View.GONE else View.VISIBLE
             state = AirPlayCheckCircle.State.SELECTED
         }
-        thisPhoneSpinner?.visibility = View.GONE
+        thisPhoneSpinner?.visibility = if (isLocalHandoff) View.VISIBLE else View.GONE
         thisPhoneRow?.apply {
             isEnabled = false
             alpha = 1f
@@ -3269,6 +3262,7 @@ internal class UnifiedCastSheetController(
     // Initial Cast connect with bounded automatic retries (no jarring dialog swap!)
     private fun startInitialConnect(routeId: String, name: String) {
         if (connectingRouteId != null) return
+        PhoneCastRouting.currentOrNull()?.speakerCoordinator?.interruptForSupersedingAction()
         PhoneCastVerboseLog.log("Dialog", "TAP initialConnect name='$name' routeId=$routeId scrollY=${scrollView?.scrollY}")
         connectingRouteId = routeId
         connectingRouteName = name
