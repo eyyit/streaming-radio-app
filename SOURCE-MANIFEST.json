@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "project": "Streaming Radio independent source candidate",
-  "gitHead": "7c75e66fde958492dee660627d07cce903429c2b",
+  "gitHead": "01f0e570a8f3e051e6cb7c6b7345957f7ce8aa18",
   "workingTree": "clean",
   "hashAlgorithm": "SHA-256",
   "selfHashExcluded": true,
@@ -1553,7 +1553,7 @@
     {
       "path": "gradle.properties",
       "size": 286,
-      "sha256": "33f179c07f5e4e7be28d777c13507ed8c166ed7daa5e8a7cef4a138ad244b1e3"
+      "sha256": "b3a8ef3453126fcdd8e5b19b573470a1853d813f5cb0c9f9bd46877f723c930a"
     },
     {
       "path": "gradle/wrapper/gradle-wrapper.jar",
