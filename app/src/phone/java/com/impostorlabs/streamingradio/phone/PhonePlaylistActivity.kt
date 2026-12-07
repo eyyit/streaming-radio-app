@@ -166,10 +166,10 @@ class PhonePlaylistActivity : PhonePlaybackActivity() {
 
         val selectedPlaylist = currentPlaylist()
         playlistHeading.text = selectedPlaylist?.name ?: "Playlist unavailable"
-        playlistLocation.text = if (selectedPlaylist?.isLocal == true) {
-            "Local import · File changes are not synced"
-        } else {
-            selectedPlaylist?.url.orEmpty()
+        playlistLocation.text = when {
+            selectedPlaylist?.isDirectory == true -> "Added from radio-browser.info"
+            selectedPlaylist?.isLocal == true -> "Local playlist"
+            else -> selectedPlaylist?.url.orEmpty()
         }
         playlistLocation.contentDescription = playlistLocation.text
 
@@ -211,10 +211,25 @@ class PhonePlaylistActivity : PhonePlaybackActivity() {
             refreshState.busy -> "Refreshing playlist…"
             else -> ""
         }
-        playlistRefreshButton.visibility =
-            if (selectedPlaylist != null && !selectedPlaylist.isLocal) View.VISIBLE else View.GONE
-        playlistRefreshButton.isEnabled = !refreshState.busy
-        playlistRefreshButton.text = if (refreshState.failed) "Retry refresh" else "Refresh playlist"
+        if (selectedPlaylist != null && selectedPlaylist.isLocal) {
+            playlistRefreshButton.visibility = View.VISIBLE
+            playlistRefreshButton.isEnabled = true
+            playlistRefreshButton.text = "+ Add stations"
+            playlistRefreshButton.setOnClickListener {
+                startActivity(
+                    Intent(this, PhoneDirectoryActivity::class.java)
+                        .putExtra(PhoneDirectoryActivity.EXTRA_TARGET_SOURCE_ID, selectedPlaylist.id)
+                )
+            }
+        } else {
+            playlistRefreshButton.visibility =
+                if (selectedPlaylist != null && !selectedPlaylist.isLocal) View.VISIBLE else View.GONE
+            playlistRefreshButton.isEnabled = !refreshState.busy
+            playlistRefreshButton.text = if (refreshState.failed) "Retry refresh" else "Refresh playlist"
+            playlistRefreshButton.setOnClickListener {
+                currentPlaylist()?.let { source -> playlistRefreshModel.refresh(repo, source) }
+            }
+        }
         playlistRemoveButton.visibility = if (selectedPlaylist != null) View.VISIBLE else View.GONE
         playlistRemoveButton.isEnabled = !refreshState.busy
     }

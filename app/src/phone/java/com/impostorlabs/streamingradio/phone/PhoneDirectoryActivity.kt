@@ -18,6 +18,7 @@ package com.impostorlabs.streamingradio.phone
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -40,9 +41,11 @@ import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.OptIn
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -56,12 +59,16 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.impostorlabs.streamingradio.R
 import com.impostorlabs.streamingradio.data.AppearanceTheme
 import com.impostorlabs.streamingradio.data.DirectoryLookupClient
+import com.impostorlabs.streamingradio.data.DirectoryLookupClient.CodecFilter
 import com.impostorlabs.streamingradio.data.DirectoryLookupClient.DirectoryFilter
 import com.impostorlabs.streamingradio.data.DirectoryLookupClient.DirectoryStation
+import com.impostorlabs.streamingradio.data.DirectoryLookupClient.SortOrder
 import com.impostorlabs.streamingradio.data.DirectoryLookupClient.StationSearchOutcome
+import com.impostorlabs.streamingradio.data.PlaylistLibrary
 import com.impostorlabs.streamingradio.data.StationCatalog
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -74,8 +81,11 @@ import kotlinx.coroutines.launch
 class PhoneDirectoryActivity : AppCompatActivity() {
     private val catalogStore by lazy { StationCatalog.get(applicationContext) }
 
+    private lateinit var targetPlaylistButton: Button
     private lateinit var searchInput: EditText
+    private lateinit var filterButton: Button
     private lateinit var chipRow: LinearLayout
+    private lateinit var activeFilterSummary: Button
     private lateinit var loadingBar: ProgressBar
     private lateinit var statusContainer: LinearLayout
     private lateinit var statusText: TextView
@@ -84,6 +94,13 @@ class PhoneDirectoryActivity : AppCompatActivity() {
     private lateinit var adapter: DirectoryAdapter
 
     private var activeFilter: DirectoryFilter = DirectoryFilter.POPULAR
+    private var codecFilter: CodecFilter = CodecFilter.ANY
+    private var minBitrateKbps: Int = 0
+    private var sortOrder: SortOrder = SortOrder.POPULAR
+    private var targetSourceId: String? = null
+    private var draftPlaylistName: String? = null
+    private var restoredQuery: String = ""
+    private var pendingScrollPosition: Int = 0
     private var searchJob: Job? = null
     private var previewPlayer: ExoPlayer? = null
     private var previewingStreamUrl: String? = null
@@ -95,29 +112,70 @@ class PhoneDirectoryActivity : AppCompatActivity() {
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = PhoneUi.CANVAS
 
-        savedInstanceState?.getString(STATE_ACTIVE_FILTER)?.let { savedId ->
-            DirectoryFilter.values().firstOrNull { it.id == savedId }?.let {
-                activeFilter = it
+        if (savedInstanceState != null) {
+            savedInstanceState.getString(STATE_ACTIVE_FILTER)?.let { savedId ->
+                DirectoryFilter.values().firstOrNull { it.id == savedId }?.let {
+                    activeFilter = it
+                }
+            }
+            savedInstanceState.getString(STATE_CODEC_FILTER)?.let { savedCodec ->
+                CodecFilter.values().firstOrNull { it.id == savedCodec }?.let {
+                    codecFilter = it
+                }
+            }
+            savedInstanceState.getString(STATE_SORT_ORDER)?.let { savedSort ->
+                SortOrder.values().firstOrNull { it.id == savedSort }?.let {
+                    sortOrder = it
+                }
+            }
+            minBitrateKbps = savedInstanceState.getInt(STATE_MIN_BITRATE, 0).coerceAtLeast(0)
+            targetSourceId = savedInstanceState.getString(STATE_TARGET_SOURCE_ID)
+            draftPlaylistName = savedInstanceState.getString(STATE_DRAFT_PLAYLIST_NAME)
+            restoredQuery = savedInstanceState.getString(STATE_SEARCH_QUERY).orEmpty()
+            pendingScrollPosition = savedInstanceState.getInt(STATE_SCROLL_POSITION, 0)
+        } else {
+            val requestedSourceId = intent.getStringExtra(EXTRA_TARGET_SOURCE_ID)?.trim().orEmpty()
+            if (requestedSourceId.isNotEmpty() &&
+                catalogStore.playlists().any { it.id == requestedSourceId && it.isLocal }
+            ) {
+                targetSourceId = requestedSourceId
             }
         }
+
         buildScreen()
-        if (savedInstanceState == null) {
-            runSearch(immediate = true)
-        }
+        runSearch(immediate = true)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        ViewCompat.requestApplyInsets(window.decorView)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(STATE_ACTIVE_FILTER, activeFilter.id)
-    }
-
-    override fun onRestoreInstanceState(savedInstanceState: Bundle) {
-        super.onRestoreInstanceState(savedInstanceState)
-        runSearch(immediate = true)
+        outState.putString(STATE_CODEC_FILTER, codecFilter.id)
+        outState.putString(STATE_SORT_ORDER, sortOrder.id)
+        outState.putInt(STATE_MIN_BITRATE, minBitrateKbps)
+        outState.putString(STATE_TARGET_SOURCE_ID, targetSourceId)
+        outState.putString(STATE_DRAFT_PLAYLIST_NAME, draftPlaylistName)
+        if (::searchInput.isInitialized) {
+            outState.putString(STATE_SEARCH_QUERY, searchInput.text?.toString().orEmpty())
+        }
+        if (::stationList.isInitialized) {
+            val lm = stationList.layoutManager as? LinearLayoutManager
+            outState.putInt(
+                STATE_SCROLL_POSITION,
+                lm?.findFirstVisibleItemPosition()?.coerceAtLeast(0) ?: 0
+            )
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        if (::targetPlaylistButton.isInitialized) {
+            updateTargetPlaylistBar()
+        }
         if (::adapter.isInitialized) {
             adapter.notifyDataSetChanged()
         }
@@ -157,8 +215,61 @@ class PhoneDirectoryActivity : AppCompatActivity() {
             }
         )
         content.addView(header)
-        content.addView(PhoneUi.gap(this, 12))
+        content.addView(PhoneUi.gap(this, 10))
 
+        val targetRow = PhoneUi.row(this)
+        targetPlaylistButton = Button(this).apply {
+            tag = "phone_directory_target_playlist"
+            textSize = 14f
+            isAllCaps = false
+            includeFontPadding = false
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            minHeight = dp(44)
+            minimumHeight = dp(44)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setTextColor(PhoneUi.TEXT)
+            backgroundTintList = null
+            background = GradientDrawable().apply {
+                setColor(PhoneUi.SURFACE)
+                cornerRadius = dp(22).toFloat()
+                setStroke(dp(1), PhoneUi.CONTROL)
+            }
+            setOnClickListener {
+                hideKeyboard()
+                showTargetPlaylistDialog(focusNewInput = false)
+            }
+        }
+        targetRow.addView(
+            targetPlaylistButton,
+            LinearLayout.LayoutParams(0, -2, 1f).apply {
+                marginEnd = dp(8)
+            }
+        )
+        val newPlaylistButton = Button(this).apply {
+            tag = "phone_directory_new_playlist"
+            text = "+ New"
+            textSize = 14f
+            isAllCaps = false
+            includeFontPadding = false
+            minHeight = dp(44)
+            minimumHeight = dp(44)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setTextColor(PhoneUi.TEXT)
+            backgroundTintList = null
+            background = PhoneUi.shape(this@PhoneDirectoryActivity, PhoneUi.CONTROL, 22)
+            setOnClickListener {
+                hideKeyboard()
+                showTargetPlaylistDialog(focusNewInput = true)
+            }
+        }
+        targetRow.addView(newPlaylistButton, LinearLayout.LayoutParams(-2, -2))
+        content.addView(targetRow, LinearLayout.LayoutParams(-1, -2))
+        updateTargetPlaylistBar()
+        content.addView(PhoneUi.gap(this, 10))
+
+        val searchRow = PhoneUi.row(this)
         searchInput = EditText(this).apply {
             tag = "phone_directory_search"
             hint = getString(R.string.phone_directory_search_hint)
@@ -187,6 +298,10 @@ class PhoneDirectoryActivity : AppCompatActivity() {
                     false
                 }
             }
+            if (restoredQuery.isNotEmpty()) {
+                setText(restoredQuery)
+                setSelection(restoredQuery.length)
+            }
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -195,7 +310,28 @@ class PhoneDirectoryActivity : AppCompatActivity() {
                 }
             })
         }
-        content.addView(searchInput, LinearLayout.LayoutParams(-1, -2))
+        searchRow.addView(
+            searchInput,
+            LinearLayout.LayoutParams(0, -2, 1f).apply {
+                marginEnd = dp(8)
+            }
+        )
+        filterButton = Button(this).apply {
+            tag = "phone_directory_filter_btn"
+            textSize = 14f
+            isAllCaps = false
+            includeFontPadding = false
+            minHeight = dp(48)
+            minimumHeight = dp(48)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            backgroundTintList = null
+            setOnClickListener {
+                hideKeyboard()
+                showFilterDialog()
+            }
+        }
+        searchRow.addView(filterButton, LinearLayout.LayoutParams(-2, -2))
+        content.addView(searchRow, LinearLayout.LayoutParams(-1, -2))
         content.addView(PhoneUi.gap(this, 10))
 
         chipRow = PhoneUi.row(this)
@@ -205,6 +341,32 @@ class PhoneDirectoryActivity : AppCompatActivity() {
         }
         renderFilterChips()
         content.addView(chipScroll, LinearLayout.LayoutParams(-1, -2))
+
+        activeFilterSummary = Button(this).apply {
+            tag = "phone_directory_active_filters"
+            textSize = 12.5f
+            isAllCaps = false
+            includeFontPadding = false
+            minHeight = dp(36)
+            minimumHeight = dp(36)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            backgroundTintList = null
+            visibility = View.GONE
+            setOnClickListener {
+                codecFilter = CodecFilter.ANY
+                minBitrateKbps = 0
+                sortOrder = SortOrder.POPULAR
+                updateFilterControls()
+                runSearch(immediate = true)
+            }
+        }
+        content.addView(
+            activeFilterSummary,
+            LinearLayout.LayoutParams(-2, -2).apply {
+                topMargin = dp(8)
+            }
+        )
+        updateFilterControls()
         content.addView(PhoneUi.gap(this, 10))
 
         val bodyFrame = FrameLayout(this)
@@ -271,6 +433,368 @@ class PhoneDirectoryActivity : AppCompatActivity() {
         ViewCompat.requestApplyInsets(root)
     }
 
+    private fun activeTargetName(): String {
+        val currentId = targetSourceId
+        if (!currentId.isNullOrBlank()) {
+            val source = catalogStore.playlists().firstOrNull { it.id == currentId && it.isLocal }
+            if (source != null) return source.name
+            targetSourceId = null
+        }
+        val draft = draftPlaylistName?.trim().orEmpty()
+        if (draft.isNotEmpty()) return draft
+        return PlaylistLibrary.DIRECTORY_COLLECTION_NAME
+    }
+
+    private fun updateTargetPlaylistBar() {
+        val name = activeTargetName()
+        targetPlaylistButton.text = "Adding to: $name ▾"
+    }
+
+    private fun activeFilterCount(): Int =
+        (if (minBitrateKbps > 0) 1 else 0) +
+            (if (codecFilter != CodecFilter.ANY) 1 else 0) +
+            (if (sortOrder != SortOrder.POPULAR) 1 else 0)
+
+    private fun updateFilterControls() {
+        val theme = AppearanceTheme.current(this)
+        val count = activeFilterCount()
+        if (count > 0) {
+            filterButton.text = "Filter ($count)"
+            filterButton.setTextColor(theme.onAccent)
+            filterButton.background = PhoneUi.shape(this, theme.accent, 12)
+
+            val parts = ArrayList<String>(3)
+            if (codecFilter != CodecFilter.ANY) parts += codecFilter.label
+            if (minBitrateKbps > 0) parts += "${minBitrateKbps}k+"
+            if (sortOrder == SortOrder.BITRATE) parts += "Bitrate ↓"
+            activeFilterSummary.text = "${parts.joinToString(" · ")}  ✕"
+            activeFilterSummary.setTextColor(theme.accent)
+            activeFilterSummary.background = GradientDrawable().apply {
+                setColor(PhoneUi.FIELD)
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), theme.accent)
+            }
+            activeFilterSummary.visibility = View.VISIBLE
+        } else {
+            filterButton.text = "Filter"
+            filterButton.setTextColor(PhoneUi.TEXT)
+            filterButton.background = PhoneUi.shape(this, PhoneUi.CONTROL, 12)
+            activeFilterSummary.visibility = View.GONE
+        }
+    }
+
+    private fun showTargetPlaylistDialog(focusNewInput: Boolean) {
+        val theme = AppearanceTheme.current(this)
+        val localPlaylists = catalogStore.playlists().filter { it.isLocal }
+        val hasDirectorySource = localPlaylists.any { it.url == PlaylistLibrary.DIRECTORY_COLLECTION_URL }
+        val currentId = targetSourceId
+        val currentDraft = draftPlaylistName?.trim().orEmpty()
+
+        val container = PhoneUi.column(this).apply {
+            setPadding(dp(20), dp(12), dp(20), dp(8))
+        }
+        var dialog: AlertDialog? = null
+
+        fun addPlaylistOption(
+            label: String,
+            count: Int,
+            selected: Boolean,
+            onSelect: () -> Unit
+        ) {
+            val row = PhoneUi.row(this).apply {
+                minimumHeight = dp(48)
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                background = PhoneUi.shape(
+                    this@PhoneDirectoryActivity,
+                    if (selected) PhoneUi.CONTROL else Color.TRANSPARENT,
+                    12
+                )
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    onSelect()
+                    updateTargetPlaylistBar()
+                    adapter.notifyDataSetChanged()
+                    dialog?.dismiss()
+                }
+            }
+            val indicator = PhoneUi.text(
+                this,
+                if (selected) "●" else "○",
+                16f
+            ).apply {
+                setTextColor(if (selected) theme.accent else PhoneUi.MUTED)
+                layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
+                    marginEnd = dp(12)
+                }
+            }
+            val title = PhoneUi.text(
+                this,
+                "$label ($count)",
+                15f
+            ).apply {
+                setTypeface(typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            row.addView(indicator)
+            row.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+            container.addView(row, LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(4)
+            })
+        }
+
+        if (!hasDirectorySource) {
+            addPlaylistOption(
+                label = PlaylistLibrary.DIRECTORY_COLLECTION_NAME,
+                count = 0,
+                selected = currentId == null && currentDraft.isEmpty()
+            ) {
+                targetSourceId = null
+                draftPlaylistName = null
+            }
+        }
+        if (currentId == null && currentDraft.isNotEmpty()) {
+            addPlaylistOption(
+                label = currentDraft,
+                count = 0,
+                selected = true
+            ) {
+                targetSourceId = null
+                draftPlaylistName = currentDraft
+            }
+        }
+        for (source in localPlaylists) {
+            val isDefaultDirSelected = currentId == null &&
+                currentDraft.isEmpty() &&
+                source.url == PlaylistLibrary.DIRECTORY_COLLECTION_URL
+            val selected = currentId == source.id || isDefaultDirSelected
+            addPlaylistOption(
+                label = source.name,
+                count = catalogStore.sourceStations(source.id).size,
+                selected = selected
+            ) {
+                targetSourceId = source.id
+                draftPlaylistName = null
+            }
+        }
+
+        container.addView(PhoneUi.gap(this, 8))
+        container.addView(PhoneUi.divider(this))
+        container.addView(PhoneUi.gap(this, 10))
+        container.addView(
+            PhoneUi.text(this, "+ New playlist", 14f, muted = true).apply {
+                setTypeface(typeface, Typeface.BOLD)
+            }
+        )
+        container.addView(PhoneUi.gap(this, 8))
+
+        val newNameRow = PhoneUi.row(this)
+        val newNameInput = EditText(this).apply {
+            tag = "phone_directory_new_playlist_input"
+            hint = "e.g. Classical, Workout"
+            setTextColor(PhoneUi.TEXT)
+            setHintTextColor(PhoneUi.MUTED)
+            textSize = 15f
+            isSingleLine = true
+            minHeight = dp(48)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = GradientDrawable().apply {
+                setColor(PhoneUi.FIELD)
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), 0xFF778390.toInt())
+            }
+        }
+        val createBtn = Button(this).apply {
+            tag = "phone_directory_create_playlist_btn"
+            text = "Use"
+            textSize = 14f
+            isAllCaps = false
+            includeFontPadding = false
+            minHeight = dp(48)
+            minimumHeight = dp(48)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            setTextColor(theme.onAccent)
+            backgroundTintList = null
+            background = PhoneUi.shape(this@PhoneDirectoryActivity, theme.accent, 10)
+            setOnClickListener {
+                val entered = newNameInput.text?.toString()?.trim().orEmpty()
+                if (entered.isEmpty()) {
+                    Toast.makeText(
+                        this@PhoneDirectoryActivity,
+                        "Enter a playlist name",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@setOnClickListener
+                }
+                val matchingLocal = catalogStore.playlists().firstOrNull {
+                    it.isLocal && it.name.equals(entered, ignoreCase = true)
+                }
+                if (matchingLocal != null) {
+                    targetSourceId = matchingLocal.id
+                    draftPlaylistName = null
+                } else {
+                    targetSourceId = null
+                    draftPlaylistName = entered.take(60)
+                }
+                updateTargetPlaylistBar()
+                adapter.notifyDataSetChanged()
+                dialog?.dismiss()
+            }
+        }
+        newNameRow.addView(
+            newNameInput,
+            LinearLayout.LayoutParams(0, -2, 1f).apply {
+                marginEnd = dp(8)
+            }
+        )
+        newNameRow.addView(createBtn, LinearLayout.LayoutParams(-2, -2))
+        container.addView(newNameRow, LinearLayout.LayoutParams(-1, -2))
+
+        val scroll = ScrollView(this).apply { addView(container) }
+        dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Add to playlist")
+            .setView(scroll)
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        dialog.show()
+
+        if (focusNewInput) {
+            newNameInput.requestFocus()
+        }
+    }
+
+    private fun showFilterDialog() {
+        val theme = AppearanceTheme.current(this)
+        var pendingBitrate = minBitrateKbps
+        var pendingCodec = codecFilter
+        var pendingSort = sortOrder
+
+        val container = PhoneUi.column(this).apply {
+            setPadding(dp(20), dp(12), dp(20), dp(8))
+        }
+
+        val bitrateViews = ArrayList<Pair<Int, Button>>()
+        val codecViews = ArrayList<Pair<CodecFilter, Button>>()
+        val sortViews = ArrayList<Pair<SortOrder, Button>>()
+
+        fun stylePill(btn: Button, selected: Boolean) {
+            btn.setTextColor(if (selected) theme.onAccent else PhoneUi.TEXT)
+            btn.background = if (selected) {
+                PhoneUi.shape(this, theme.accent, 20)
+            } else {
+                GradientDrawable().apply {
+                    setColor(PhoneUi.FIELD)
+                    cornerRadius = dp(20).toFloat()
+                    setStroke(dp(1), PhoneUi.CONTROL)
+                }
+            }
+        }
+
+        fun makePill(label: String, onClick: () -> Unit): Button =
+            Button(this).apply {
+                text = label
+                textSize = 13.5f
+                isAllCaps = false
+                includeFontPadding = false
+                minHeight = dp(42)
+                minimumHeight = dp(42)
+                minWidth = dp(48)
+                minimumWidth = dp(48)
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+                backgroundTintList = null
+                setOnClickListener { onClick() }
+            }
+
+        fun addChipRows(rows: List<List<Button>>) {
+            rows.forEachIndexed { rowIdx, buttons ->
+                val line = PhoneUi.row(this)
+                buttons.forEachIndexed { idx, btn ->
+                    line.addView(
+                        btn,
+                        LinearLayout.LayoutParams(-2, -2).apply {
+                            if (idx > 0) marginStart = dp(8)
+                        }
+                    )
+                }
+                container.addView(
+                    line,
+                    LinearLayout.LayoutParams(-1, -2).apply {
+                        if (rowIdx > 0) topMargin = dp(8)
+                    }
+                )
+            }
+        }
+
+        fun refreshSelections() {
+            bitrateViews.forEach { (value, btn) -> stylePill(btn, value == pendingBitrate) }
+            codecViews.forEach { (value, btn) -> stylePill(btn, value == pendingCodec) }
+            sortViews.forEach { (value, btn) -> stylePill(btn, value == pendingSort) }
+        }
+
+        container.addView(PhoneUi.text(this, "Minimum bitrate", 14f, muted = true))
+        container.addView(PhoneUi.gap(this, 8))
+        val bitrateOptions = listOf(0 to "Any", 128 to "128k+", 192 to "192k+", 256 to "256k+", 320 to "320k+")
+        val bitrateButtons = bitrateOptions.map { (kbps, label) ->
+            val btn = makePill(label) {
+                pendingBitrate = kbps
+                refreshSelections()
+            }.apply { tag = "phone_directory_bitrate_$kbps" }
+            bitrateViews += kbps to btn
+            btn
+        }
+        addChipRows(listOf(bitrateButtons.take(3), bitrateButtons.drop(3)))
+
+        container.addView(PhoneUi.gap(this, 16))
+        container.addView(PhoneUi.text(this, "Codec", 14f, muted = true))
+        container.addView(PhoneUi.gap(this, 8))
+        val codecButtons = CodecFilter.values().map { codec ->
+            val btn = makePill(codec.label) {
+                pendingCodec = codec
+                refreshSelections()
+            }.apply { tag = "phone_directory_codec_${codec.id}" }
+            codecViews += codec to btn
+            btn
+        }
+        addChipRows(listOf(codecButtons.take(3), codecButtons.drop(3)))
+
+        container.addView(PhoneUi.gap(this, 16))
+        container.addView(PhoneUi.text(this, "Sort by", 14f, muted = true))
+        container.addView(PhoneUi.gap(this, 8))
+        val sortButtons = SortOrder.values().map { order ->
+            val btn = makePill(order.label) {
+                pendingSort = order
+                refreshSelections()
+            }.apply { tag = "phone_directory_sort_${order.id}" }
+            sortViews += order to btn
+            btn
+        }
+        addChipRows(listOf(sortButtons))
+
+        refreshSelections()
+
+        val scroll = ScrollView(this).apply { addView(container) }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Filter & sort")
+            .setView(scroll)
+            .setNeutralButton("Reset") { _, _ ->
+                minBitrateKbps = 0
+                codecFilter = CodecFilter.ANY
+                sortOrder = SortOrder.POPULAR
+                updateFilterControls()
+                runSearch(immediate = true)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton("Apply") { _, _ ->
+                minBitrateKbps = pendingBitrate
+                codecFilter = pendingCodec
+                sortOrder = pendingSort
+                updateFilterControls()
+                runSearch(immediate = true)
+            }
+            .show()
+    }
+
     private fun renderFilterChips() {
         val theme = AppearanceTheme.current(this)
         chipRow.removeAllViews()
@@ -316,6 +840,9 @@ class PhoneDirectoryActivity : AppCompatActivity() {
         searchJob?.cancel()
         val query = if (::searchInput.isInitialized) searchInput.text?.toString().orEmpty().trim() else ""
         val filter = activeFilter
+        val codec = codecFilter
+        val minBitrate = minBitrateKbps
+        val sort = sortOrder
         searchJob = lifecycleScope.launch {
             if (!immediate) {
                 delay(350)
@@ -325,6 +852,9 @@ class PhoneDirectoryActivity : AppCompatActivity() {
                 DirectoryLookupClient.searchStations(
                     query = query,
                     filter = filter,
+                    codecFilter = codec,
+                    minBitrateKbps = minBitrate,
+                    sortOrder = sort,
                     limit = 40
                 )
             } catch (cancelled: CancellationException) {
@@ -368,7 +898,9 @@ class PhoneDirectoryActivity : AppCompatActivity() {
         statusContainer.visibility = View.GONE
         stationList.visibility = View.VISIBLE
         adapter.submit(stations)
-        stationList.scrollToPosition(0)
+        val scrollTarget = pendingScrollPosition.coerceIn(0, (stations.size - 1).coerceAtLeast(0))
+        pendingScrollPosition = 0
+        stationList.scrollToPosition(scrollTarget)
     }
 
     private fun hideKeyboard() {
@@ -430,23 +962,49 @@ class PhoneDirectoryActivity : AppCompatActivity() {
         }
     }
 
+    private fun isInActiveTarget(streamUrl: String): Boolean {
+        val currentId = targetSourceId
+        if (!currentId.isNullOrBlank()) {
+            return catalogStore.hasStreamInSource(currentId, streamUrl)
+        }
+        if (!draftPlaylistName.isNullOrBlank()) {
+            return false
+        }
+        return catalogStore.hasStreamInSource(PlaylistLibrary.DIRECTORY_COLLECTION_ID, streamUrl)
+    }
+
     private fun toggleAddStation(station: DirectoryStation) {
         if (!pendingMutations.add(station.streamUrl)) return
-        val alreadyAdded = catalogStore.hasStream(station.streamUrl)
+        val inTarget = isInActiveTarget(station.streamUrl)
+        val selectedId = targetSourceId
+        val selectedDraft = draftPlaylistName
+        val selectedLabel = activeTargetName()
         lifecycleScope.launch {
             try {
-                if (alreadyAdded) {
-                    val removed = catalogStore.removeDirectoryStationAsync(station.streamUrl)
-                    if (!removed && catalogStore.hasStream(station.streamUrl)) {
-                        Toast.makeText(
-                            this@PhoneDirectoryActivity,
-                            "In an imported playlist — manage in Playlists",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                if (inTarget) {
+                    val removeSourceId = selectedId ?: PlaylistLibrary.DIRECTORY_COLLECTION_ID
+                    val removed = catalogStore.removeDirectoryStationFromPlaylistAsync(
+                        station.streamUrl,
+                        removeSourceId
+                    )
+                    if (removed && selectedId != null &&
+                        catalogStore.playlists().none { it.id == selectedId }
+                    ) {
+                        targetSourceId = null
+                        if (selectedLabel != PlaylistLibrary.DIRECTORY_COLLECTION_NAME) {
+                            draftPlaylistName = selectedLabel
+                        }
                     }
                 } else {
                     runCatching {
-                        catalogStore.addDirectoryStationAsync(station)
+                        catalogStore.addDirectoryStationToPlaylistAsync(
+                            station = station,
+                            targetSourceId = selectedId,
+                            newPlaylistName = selectedDraft
+                        )
+                    }.onSuccess { savedSource ->
+                        targetSourceId = savedSource.id
+                        draftPlaylistName = null
                     }.onFailure { error ->
                         Toast.makeText(
                             this@PhoneDirectoryActivity,
@@ -457,6 +1015,7 @@ class PhoneDirectoryActivity : AppCompatActivity() {
                 }
             } finally {
                 pendingMutations.remove(station.streamUrl)
+                updateTargetPlaylistBar()
                 adapter.notifyDataSetChanged()
             }
         }
@@ -479,7 +1038,7 @@ class PhoneDirectoryActivity : AppCompatActivity() {
             val row = PhoneUi.row(this@PhoneDirectoryActivity).apply {
                 background = PhoneUi.shape(this@PhoneDirectoryActivity, PhoneUi.SURFACE, 14)
                 setPadding(dp(12), dp(10), dp(10), dp(10))
-                minimumHeight = dp(68)
+                minimumHeight = dp(78)
                 layoutParams = RecyclerView.LayoutParams(-1, -2).apply {
                     bottomMargin = dp(8)
                 }
@@ -506,9 +1065,21 @@ class PhoneDirectoryActivity : AppCompatActivity() {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
+            val qualityPill = TextView(this@PhoneDirectoryActivity).apply {
+                textSize = 11.5f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(0xFFD8E2EC.toInt())
+                includeFontPadding = false
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(dp(8), dp(3), dp(8), dp(3))
+                background = PhoneUi.shape(this@PhoneDirectoryActivity, 0xFF2D343E.toInt(), 8)
+            }
             labels.addView(title)
             labels.addView(PhoneUi.gap(this@PhoneDirectoryActivity, 2))
             labels.addView(subtitle)
+            labels.addView(PhoneUi.gap(this@PhoneDirectoryActivity, 4))
+            labels.addView(qualityPill, LinearLayout.LayoutParams(-2, -2))
             row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
 
             val previewBtn = PhoneUi.icon(
@@ -540,13 +1111,13 @@ class PhoneDirectoryActivity : AppCompatActivity() {
                 }
             )
 
-            return Holder(row, badge, title, subtitle, previewBtn, addBtn)
+            return Holder(row, badge, title, subtitle, qualityPill, previewBtn, addBtn)
         }
 
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val station = items[position]
             val theme = AppearanceTheme.current(this@PhoneDirectoryActivity)
-            val added = catalogStore.hasStream(station.streamUrl)
+            val added = isInActiveTarget(station.streamUrl)
             val previewing = previewingStreamUrl == station.streamUrl
 
             holder.badge.text = monogram(station.name)
@@ -556,8 +1127,22 @@ class PhoneDirectoryActivity : AppCompatActivity() {
                 10
             )
             holder.title.text = station.name
-            holder.subtitle.text = station.subtitle.ifBlank {
-                getString(R.string.phone_directory_default_subtitle)
+            val locationText = station.locationAndGenre
+            val qualityText = station.qualityLabel
+            if (locationText.isNotBlank()) {
+                holder.subtitle.visibility = View.VISIBLE
+                holder.subtitle.text = locationText
+            } else if (qualityText.isBlank()) {
+                holder.subtitle.visibility = View.VISIBLE
+                holder.subtitle.text = getString(R.string.phone_directory_default_subtitle)
+            } else {
+                holder.subtitle.visibility = View.GONE
+            }
+            if (qualityText.isNotBlank()) {
+                holder.qualityPill.visibility = View.VISIBLE
+                holder.qualityPill.text = qualityText
+            } else {
+                holder.qualityPill.visibility = View.GONE
             }
 
             holder.previewBtn.setImageResource(
@@ -598,13 +1183,23 @@ class PhoneDirectoryActivity : AppCompatActivity() {
             val badge: TextView,
             val title: TextView,
             val subtitle: TextView,
+            val qualityPill: TextView,
             val previewBtn: ImageButton,
             val addBtn: Button
         ) : RecyclerView.ViewHolder(view)
     }
 
     companion object {
+        const val EXTRA_TARGET_SOURCE_ID = "target_source_id"
+
         private const val STATE_ACTIVE_FILTER = "active_filter"
+        private const val STATE_CODEC_FILTER = "codec_filter"
+        private const val STATE_SORT_ORDER = "sort_order"
+        private const val STATE_MIN_BITRATE = "min_bitrate"
+        private const val STATE_TARGET_SOURCE_ID = "target_source_id"
+        private const val STATE_DRAFT_PLAYLIST_NAME = "draft_playlist_name"
+        private const val STATE_SEARCH_QUERY = "search_query"
+        private const val STATE_SCROLL_POSITION = "scroll_position"
 
         private val BADGE_PALETTE = intArrayOf(
             0xFF3E667A.toInt(),

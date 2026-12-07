@@ -33,8 +33,18 @@ object DirectoryLookupClient {
     private const val MAX_RESPONSE_BYTES: Int = 1_048_576
 
     private val UNSUPPORTED_CODECS: Set<String> = setOf(
-        "WMA", "ASF", "RA", "REALAUDIO", "MMS", "MMSH"
+        "WMA", "ASF", "RA", "REALAUDIO", "MMS", "MMSH",
+        "H.264", "H.265", "HEVC", "VP8", "VP9", "AV1", "MPEG-4"
     )
+
+    private fun isUnsupportedCodec(codec: String): Boolean {
+        if (codec.isEmpty()) return false
+        return codec.split(',', ';', '/', ' ')
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .any { it in UNSUPPORTED_CODECS }
+    }
 
     enum class DirectoryFilter(
         val id: String,
@@ -50,6 +60,39 @@ object DirectoryLookupClient {
         CLASSICAL("classical", "Classical", tag = "classical"),
         AMBIENT("ambient", "Ambient", tag = "ambient"),
         ROCK("rock", "Rock", tag = "rock")
+    }
+
+    enum class CodecFilter(
+        val id: String,
+        val label: String,
+        val serverCodec: String? = null
+    ) {
+        ANY("any", "Any"),
+        MP3("mp3", "MP3", serverCodec = "MP3"),
+        AAC("aac", "AAC"),
+        FLAC("flac", "FLAC", serverCodec = "FLAC"),
+        OGG("ogg", "OGG", serverCodec = "OGG");
+
+        fun matches(stationCodec: String): Boolean {
+            if (this == ANY) return true
+            val normalized = stationCodec.trim().uppercase(Locale.US)
+            return when (this) {
+                ANY -> true
+                MP3 -> normalized == "MP3"
+                AAC -> normalized == "AAC" || normalized == "AAC+" || normalized.startsWith("AAC")
+                FLAC -> normalized == "FLAC"
+                OGG -> normalized == "OGG" || normalized == "OPUS" || normalized.startsWith("OGG")
+            }
+        }
+    }
+
+    enum class SortOrder(
+        val id: String,
+        val label: String,
+        val apiOrder: String
+    ) {
+        POPULAR("popular", "Popular", "votes"),
+        BITRATE("bitrate", "Highest bitrate", "bitrate")
     }
 
     data class DirectoryLogo(
@@ -79,6 +122,25 @@ object DirectoryLookupClient {
                     if (ch.isLowerCase()) ch.titlecase(Locale.US) else ch.toString()
                 }
                 .orEmpty()
+
+        val locationAndGenre: String
+            get() {
+                val parts = ArrayList<String>(2)
+                if (country.isNotBlank()) parts += country
+                if (primaryGenre.isNotBlank()) parts += primaryGenre
+                return parts.joinToString(" · ")
+            }
+
+        val qualityLabel: String
+            get() {
+                val cleanCodec = codec.trim().uppercase(Locale.US)
+                return when {
+                    cleanCodec.isNotEmpty() && bitrateKbps > 0 -> "$cleanCodec · ${bitrateKbps} kbps"
+                    cleanCodec.isNotEmpty() -> cleanCodec
+                    bitrateKbps > 0 -> "${bitrateKbps} kbps"
+                    else -> ""
+                }
+            }
 
         val subtitle: String
             get() {
@@ -126,6 +188,9 @@ object DirectoryLookupClient {
     suspend fun searchStations(
         query: String = "",
         filter: DirectoryFilter = DirectoryFilter.POPULAR,
+        codecFilter: CodecFilter = CodecFilter.ANY,
+        minBitrateKbps: Int = 0,
+        sortOrder: SortOrder = SortOrder.POPULAR,
         limit: Int = 40,
         timeoutMs: Int = 8_000
     ): StationSearchOutcome = withContext(Dispatchers.IO) {
@@ -133,10 +198,17 @@ object DirectoryLookupClient {
 
         val trimmedQuery = query.trim().take(80)
         val clampedLimit = limit.coerceIn(1, 100)
+        val fetchLimit = if (codecFilter != CodecFilter.ANY || minBitrateKbps > 0) {
+            maxOf(clampedLimit, 100)
+        } else {
+            clampedLimit
+        }
         val searchPath = buildStationSearchPath(
             query = trimmedQuery,
             filter = filter,
-            limit = clampedLimit
+            limit = fetchLimit,
+            codecFilter = codecFilter,
+            sortOrder = sortOrder
         )
         val endpoints = endpointSnapshot()
 
@@ -160,13 +232,36 @@ object DirectoryLookupClient {
             currentCoroutineContext().ensureActive()
 
             if (stations != null) {
-                if (stations.isEmpty() && trimmedQuery.isNotEmpty()) {
+                val filteredPrimary = filterAndSortStations(
+                    stations = stations,
+                    codecFilter = codecFilter,
+                    minBitrateKbps = minBitrateKbps,
+                    sortOrder = sortOrder,
+                    limit = clampedLimit
+                )
+                if (filteredPrimary.isEmpty() && trimmedQuery.isNotEmpty()) {
                     val fallbackPaths = buildList {
                         if (filter.tag == null) {
-                            add(buildTagFallbackSearchPath(trimmedQuery, filter, clampedLimit))
+                            add(
+                                buildTagFallbackSearchPath(
+                                    query = trimmedQuery,
+                                    filter = filter,
+                                    limit = fetchLimit,
+                                    codecFilter = codecFilter,
+                                    sortOrder = sortOrder
+                                )
+                            )
                         }
                         if (filter.countryCode == null) {
-                            add(buildCountryFallbackSearchPath(trimmedQuery, filter, clampedLimit))
+                            add(
+                                buildCountryFallbackSearchPath(
+                                    query = trimmedQuery,
+                                    filter = filter,
+                                    limit = fetchLimit,
+                                    codecFilter = codecFilter,
+                                    sortOrder = sortOrder
+                                )
+                            )
                         }
                     }
                     for (fallbackPath in fallbackPaths) {
@@ -184,16 +279,46 @@ object DirectoryLookupClient {
                         } catch (_: Exception) {
                             null
                         }
-                        if (!fallbackStations.isNullOrEmpty()) {
-                            return@withContext StationSearchOutcome.Success(fallbackStations)
+                        val filteredFallback = fallbackStations?.let {
+                            filterAndSortStations(
+                                stations = it,
+                                codecFilter = codecFilter,
+                                minBitrateKbps = minBitrateKbps,
+                                sortOrder = sortOrder,
+                                limit = clampedLimit
+                            )
+                        }
+                        if (!filteredFallback.isNullOrEmpty()) {
+                            return@withContext StationSearchOutcome.Success(filteredFallback)
                         }
                     }
                 }
-                return@withContext StationSearchOutcome.Success(stations)
+                return@withContext StationSearchOutcome.Success(filteredPrimary)
             }
         }
 
         StationSearchOutcome.Failure
+    }
+
+    internal fun filterAndSortStations(
+        stations: List<DirectoryStation>,
+        codecFilter: CodecFilter = CodecFilter.ANY,
+        minBitrateKbps: Int = 0,
+        sortOrder: SortOrder = SortOrder.POPULAR,
+        limit: Int = 40
+    ): List<DirectoryStation> {
+        val filtered = stations.filter { station ->
+            codecFilter.matches(station.codec) &&
+                (minBitrateKbps <= 0 || station.bitrateKbps >= minBitrateKbps)
+        }
+        val ordered = when (sortOrder) {
+            SortOrder.POPULAR -> filtered
+            SortOrder.BITRATE -> filtered.sortedWith(
+                compareByDescending<DirectoryStation> { it.bitrateKbps }
+                    .thenByDescending { it.votes }
+            )
+        }
+        return ordered.take(limit.coerceAtLeast(1))
     }
 
     internal fun parseStations(payload: String): List<DirectoryStation> {
@@ -216,17 +341,20 @@ object DirectoryLookupClient {
     internal fun buildStationSearchPath(
         query: String,
         filter: DirectoryFilter,
-        limit: Int
+        limit: Int,
+        codecFilter: CodecFilter = CodecFilter.ANY,
+        sortOrder: SortOrder = SortOrder.POPULAR
     ): String {
-        val parameters = ArrayList<Pair<String, String>>(7)
+        val parameters = ArrayList<Pair<String, String>>(8)
         if (query.isNotEmpty()) {
             parameters += "name" to query
         }
         filter.tag?.let { parameters += "tag" to it }
         filter.countryCode?.let { parameters += "countrycode" to it }
+        codecFilter.serverCodec?.let { parameters += "codec" to it }
         parameters += "limit" to limit.toString()
         parameters += "hidebroken" to "true"
-        parameters += "order" to "votes"
+        parameters += "order" to sortOrder.apiOrder
         parameters += "reverse" to "true"
 
         return parameters.joinToString(
@@ -240,14 +368,17 @@ object DirectoryLookupClient {
     internal fun buildTagFallbackSearchPath(
         query: String,
         filter: DirectoryFilter,
-        limit: Int
+        limit: Int,
+        codecFilter: CodecFilter = CodecFilter.ANY,
+        sortOrder: SortOrder = SortOrder.POPULAR
     ): String {
-        val parameters = ArrayList<Pair<String, String>>(6)
+        val parameters = ArrayList<Pair<String, String>>(7)
         parameters += "tag" to query.lowercase(Locale.US)
         filter.countryCode?.let { parameters += "countrycode" to it }
+        codecFilter.serverCodec?.let { parameters += "codec" to it }
         parameters += "limit" to limit.toString()
         parameters += "hidebroken" to "true"
-        parameters += "order" to "votes"
+        parameters += "order" to sortOrder.apiOrder
         parameters += "reverse" to "true"
         return parameters.joinToString(
             separator = "&",
@@ -260,14 +391,17 @@ object DirectoryLookupClient {
     internal fun buildCountryFallbackSearchPath(
         query: String,
         filter: DirectoryFilter,
-        limit: Int
+        limit: Int,
+        codecFilter: CodecFilter = CodecFilter.ANY,
+        sortOrder: SortOrder = SortOrder.POPULAR
     ): String {
-        val parameters = ArrayList<Pair<String, String>>(6)
+        val parameters = ArrayList<Pair<String, String>>(7)
         parameters += "country" to query
         filter.tag?.let { parameters += "tag" to it }
+        codecFilter.serverCodec?.let { parameters += "codec" to it }
         parameters += "limit" to limit.toString()
         parameters += "hidebroken" to "true"
-        parameters += "order" to "votes"
+        parameters += "order" to sortOrder.apiOrder
         parameters += "reverse" to "true"
         return parameters.joinToString(
             separator = "&",
@@ -294,7 +428,7 @@ object DirectoryLookupClient {
         val streamUrl = httpUrlOrNull(rawStream) ?: return null
 
         val codec = record.optString("codec").trim().uppercase(Locale.US)
-        if (codec in UNSUPPORTED_CODECS) {
+        if (isUnsupportedCodec(codec)) {
             return null
         }
 

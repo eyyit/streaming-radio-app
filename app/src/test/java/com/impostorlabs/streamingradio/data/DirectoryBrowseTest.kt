@@ -65,6 +65,13 @@ class DirectoryBrowseTest {
                 "url": "rtmp://stream.example/live",
                 "codec": "AAC",
                 "bitrate": 128
+              },
+              {
+                "stationuuid": "u6",
+                "name": "Video TV Stream",
+                "url_resolved": "https://stream.example/tv.m3u8",
+                "codec": "AAC,H.264",
+                "bitrate": 6324
               }
             ]
         """.trimIndent()
@@ -76,12 +83,16 @@ class DirectoryBrowseTest {
         assertEquals("Harbor Jazz 91.5", first.name)
         assertEquals("https://stream.example/jazz", first.streamUrl)
         assertEquals("Jazz", first.primaryGenre)
+        assertEquals("United States · Jazz", first.locationAndGenre)
+        assertEquals("AAC · 128 kbps", first.qualityLabel)
         assertEquals("United States · Jazz · AAC 128k", first.subtitle)
         assertEquals("https://img.example/hj.png", first.faviconUrl)
 
         val second = parsed[1]
         assertEquals("Fallback URL Station", second.name)
         assertEquals("https://stream.example/indie", second.streamUrl)
+        assertEquals("United Kingdom · Indie", second.locationAndGenre)
+        assertEquals("MP3 · 192 kbps", second.qualityLabel)
         assertEquals("United Kingdom · Indie · MP3 192k", second.subtitle)
         assertEquals(null, second.faviconUrl)
     }
@@ -230,5 +241,65 @@ class DirectoryBrowseTest {
         assertTrue(reloaded.removeDirectoryStation(indie.streamUrl))
         assertTrue(reloaded.all().isEmpty())
         assertTrue(reloaded.playlists().isEmpty())
+    }
+
+    @Test fun filterAndSortByCodecBitrateAndOrder() {
+        val stations = listOf(
+            DirectoryLookupClient.DirectoryStation("1", "Low MP3", "https://s/1", "US", "classical", "MP3", 64, null, 500),
+            DirectoryLookupClient.DirectoryStation("2", "High AAC+", "https://s/2", "US", "classical", "AAC+", 256, null, 100),
+            DirectoryLookupClient.DirectoryStation("3", "Mid AAC", "https://s/3", "UK", "classical", "AAC", 192, null, 300),
+            DirectoryLookupClient.DirectoryStation("4", "FLAC Stream", "https://s/4", "FR", "classical", "FLAC", 850, null, 50)
+        )
+
+        val aac192 = DirectoryLookupClient.filterAndSortStations(
+            stations = stations,
+            codecFilter = DirectoryLookupClient.CodecFilter.AAC,
+            minBitrateKbps = 192,
+            sortOrder = DirectoryLookupClient.SortOrder.BITRATE
+        )
+        assertEquals(listOf("High AAC+", "Mid AAC"), aac192.map { it.name })
+
+        val bitratePath = DirectoryLookupClient.buildStationSearchPath(
+            query = "classical",
+            filter = DirectoryLookupClient.DirectoryFilter.CLASSICAL,
+            limit = 100,
+            codecFilter = DirectoryLookupClient.CodecFilter.FLAC,
+            sortOrder = DirectoryLookupClient.SortOrder.BITRATE
+        )
+        assertTrue(bitratePath.contains("codec=FLAC"))
+        assertTrue(bitratePath.contains("order=bitrate"))
+    }
+
+    @Test fun customPlaylistsFromDirectoryAreIndependent() {
+        val repo = fresh()
+        val classical1 = DirectoryLookupClient.DirectoryStation(
+            "c1", "WQXR", "https://stream.example/wqxr", "US", "classical", "MP3", 128, null, 200
+        )
+        val classical2 = DirectoryLookupClient.DirectoryStation(
+            "c2", "Classic FM", "https://stream.example/cfm", "UK", "classical", "AAC", 192, null, 180
+        )
+        val jazz1 = DirectoryLookupClient.DirectoryStation(
+            "j1", "Jazz FM", "https://stream.example/jfm", "UK", "jazz", "MP3", 192, null, 150
+        )
+
+        val classicalSource = repo.addDirectoryStationToPlaylist(classical1, newPlaylistName = "Classical")
+        assertEquals("Classical", classicalSource.name)
+        assertTrue(classicalSource.isLocal)
+        assertFalse(classicalSource.isDirectory)
+
+        val updatedClassical = repo.addDirectoryStationToPlaylist(classical2, targetSourceId = classicalSource.id)
+        assertEquals(classicalSource.id, updatedClassical.id)
+        assertEquals(2, repo.sourceStations(classicalSource.id).size)
+
+        val dirSource = repo.addDirectoryStation(jazz1)
+        assertEquals(PlaylistLibrary.DIRECTORY_COLLECTION_ID, dirSource.id)
+        assertEquals(2, repo.playlists().size)
+        assertTrue(repo.hasStreamInSource(classicalSource.id, classical1.streamUrl))
+        assertFalse(repo.hasStreamInSource(dirSource.id, classical1.streamUrl))
+
+        assertTrue(repo.removeDirectoryStationFromPlaylist(classical1.streamUrl, classicalSource.id))
+        assertEquals(1, repo.sourceStations(classicalSource.id).size)
+        assertTrue(repo.removeDirectoryStationFromPlaylist(classical2.streamUrl, classicalSource.id))
+        assertEquals(1, repo.playlists().size)
     }
 }
