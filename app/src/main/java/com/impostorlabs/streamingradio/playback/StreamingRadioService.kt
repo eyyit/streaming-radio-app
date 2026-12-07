@@ -711,29 +711,76 @@ class StreamingRadioService : MediaLibraryService() {
             ) { it.channelId }
             val ids = members.map { it.channelId }
 
-            val previousId: String?
-            val nextId: String?
             if (ids.size <= 1) {
-                previousId = null
-                nextId = null
+                reconcilePreviousNeighbor(player, null, parent, tree)
+                reconcileNextNeighbor(player, null, parent, tree)
             } else if (isShuffleMode()) {
-                previousId = traversal.peekPrevious(ids.toSet(), selected.channelId)
+                val previousId = traversal.peekPrevious(ids.toSet(), selected.channelId)
                     ?.takeUnless { it == selected.channelId }
-                nextId = traversal.peekNext(ids, selected.channelId)
+                val nextId = traversal.peekNext(ids, selected.channelId)
                     ?.takeUnless { it == selected.channelId }
+                val previousStation = members.firstOrNull { it.channelId == previousId }
+                val nextStation = members.firstOrNull { it.channelId == nextId }
+                reconcilePreviousNeighbor(player, previousStation, parent, tree)
+                reconcileNextNeighbor(player, nextStation, parent, tree)
             } else {
-                previousId = orderedNeighbor(ids, selected.channelId, -1)
-                nextId = orderedNeighbor(ids, selected.channelId, 1)
+                val selectedIndex = members.indexOfFirst { it.channelId == selected.channelId }
+                if (selectedIndex >= 0) {
+                    reconcileOrderedQueue(
+                        player = player,
+                        leading = members.take(selectedIndex),
+                        trailing = members.drop(selectedIndex + 1),
+                        parent = parent,
+                        tree = tree
+                    )
+                }
             }
-
-            val previousStation = members.firstOrNull { it.channelId == previousId }
-            val nextStation = members.firstOrNull { it.channelId == nextId }
-
-            reconcilePreviousNeighbor(player, previousStation, parent, tree)
-            reconcileNextNeighbor(player, nextStation, parent, tree)
             saveStationTraversal()
         } finally {
             editingNeighbors = false
+        }
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun reconcileOrderedQueue(
+        player: ExoPlayer,
+        leading: List<RadioStation>,
+        trailing: List<RadioStation>,
+        parent: String,
+        tree: BrowseTreeResolver
+    ) {
+        val currentIndex = player.currentMediaItemIndex
+        if (currentIndex == C.INDEX_UNSET) return
+
+        val leadingUnchanged = currentIndex == leading.size &&
+            leading.indices.all { i ->
+                RadioStation.parseChannelId(player.getMediaItemAt(i).mediaId) == leading[i].channelId
+            }
+        if (!leadingUnchanged) {
+            if (currentIndex > 0) {
+                player.removeMediaItems(0, currentIndex)
+            }
+            if (leading.isNotEmpty()) {
+                player.addMediaItems(0, leading.map { tree.stationItem(it, parent) })
+            }
+        }
+
+        val updatedIndex = player.currentMediaItemIndex
+        if (updatedIndex == C.INDEX_UNSET) return
+        val firstFollowing = updatedIndex + 1
+        val followingCount = player.mediaItemCount - firstFollowing
+        val trailingUnchanged = followingCount == trailing.size &&
+            trailing.indices.all { i ->
+                RadioStation.parseChannelId(player.getMediaItemAt(firstFollowing + i).mediaId) ==
+                    trailing[i].channelId
+            }
+        if (!trailingUnchanged) {
+            if (followingCount > 0) {
+                player.removeMediaItems(firstFollowing, player.mediaItemCount)
+            }
+            if (trailing.isNotEmpty()) {
+                player.addMediaItems(firstFollowing, trailing.map { tree.stationItem(it, parent) })
+            }
         }
     }
 

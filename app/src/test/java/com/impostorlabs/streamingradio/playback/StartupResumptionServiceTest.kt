@@ -404,10 +404,9 @@ class StartupResumptionServiceTest {
             service.refreshQueueAroundCurrent()
             assertSame(current, player.currentMediaItem)
             assertEquals(1234L, player.currentPosition)
-            assertEquals(1, player.currentMediaItemIndex)
+            assertEquals(0, player.currentMediaItemIndex)
             assertEquals(
                 listOf(
-                    stations.last().channelId,
                     stations.first().channelId,
                     stations.last().channelId
                 ),

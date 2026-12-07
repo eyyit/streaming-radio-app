@@ -24,6 +24,7 @@ import androidx.media3.common.util.UnstableApi
 import com.impostorlabs.streamingradio.BuildConfig
 import com.impostorlabs.streamingradio.data.AppPreferences
 import com.impostorlabs.streamingradio.data.PlaylistM3uCodec
+import com.impostorlabs.streamingradio.data.QueuePlayMode
 import com.impostorlabs.streamingradio.data.RadioStation
 import java.util.Locale
 
@@ -269,8 +270,11 @@ class SessionMetadataComposer(
             station.title
         }
 
-        val playModeLabel = if (BuildConfig.IS_AUTOMOTIVE) {
-            prefs.playMode.effective(prefs.mostListenedModeEnabled).label
+        val effectivePlayMode = prefs.playMode.effective(prefs.mostListenedModeEnabled)
+        val playModeLabel = if (
+            BuildConfig.IS_AUTOMOTIVE && effectivePlayMode != QueuePlayMode.SAVED_ORDER
+        ) {
+            effectivePlayMode.label
         } else {
             ""
         }
