@@ -462,9 +462,9 @@ listed above.
 
 ## External services and Cast CAF CDN
 
-Optional network integrations include radio-browser.info for station-logo
-discovery and MusicBrainz/Cover Art Archive for recording information and cover
-art. When configured, playlist transfer uses Firebase Authentication, Hosting,
+Optional network integrations include radio-browser.info (CC0 public directory) for
+on-demand station browsing and station-logo discovery, and MusicBrainz/Cover Art Archive
+for recording information and cover art. When configured, playlist transfer uses Firebase Authentication, Hosting,
 and Realtime Database through HTTPS interfaces. These HTTPS integrations do not
 themselves establish that the corresponding Firebase Android SDKs or the
 services' server software are bundled in the application. The phone runtime

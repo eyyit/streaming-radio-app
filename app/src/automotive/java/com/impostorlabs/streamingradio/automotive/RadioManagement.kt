@@ -20,10 +20,12 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
+import android.view.inputmethod.EditorInfo
 import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -32,6 +34,7 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import java.util.Locale
 import androidx.core.view.AccessibilityDelegateCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
@@ -45,6 +48,10 @@ import com.impostorlabs.streamingradio.BuildConfig
 import com.impostorlabs.streamingradio.R
 import com.impostorlabs.streamingradio.data.AppPreferences
 import com.impostorlabs.streamingradio.data.AppearanceTheme
+import com.impostorlabs.streamingradio.data.DirectoryLookupClient
+import com.impostorlabs.streamingradio.data.DirectoryLookupClient.DirectoryFilter
+import com.impostorlabs.streamingradio.data.DirectoryLookupClient.DirectoryStation
+import com.impostorlabs.streamingradio.data.DirectoryLookupClient.StationSearchOutcome
 import com.impostorlabs.streamingradio.data.PlaylistLibrary
 import com.impostorlabs.streamingradio.data.PlaylistNames
 import com.impostorlabs.streamingradio.data.QueuePlayMode
@@ -761,14 +768,32 @@ class RadioManagement(
         fun renderOverview() {
             overviewDialog?.dismiss()
             overviewDialog = showScreen("Manage playlists") { body, _ ->
-                body.addView(
-                    button("+ Add playlist", true) {
+                val topActions = LinearLayout(activity)
+                topActions.addView(
+                    button("Browse directory", true) {
+                        browseDirectory {
+                            renderOverview()
+                            changed()
+                        }
+                    },
+                    LinearLayout.LayoutParams(0, dp(actionHeightDp()), 1f).apply {
+                        marginEnd = dp(6)
+                    }
+                )
+                topActions.addView(
+                    button("+ Add playlist", false) {
                         editPlaylist(null) {
                             renderOverview()
                             changed()
                         }
                     },
-                    LinearLayout.LayoutParams(-2, dp(actionHeightDp())).apply {
+                    LinearLayout.LayoutParams(0, dp(actionHeightDp()), 1f).apply {
+                        marginStart = dp(6)
+                    }
+                )
+                body.addView(
+                    topActions,
+                    LinearLayout.LayoutParams(-1, -2).apply {
                         topMargin = dp(8)
                         bottomMargin = dp(12)
                     }
@@ -784,7 +809,11 @@ class RadioManagement(
                 val savedSources = catalog.playlists()
                 if (savedSources.isEmpty()) {
                     body.addView(
-                        text("No playlists yet. Add an M3U URL to load stations.", 18f, mutedColor)
+                        text(
+                            "No playlists yet. Browse the public directory or add an M3U URL to load stations.",
+                            18f,
+                            mutedColor
+                        )
                     )
                 }
                 savedSources.forEach { source ->
@@ -803,7 +832,11 @@ class RadioManagement(
                         },
                         LinearLayout.LayoutParams(-1, -2)
                     )
-                    val storageCaption = if (source.isLocal) " · Saved on device" else ""
+                    val storageCaption = when {
+                        source.isDirectory -> " · Added from radio-browser.info"
+                        source.isLocal -> " · Saved on device"
+                        else -> ""
+                    }
                     details.addView(
                         text(
                             "${catalog.sourceStations(source.id).size} stations$storageCaption",
@@ -855,6 +888,298 @@ class RadioManagement(
         }
 
         renderOverview()
+    }
+
+    fun browseDirectory(onChanged: () -> Unit) {
+        val quickFilters = listOf(
+            DirectoryFilter.POPULAR,
+            DirectoryFilter.JAZZ,
+            DirectoryFilter.INDIE,
+            DirectoryFilter.NEWS,
+            DirectoryFilter.CLASSICAL,
+            DirectoryFilter.ROCK
+        )
+        var activeFilter = DirectoryFilter.POPULAR
+        var searchExpanded = false
+        var activeQuery = ""
+        var activeSearchJob: Job? = null
+
+        showScreen("Browse directory") { body, dialog ->
+            val chipRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val chipScroll = HorizontalScrollView(activity).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(chipRow)
+            }
+            body.addView(
+                chipScroll,
+                LinearLayout.LayoutParams(-1, -2).apply {
+                    topMargin = dp(8)
+                    bottomMargin = dp(12)
+                }
+            )
+
+            val searchRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                visibility = View.GONE
+            }
+            val searchField = EditText(activity).apply {
+                hint = "Search stations, genre, or country"
+                setTextColor(AutomotiveDesign.TEXT)
+                setHintTextColor(mutedColor)
+                textSize = if (usesNativeManagementScale) {
+                    AutomotiveDesign.LARGE_MANAGEMENT_ACTION_SP
+                } else {
+                    18f
+                }
+                isSingleLine = true
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_FILTER
+                imeOptions = EditorInfo.IME_ACTION_SEARCH
+                minHeight = dp(actionHeightDp())
+                setPadding(dp(16), dp(8), dp(16), dp(8))
+                background = GradientDrawable().apply {
+                    setColor(AutomotiveDesign.FIELD)
+                    cornerRadius = dp(16).toFloat()
+                    setStroke(dp(1), AutomotiveDesign.BORDER)
+                }
+            }
+            searchRow.addView(
+                searchField,
+                LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    marginEnd = dp(8)
+                }
+            )
+            lateinit var triggerSearch: () -> Unit
+            searchRow.addView(
+                button("Go", accent = true) {
+                    activeQuery = searchField.text?.toString().orEmpty().trim()
+                    triggerSearch()
+                },
+                LinearLayout.LayoutParams(-2, dp(actionHeightDp()))
+            )
+            searchField.setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                    activeQuery = searchField.text?.toString().orEmpty().trim()
+                    triggerSearch()
+                    true
+                } else {
+                    false
+                }
+            }
+            body.addView(
+                searchRow,
+                LinearLayout.LayoutParams(-1, -2).apply {
+                    bottomMargin = dp(12)
+                }
+            )
+
+            val resultsContainer = column()
+            body.addView(resultsContainer, LinearLayout.LayoutParams(-1, -2))
+
+            body.addView(
+                text(
+                    "Available while parked · Public directory via radio-browser.info (CC0)",
+                    if (usesNativeManagementScale) 20f else 15f,
+                    mutedColor
+                ).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                },
+                LinearLayout.LayoutParams(-1, -2).apply {
+                    topMargin = dp(16)
+                }
+            )
+
+            fun monogram(name: String): String {
+                val words = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                if (words.isEmpty()) return "SR"
+                if (words.size == 1) return words[0].take(2).uppercase(Locale.US)
+                return "${words[0].first()}${words[1].first()}".uppercase(Locale.US)
+            }
+
+            val badgePalette = intArrayOf(
+                0xFF3E667A.toInt(),
+                0xFF9E683B.toInt(),
+                0xFF4F6F6E.toInt(),
+                0xFF3E694C.toInt(),
+                0xFF6B5374.toInt(),
+                0xFF7A4B56.toInt()
+            )
+
+            fun renderResults(stations: List<DirectoryStation>) {
+                resultsContainer.removeAllViews()
+                if (stations.isEmpty()) {
+                    resultsContainer.addView(
+                        text("No matching stations found. Try another filter.", 20f, mutedColor)
+                    )
+                    return
+                }
+                val tileSizeDp = if (usesNativeManagementScale) 112 else 64
+                val rowMinHeightDp = if (usesNativeManagementScale) 128 else 84
+                stations.forEach { station ->
+                    val row = LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        minimumHeight = dp(rowMinHeightDp)
+                        background = rounded(AutomotiveDesign.SURFACE, 18)
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
+                    }
+                    val colorIndex = (station.name.hashCode() and 0x7fffffff) % badgePalette.size
+                    val badge = TextView(activity).apply {
+                        text = monogram(station.name)
+                        textSize = if (usesNativeManagementScale) 32f else 20f
+                        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                        setTextColor(AutomotiveDesign.TEXT)
+                        gravity = Gravity.CENTER
+                        background = rounded(badgePalette[colorIndex], 16)
+                    }
+                    row.addView(badge, LinearLayout.LayoutParams(dp(tileSizeDp), dp(tileSizeDp)))
+
+                    val labels = column().apply {
+                        setPadding(dp(16), 0, dp(12), 0)
+                    }
+                    labels.addView(
+                        managementText(station.name, 28f, 20f).apply {
+                            setTypeface(null, Typeface.BOLD)
+                            setSingleLine()
+                            ellipsize = TextUtils.TruncateAt.END
+                        }
+                    )
+                    labels.addView(
+                        managementText(
+                            station.subtitle.ifBlank { "Internet radio" },
+                            20f,
+                            15f,
+                            mutedColor
+                        ).apply {
+                            setSingleLine()
+                            ellipsize = TextUtils.TruncateAt.END
+                        }
+                    )
+                    row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
+
+                    val isAdded = catalog.hasStream(station.streamUrl)
+                    val actionBtn = button(
+                        if (isAdded) "Added ✓" else "+ Add",
+                        accent = false
+                    ) {
+                        launchFor(dialog) {
+                            if (catalog.hasStream(station.streamUrl)) {
+                                catalog.removeDirectoryStation(station.streamUrl)
+                            } else {
+                                catalog.addDirectoryStationAsync(station)
+                            }
+                            onChanged()
+                            renderResults(stations)
+                        }
+                    }.apply {
+                        if (isAdded) {
+                            setTextColor(accentColor)
+                            background = GradientDrawable().apply {
+                                setColor(AutomotiveDesign.FIELD)
+                                cornerRadius = dp(18).toFloat()
+                                setStroke(dp(2), accentColor)
+                            }
+                        }
+                    }
+                    row.addView(actionBtn, LinearLayout.LayoutParams(-2, dp(actionHeightDp())))
+
+                    resultsContainer.addView(
+                        row,
+                        LinearLayout.LayoutParams(-1, -2).apply {
+                            bottomMargin = dp(12)
+                        }
+                    )
+                }
+            }
+
+            fun renderChips() {
+                chipRow.removeAllViews()
+                quickFilters.forEachIndexed { index, filter ->
+                    val selected = filter == activeFilter
+                    val chip = button(filter.label, accent = selected) {
+                        if (activeFilter != filter) {
+                            activeFilter = filter
+                            renderChips()
+                            triggerSearch()
+                        }
+                    }
+                    chipRow.addView(
+                        chip,
+                        LinearLayout.LayoutParams(-2, dp(actionHeightDp())).apply {
+                            if (index > 0) marginStart = dp(10)
+                        }
+                    )
+                }
+                val searchToggle = button("Search", accent = searchExpanded) {
+                    searchExpanded = !searchExpanded
+                    searchRow.visibility = if (searchExpanded) View.VISIBLE else View.GONE
+                    renderChips()
+                    if (searchExpanded) {
+                        searchField.requestFocus()
+                    }
+                }
+                chipRow.addView(
+                    searchToggle,
+                    LinearLayout.LayoutParams(-2, dp(actionHeightDp())).apply {
+                        marginStart = dp(10)
+                    }
+                )
+            }
+
+            triggerSearch = {
+                activeSearchJob?.cancel()
+                resultsContainer.removeAllViews()
+                resultsContainer.addView(
+                    text("Loading stations…", if (usesNativeManagementScale) 24f else 18f, mutedColor)
+                )
+                val querySnapshot = activeQuery
+                val filterSnapshot = activeFilter
+                val job = scope.launch {
+                    val outcome = try {
+                        DirectoryLookupClient.searchStations(
+                            query = querySnapshot,
+                            filter = filterSnapshot,
+                            limit = 30
+                        )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    }
+                    when (outcome) {
+                        is StationSearchOutcome.Success -> renderResults(outcome.stations)
+                        StationSearchOutcome.Failure -> {
+                            resultsContainer.removeAllViews()
+                            resultsContainer.addView(
+                                text("Could not reach the radio directory right now.", 20f, mutedColor)
+                            )
+                            resultsContainer.addView(
+                                button("Retry", accent = false) { triggerSearch() },
+                                LinearLayout.LayoutParams(-2, dp(actionHeightDp())).apply {
+                                    topMargin = dp(12)
+                                }
+                            )
+                        }
+                    }
+                }
+                activeSearchJob = job
+                synchronized(workByDialog) {
+                    workByDialog.getOrPut(dialog) { mutableListOf() }.add(job)
+                }
+                job.invokeOnCompletion {
+                    synchronized(workByDialog) {
+                        workByDialog[dialog]?.let { jobs ->
+                            jobs.remove(job)
+                            if (jobs.isEmpty()) workByDialog.remove(dialog)
+                        }
+                    }
+                }
+            }
+
+            renderChips()
+            triggerSearch()
+        }
     }
 
     private fun openSource(id: String, onChanged: () -> Unit) {

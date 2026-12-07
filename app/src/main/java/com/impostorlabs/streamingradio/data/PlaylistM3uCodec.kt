@@ -23,6 +23,41 @@ object PlaylistM3uCodec {
         return assembler.stations()
     }
 
+    fun format(stations: List<RadioStation>): String {
+        val output = StringBuilder("#EXTM3U\n")
+        for (station in stations) {
+            val safeTitle = sanitizeHeaderValue(station.title, CatalogLimits.MAX_NAME)
+                .ifEmpty { "Station" }
+            val safeGroup = sanitizeAttributeValue(station.category, CatalogLimits.MAX_GROUP)
+            val safeLogo = station.artworkLink?.let { httpUrlOrNull(it) }.orEmpty()
+            output.append("#EXTINF:-1")
+            if (safeLogo.isNotEmpty()) {
+                output.append(" tvg-logo=\"").append(escapeAttribute(safeLogo)).append('"')
+            }
+            if (safeGroup.isNotEmpty()) {
+                output.append(" group-title=\"").append(escapeAttribute(safeGroup)).append('"')
+            }
+            output.append(',').append(safeTitle).append('\n')
+            output.append(station.streamUri.trim()).append('\n')
+        }
+        return output.toString()
+    }
+
+    private fun sanitizeHeaderValue(raw: String, maxLen: Int): String =
+        raw.replace('\r', ' ')
+            .replace('\n', ' ')
+            .trim()
+            .take(maxLen)
+
+    private fun sanitizeAttributeValue(raw: String, maxLen: Int): String =
+        sanitizeHeaderValue(raw, maxLen).replace('"', '\'')
+
+    private fun escapeAttribute(raw: String): String =
+        raw.replace('\r', ' ')
+            .replace('\n', ' ')
+            .replace('"', '\'')
+            .trim()
+
     private sealed class PlaylistLine {
         object Ignored : PlaylistLine()
         data class Section(val text: String) : PlaylistLine()

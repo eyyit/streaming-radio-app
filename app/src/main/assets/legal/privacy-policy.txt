@@ -1,5 +1,5 @@
 Streaming Radio privacy policy
-Updated 1 December 2026. Publisher brand: Impostor Labs.
+Updated 6 December 2026. Publisher brand: Impostor Labs.
 Contact: impostor.labs@gmail.com
 
 This policy describes Streaming Radio for Android and Android Automotive OS.
@@ -21,7 +21,8 @@ Online artwork is enabled by default unless a saved preference turns it off.
 When enabled, station-name queries go to Radio Browser and artist/title queries
 may go to MusicBrainz, Cover Art Archive, and Deezer/image hosts. Each recipient sees
 your request and IP address and applies its own privacy policy. User-entered
-image search terms are sent to the station directory. Cached images are local.
+image search terms and optional public station-directory searches ("Browse directory")
+are sent to Radio Browser (CC0 public directory). Cached images are local.
 The local debug prototype may also use Apple/iTunes Search; that integration
 is disabled in the public candidate pending its promotional-content terms.
 

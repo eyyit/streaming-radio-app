@@ -29,5 +29,7 @@
             android:windowSoftInputMode="adjustResize" />
         <activity android:name=".phone.PhonePlaylistActivity" android:exported="false" />
         <activity android:name=".phone.PhonePlaylistCatalogActivity" android:exported="false" />
+        <activity android:name=".phone.PhoneDirectoryActivity" android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
     </application>
 </manifest>

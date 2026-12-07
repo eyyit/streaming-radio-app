@@ -311,6 +311,101 @@ class StationCatalog internal constructor(
         saveLocalPlaylistLocked(name, body)
     }
 
+    fun hasStream(streamUri: String): Boolean {
+        val normalized = httpUrlOrNull(streamUri) ?: streamUri.trim()
+        if (normalized.isEmpty()) return false
+        return all().any { it.streamUri.equals(normalized, ignoreCase = false) }
+    }
+
+    fun addDirectoryStation(
+        station: DirectoryLookupClient.DirectoryStation
+    ): PlaylistSource = synchronized(mutationLock) {
+        addDirectoryStationLocked(station)
+    }
+
+    suspend fun addDirectoryStationAsync(
+        station: DirectoryLookupClient.DirectoryStation
+    ): PlaylistSource = persist {
+        addDirectoryStationLocked(station)
+    }
+
+    fun removeDirectoryStation(streamUri: String): Boolean =
+        synchronized(mutationLock) {
+            removeDirectoryStationLocked(streamUri)
+        }
+
+    suspend fun removeDirectoryStationAsync(streamUri: String): Boolean = persist {
+        removeDirectoryStationLocked(streamUri)
+    }
+
+    private fun addDirectoryStationLocked(
+        entry: DirectoryLookupClient.DirectoryStation
+    ): PlaylistSource {
+        val previous = state
+        val address = PlaylistLibrary.DIRECTORY_COLLECTION_URL
+        val existingSource = previous.sources.firstOrNull { it.url == address }
+        val existingStations = existingSource
+            ?.let { previous.contents[it.url].orEmpty() }
+            .orEmpty()
+
+        val radioStation = entry.toRadioStation()
+        val updatedStations = if (existingStations.any { it.streamUri == radioStation.streamUri }) {
+            existingStations
+        } else {
+            existingStations + radioStation
+        }
+
+        val body = PlaylistM3uCodec.format(updatedStations)
+        val parsed = parseBody(body, address)
+        val targetSource = existingSource?.copy(stationCount = parsed.size)
+            ?: PlaylistSource(
+                id = PlaylistLibrary.DIRECTORY_COLLECTION_ID,
+                url = address,
+                name = PlaylistLibrary.DIRECTORY_COLLECTION_NAME,
+                stationCount = parsed.size
+            )
+
+        val installed = installLocked(
+            source = targetSource,
+            downloaded = Download(body, parsed),
+            replacingId = existingSource?.id
+        )
+
+        // If the station was previously hidden or removed, restore its visibility.
+        val current = state
+        val remainingExclusions = current.exclusions.filterNot {
+            it.station.streamUri == radioStation.streamUri
+        }
+        if (remainingExclusions.size != current.exclusions.size) {
+            publishLocked(current.copy(exclusions = remainingExclusions))
+        }
+        return installed
+    }
+
+    private fun removeDirectoryStationLocked(streamUri: String): Boolean {
+        val normalized = httpUrlOrNull(streamUri) ?: streamUri.trim()
+        val previous = state
+        val address = PlaylistLibrary.DIRECTORY_COLLECTION_URL
+        val existingSource = previous.sources.firstOrNull { it.url == address }
+            ?: return false
+        val existingStations = previous.contents[address].orEmpty()
+        val remaining = existingStations.filterNot { it.streamUri == normalized }
+        if (remaining.size == existingStations.size) {
+            return false
+        }
+        if (remaining.isEmpty()) {
+            return removePlaylist(existingSource.id)
+        }
+        val body = PlaylistM3uCodec.format(remaining)
+        val parsed = parseBody(body, address)
+        installLocked(
+            source = existingSource.copy(stationCount = parsed.size),
+            downloaded = Download(body, parsed),
+            replacingId = existingSource.id
+        )
+        return true
+    }
+
     fun renameLocalPlaylist(name: String, sourceId: String): Boolean =
         synchronized(mutationLock) {
             val previous = state

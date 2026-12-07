@@ -397,9 +397,9 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
         )
         card.addView(PhoneUi.gap(this, 24))
 
-        val addButton = Button(this).apply {
-            tag = "phone_empty_add_playlist_btn"
-            text = getString(LibraryResources.string.phone_empty_add_playlist)
+        val browseButton = Button(this).apply {
+            tag = "phone_empty_browse_directory_btn"
+            text = getString(LibraryResources.string.phone_empty_browse_directory)
             textSize = 16f
             isAllCaps = false
             includeFontPadding = false
@@ -411,6 +411,30 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
             background = RippleDrawable(
                 ColorStateList.valueOf(0x28FFFFFF),
                 PhoneUi.shape(this@PhoneLibraryActivity, accent, 26),
+                null
+            )
+            setPadding(dp(28), dp(12), dp(28), dp(12))
+            setOnClickListener {
+                startActivity(Intent(this@PhoneLibraryActivity, PhoneDirectoryActivity::class.java))
+            }
+        }
+        card.addView(browseButton, LinearLayout.LayoutParams(-1, -2))
+
+        card.addView(PhoneUi.gap(this, 10))
+        val addButton = Button(this).apply {
+            tag = "phone_empty_add_playlist_btn"
+            text = getString(LibraryResources.string.phone_empty_add_playlist)
+            textSize = 16f
+            isAllCaps = false
+            includeFontPadding = false
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(PhoneUi.TEXT)
+            minHeight = dp(52)
+            minimumHeight = dp(52)
+            backgroundTintList = null
+            background = RippleDrawable(
+                ColorStateList.valueOf(0x28FFFFFF),
+                PhoneUi.shape(this@PhoneLibraryActivity, PhoneUi.CONTROL, 26),
                 null
             )
             setPadding(dp(28), dp(12), dp(28), dp(12))

@@ -19,7 +19,9 @@ package com.impostorlabs.streamingradio.data
 import com.impostorlabs.streamingradio.net.SafeHttp
 import com.impostorlabs.streamingradio.playback.ArtworkWorkScheduler
 import java.net.URLEncoder
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -30,6 +32,26 @@ object DirectoryLookupClient {
     private const val MAX_ENDPOINT_ATTEMPTS: Int = 3
     private const val MAX_RESPONSE_BYTES: Int = 1_048_576
 
+    private val UNSUPPORTED_CODECS: Set<String> = setOf(
+        "WMA", "ASF", "RA", "REALAUDIO", "MMS", "MMSH"
+    )
+
+    enum class DirectoryFilter(
+        val id: String,
+        val label: String,
+        val tag: String? = null,
+        val countryCode: String? = null
+    ) {
+        POPULAR("popular", "Popular"),
+        US("us", "US", countryCode = "US"),
+        JAZZ("jazz", "Jazz", tag = "jazz"),
+        INDIE("indie", "Indie", tag = "indie"),
+        NEWS("news", "News", tag = "news"),
+        CLASSICAL("classical", "Classical", tag = "classical"),
+        AMBIENT("ambient", "Ambient", tag = "ambient"),
+        ROCK("rock", "Rock", tag = "rock")
+    }
+
     data class DirectoryLogo(
         val url: String,
         val name: String,
@@ -37,12 +59,273 @@ object DirectoryLookupClient {
         val votes: Int
     )
 
+    data class DirectoryStation(
+        val stationUuid: String,
+        val name: String,
+        val streamUrl: String,
+        val country: String,
+        val tags: String,
+        val codec: String,
+        val bitrateKbps: Int,
+        val faviconUrl: String?,
+        val votes: Int
+    ) {
+        val primaryGenre: String
+            get() = tags.split(',')
+                .asSequence()
+                .map { it.trim() }
+                .firstOrNull { it.isNotEmpty() }
+                ?.replaceFirstChar { ch ->
+                    if (ch.isLowerCase()) ch.titlecase(Locale.US) else ch.toString()
+                }
+                .orEmpty()
+
+        val subtitle: String
+            get() {
+                val parts = ArrayList<String>(3)
+                if (country.isNotBlank()) parts += country
+                if (primaryGenre.isNotBlank()) parts += primaryGenre
+                val quality = buildString {
+                    if (codec.isNotBlank()) append(codec.uppercase(Locale.US))
+                    if (bitrateKbps > 0) {
+                        if (isNotEmpty()) append(' ')
+                        append("${bitrateKbps}k")
+                    }
+                }
+                if (quality.isNotBlank()) parts += quality
+                return parts.joinToString(" · ")
+            }
+
+        fun toRadioStation(): RadioStation =
+            RadioStation(
+                channelId = "stream_${PlaylistM3uCodec.stableKey(streamUrl)}",
+                title = name,
+                streamUri = streamUrl,
+                category = primaryGenre,
+                sourceKind = CatalogSourceKind.DIRECTORY,
+                artworkLink = faviconUrl
+            )
+    }
+
     sealed class LogoSearchOutcome {
         data class Success(
             val logos: List<DirectoryLogo>
         ) : LogoSearchOutcome()
 
         object Failure : LogoSearchOutcome()
+    }
+
+    sealed class StationSearchOutcome {
+        data class Success(
+            val stations: List<DirectoryStation>
+        ) : StationSearchOutcome()
+
+        object Failure : StationSearchOutcome()
+    }
+
+    suspend fun searchStations(
+        query: String = "",
+        filter: DirectoryFilter = DirectoryFilter.POPULAR,
+        limit: Int = 40,
+        timeoutMs: Int = 8_000
+    ): StationSearchOutcome = withContext(Dispatchers.IO) {
+        currentCoroutineContext().ensureActive()
+
+        val trimmedQuery = query.trim().take(80)
+        val clampedLimit = limit.coerceIn(1, 100)
+        val searchPath = buildStationSearchPath(
+            query = trimmedQuery,
+            filter = filter,
+            limit = clampedLimit
+        )
+        val endpoints = endpointSnapshot()
+
+        for (origin in endpoints) {
+            currentCoroutineContext().ensureActive()
+
+            val stations = try {
+                val payload = SafeHttp.getText(
+                    url = origin + searchPath,
+                    maxBytes = MAX_RESPONSE_BYTES,
+                    userAgent = StationCatalog.HTTP_AGENT,
+                    timeoutMs = timeoutMs
+                )
+                parseStations(payload)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+
+            currentCoroutineContext().ensureActive()
+
+            if (stations != null) {
+                if (stations.isEmpty() && trimmedQuery.isNotEmpty()) {
+                    val fallbackPaths = buildList {
+                        if (filter.tag == null) {
+                            add(buildTagFallbackSearchPath(trimmedQuery, filter, clampedLimit))
+                        }
+                        if (filter.countryCode == null) {
+                            add(buildCountryFallbackSearchPath(trimmedQuery, filter, clampedLimit))
+                        }
+                    }
+                    for (fallbackPath in fallbackPaths) {
+                        currentCoroutineContext().ensureActive()
+                        val fallbackStations = try {
+                            val fallbackPayload = SafeHttp.getText(
+                                url = origin + fallbackPath,
+                                maxBytes = MAX_RESPONSE_BYTES,
+                                userAgent = StationCatalog.HTTP_AGENT,
+                                timeoutMs = timeoutMs
+                            )
+                            parseStations(fallbackPayload)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (!fallbackStations.isNullOrEmpty()) {
+                            return@withContext StationSearchOutcome.Success(fallbackStations)
+                        }
+                    }
+                }
+                return@withContext StationSearchOutcome.Success(stations)
+            }
+        }
+
+        StationSearchOutcome.Failure
+    }
+
+    internal fun parseStations(payload: String): List<DirectoryStation> {
+        val records = JSONArray(payload)
+        val seenStreams = HashSet<String>()
+        val stations = ArrayList<DirectoryStation>()
+
+        for (index in 0 until records.length()) {
+            val record = records.optJSONObject(index) ?: continue
+            val candidate = parseDirectoryStation(record) ?: continue
+            if (!seenStreams.add(candidate.streamUrl)) {
+                continue
+            }
+            stations.add(candidate)
+        }
+
+        return stations
+    }
+
+    internal fun buildStationSearchPath(
+        query: String,
+        filter: DirectoryFilter,
+        limit: Int
+    ): String {
+        val parameters = ArrayList<Pair<String, String>>(7)
+        if (query.isNotEmpty()) {
+            parameters += "name" to query
+        }
+        filter.tag?.let { parameters += "tag" to it }
+        filter.countryCode?.let { parameters += "countrycode" to it }
+        parameters += "limit" to limit.toString()
+        parameters += "hidebroken" to "true"
+        parameters += "order" to "votes"
+        parameters += "reverse" to "true"
+
+        return parameters.joinToString(
+            separator = "&",
+            prefix = "/json/stations/search?"
+        ) { (name, value) ->
+            "$name=${URLEncoder.encode(value, "UTF-8")}"
+        }
+    }
+
+    internal fun buildTagFallbackSearchPath(
+        query: String,
+        filter: DirectoryFilter,
+        limit: Int
+    ): String {
+        val parameters = ArrayList<Pair<String, String>>(6)
+        parameters += "tag" to query.lowercase(Locale.US)
+        filter.countryCode?.let { parameters += "countrycode" to it }
+        parameters += "limit" to limit.toString()
+        parameters += "hidebroken" to "true"
+        parameters += "order" to "votes"
+        parameters += "reverse" to "true"
+        return parameters.joinToString(
+            separator = "&",
+            prefix = "/json/stations/search?"
+        ) { (name, value) ->
+            "$name=${URLEncoder.encode(value, "UTF-8")}"
+        }
+    }
+
+    internal fun buildCountryFallbackSearchPath(
+        query: String,
+        filter: DirectoryFilter,
+        limit: Int
+    ): String {
+        val parameters = ArrayList<Pair<String, String>>(6)
+        parameters += "country" to query
+        filter.tag?.let { parameters += "tag" to it }
+        parameters += "limit" to limit.toString()
+        parameters += "hidebroken" to "true"
+        parameters += "order" to "votes"
+        parameters += "reverse" to "true"
+        return parameters.joinToString(
+            separator = "&",
+            prefix = "/json/stations/search?"
+        ) { (name, value) ->
+            "$name=${URLEncoder.encode(value, "UTF-8")}"
+        }
+    }
+
+    private fun parseDirectoryStation(record: JSONObject): DirectoryStation? {
+        val rawName = record.optString("name")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (rawName.isEmpty()) {
+            return null
+        }
+
+        val resolvedStream = record.optString("url_resolved").trim()
+        val rawStream = if (resolvedStream.isEmpty()) {
+            record.optString("url").trim()
+        } else {
+            resolvedStream
+        }
+        val streamUrl = httpUrlOrNull(rawStream) ?: return null
+
+        val codec = record.optString("codec").trim().uppercase(Locale.US)
+        if (codec in UNSUPPORTED_CODECS) {
+            return null
+        }
+
+        val name = if (rawName.length > CatalogLimits.MAX_NAME) {
+            rawName.substring(0, CatalogLimits.MAX_NAME).trim()
+        } else {
+            rawName
+        }
+        if (name.isEmpty()) {
+            return null
+        }
+
+        val uuid = record.optString("stationuuid").trim()
+            .ifEmpty { PlaylistM3uCodec.stableKey(streamUrl) }
+        val country = record.optString("country").trim()
+        val tags = record.optString("tags").trim()
+        val bitrate = record.optInt("bitrate", 0).coerceAtLeast(0)
+        val favicon = httpUrlOrNull(record.optString("favicon"))
+        val votes = record.optInt("votes", 0).coerceAtLeast(0)
+
+        return DirectoryStation(
+            stationUuid = uuid,
+            name = name,
+            streamUrl = streamUrl,
+            country = country,
+            tags = tags,
+            codec = codec,
+            bitrateKbps = bitrate,
+            faviconUrl = favicon,
+            votes = votes
+        )
     }
 
     suspend fun searchArtwork(

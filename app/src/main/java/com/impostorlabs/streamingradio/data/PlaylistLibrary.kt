@@ -30,6 +30,9 @@ data class PlaylistSource(
 ) {
     val isLocal: Boolean
         get() = PlaylistLibrary.isLocalSnapshot(url)
+
+    val isDirectory: Boolean
+        get() = PlaylistLibrary.isDirectoryCollection(url)
 }
 
 data class PlaylistStation(
@@ -159,9 +162,16 @@ object StationVisibility {
 
 object PlaylistLibrary {
     const val LOCAL_SNAPSHOT_URL: String = "local:saved-stations"
+    const val DIRECTORY_COLLECTION_URL: String = "local:directory"
+    const val DIRECTORY_COLLECTION_ID: String = "pl_directory"
+    const val DIRECTORY_COLLECTION_NAME: String = "Directory"
+
+    fun isDirectoryCollection(url: String): Boolean =
+        url == DIRECTORY_COLLECTION_URL
 
     fun isLocalSnapshot(url: String): Boolean {
         return url == LOCAL_SNAPSHOT_URL ||
+            url == DIRECTORY_COLLECTION_URL ||
             Regex(
                 "local:imported:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-" +
                     "[0-9a-f]{4}-[0-9a-f]{12}"

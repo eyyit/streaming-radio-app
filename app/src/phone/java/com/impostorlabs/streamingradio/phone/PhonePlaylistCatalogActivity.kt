@@ -80,16 +80,33 @@ class PhonePlaylistCatalogActivity : AppCompatActivity() {
         )
         catalogContent.addView(catalogHeader)
         catalogContent.addView(PhoneUi.gap(this, 12))
-        catalogContent.addView(
-            PhoneUi.button(this, "+ Add playlist", true) {
-                startActivity(Intent(this, PhoneImportActivity::class.java))
+        val catalogActionRow = PhoneUi.row(this)
+        catalogActionRow.addView(
+            PhoneUi.button(this, getString(R.string.phone_directory_title), true) {
+                startActivity(Intent(this, PhoneDirectoryActivity::class.java))
+            }.apply {
+                tag = "phone_playlists_browse_directory"
+            },
+            LinearLayout.LayoutParams(0, -2, 1f).apply {
+                marginEnd = catalogDp(6)
             }
         )
+        catalogActionRow.addView(
+            PhoneUi.button(this, "+ Add playlist", false) {
+                startActivity(Intent(this, PhoneImportActivity::class.java))
+            }.apply {
+                tag = "phone_playlists_add_playlist"
+            },
+            LinearLayout.LayoutParams(0, -2, 1f).apply {
+                marginStart = catalogDp(6)
+            }
+        )
+        catalogContent.addView(catalogActionRow)
         catalogContent.addView(PhoneUi.gap(this, 8))
 
         catalogEmptyNotice = PhoneUi.text(
             this,
-            "No saved playlists yet. Add a hosted URL or import an M3U file.",
+            "No saved playlists yet. Browse the public directory, add a hosted URL, or import an M3U file.",
             14f,
             true
         )
@@ -153,6 +170,7 @@ class PhonePlaylistCatalogActivity : AppCompatActivity() {
         val playlistDetailText = when {
             refreshState.busy -> "$savedStationCount stations · Refreshing…"
             refreshState.failed -> "Could not refresh · Keeping saved stations"
+            source.isDirectory -> "$savedStationCount stations · Added from radio-browser.info"
             else -> "$savedStationCount stations · ${if (source.isLocal) "Local import" else "Hosted playlist"}"
         }
         val playlistDetail = PhoneUi.text(
