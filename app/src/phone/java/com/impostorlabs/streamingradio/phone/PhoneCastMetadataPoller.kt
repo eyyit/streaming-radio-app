@@ -370,6 +370,7 @@ internal class PhoneCastMetadataPoller(
         } else null
         val titleCleared = parsedTitle?.isSignalingToken == true
         val parsedNow = parsedTitle?.takeUnless { it.isSignalingToken }
+        var titleChangedOnThisSample = false
         if (titleCleared) {
             cancelArtworkLookup()
             announcementKey = null
@@ -394,6 +395,7 @@ internal class PhoneCastMetadataPoller(
                 sample.streamTitle
             }
             if (titleKey != announcementKey || publishedMetadata?.announcementExplicitlyCleared == true) {
+                titleChangedOnThisSample = true
                 cancelArtworkLookup()
                 announcementKey = titleKey
                 artworkSettledFor = null
@@ -429,17 +431,23 @@ internal class PhoneCastMetadataPoller(
                 if (announcementKey != null) artworkSettledFor = announcementKey
                 nextArtworkAttemptMs = 0L
             } else if (sample.streamArtworkUrl == "") {
-                cancelArtworkLookup()
-                if (snap.artworkUri != null || snap.recordingMeta != null || !snap.artworkExplicitlyCleared) {
-                    publishedMetadata = snap.copy(
-                        artworkUri = null,
-                        recordingMeta = null,
-                        artworkExplicitlyCleared = true
-                    )
-                    changed = true
+                // An empty StreamArtwork alongside a brand-new music track means the relay has
+                // no broadcaster image for this song; allow catalog lookup (MusicBrainz/Deezer)
+                // instead of permanently suppressing artwork. Mid-song empty clears still stick.
+                val newMusicTrackWithoutBroadcasterArt = titleChangedOnThisSample && parsedNow?.isMusicTrack == true
+                if (!newMusicTrackWithoutBroadcasterArt) {
+                    cancelArtworkLookup()
+                    if (snap.artworkUri != null || snap.recordingMeta != null || !snap.artworkExplicitlyCleared) {
+                        publishedMetadata = snap.copy(
+                            artworkUri = null,
+                            recordingMeta = null,
+                            artworkExplicitlyCleared = true
+                        )
+                        changed = true
+                    }
+                    if (announcementKey != null) artworkSettledFor = announcementKey
+                    nextArtworkAttemptMs = 0L
                 }
-                if (announcementKey != null) artworkSettledFor = announcementKey
-                nextArtworkAttemptMs = 0L
             }
         }
 

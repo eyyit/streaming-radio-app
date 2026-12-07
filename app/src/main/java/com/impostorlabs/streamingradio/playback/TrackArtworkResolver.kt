@@ -242,7 +242,7 @@ object TrackArtworkResolver {
                 performer = artist,
                 title = track,
                 excludedUrls = omittedCovers + examinedCovers,
-                probeBudget = ReleaseCatalog.MAX_ARTWORK_PROBES - usedProbes
+                probeBudget = minOf(4, ReleaseCatalog.MAX_ARTWORK_PROBES - usedProbes)
             ) { address ->
                 currentCoroutineContext().ensureActive()
                 examinedCovers.add(address)
@@ -263,7 +263,14 @@ object TrackArtworkResolver {
             }
         }
 
-        // Stage 2: Fuzzy MusicBrainz fallback when exact queries find no cover art.
+        // Stage 2 (fast path): Deezer public Search API fallback (~150ms, 1000x1000 cover_xl).
+        // Runs before slower fuzzy MusicBrainz queries and also rescues tracks if MusicBrainz errored.
+        val deezerResult = searchDeezerFallback(artist, track, omittedCovers)
+        if (deezerResult != null) {
+            return SearchCompletion(deezerResult)
+        }
+
+        // Stage 3: Fuzzy MusicBrainz fallback when both exact MusicBrainz and Deezer find no cover art.
         if (musicBrainzFailure == null) {
             for (expression in CatalogSearchTerms.musicBrainzFuzzyQueries(artist, track)) {
                 currentCoroutineContext().ensureActive()
@@ -318,12 +325,6 @@ object TrackArtworkResolver {
             }
         }
 
-        // Stage 3: Deezer public Search API fallback (runs even if MusicBrainz rate-limited/failed).
-        val deezerResult = searchDeezerFallback(artist, track, omittedCovers)
-        if (deezerResult != null) {
-            return SearchCompletion(deezerResult)
-        }
-
         musicBrainzFailure?.let { throw it }
 
         return SearchCompletion(
@@ -341,8 +342,8 @@ object TrackArtworkResolver {
     ): RecordingMeta? {
         val (cleanArtist, cleanTrack) = CatalogSearchTerms.cleanSearchQueryText(artist, track)
         val queries = listOf(
-            "artist:\"$artist\" track:\"$track\"",
-            "$cleanArtist $cleanTrack"
+            "$cleanArtist $cleanTrack",
+            "artist:\"$artist\" track:\"$track\""
         ).map(String::trim).filter(String::isNotEmpty).distinct()
 
         for (query in queries) {

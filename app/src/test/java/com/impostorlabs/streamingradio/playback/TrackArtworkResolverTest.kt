@@ -1117,5 +1117,22 @@ class TrackArtworkResolverTest {
         )
         assertTrue(CatalogSearchTerms.fuzzyArtistMatch("Drake / 21 Savage", listOf("Drake")))
         assertTrue(CatalogSearchTerms.fuzzyArtistMatch("Kendrick Lamar w/ SZA", listOf("Kendrick Lamar")))
+
+        // Real Rap & Hip-Hop multi-artist comma credits must NEVER reverse into "Last, First" or leave all guests in query.
+        assertEquals("Outkast" to "N2U", CatalogSearchTerms.cleanSearchQueryText("Outkast, Khujo Goodie", "N2U"))
+        assertEquals("Juicy J" to "Bandz A Make Her Dance", CatalogSearchTerms.cleanSearchQueryText("Juicy J, Lil' Wayne, 2 Chainz", "Bandz A Make Her Dance"))
+        assertEquals("Big K.R.I.T." to "Country Sh*t (Remix)", CatalogSearchTerms.cleanSearchQueryText("Big K.R.I.T., Ludacris, Bun B", "Country Sh*t (Remix)"))
+        assertEquals("BLAC HAZE" to "I Give A Shout", CatalogSearchTerms.cleanSearchQueryText("BLAC HAZE, Lord Tariq, Peter Gunz, Ted Outler", "I Give A Shout"))
+
+        val outkastBody = """{"data":[{"title":"N2U (feat. Khujo Goodie)","artist":{"name":"OutKast"},"album":{"title":"Idlewild","cover_xl":"https://cdn-images.dzcdn.net/images/cover/ba44732c8a40b0830944801cc7339631/1000x1000-000000-80-0-0.jpg"}}]}"""
+        assertEquals(
+            "https://cdn-images.dzcdn.net/images/cover/ba44732c8a40b0830944801cc7339631/1000x1000-000000-80-0-0.jpg",
+            TrackArtworkResolver.selectDeezerCandidate(outkastBody, "Outkast, Khujo Goodie", "N2U")?.coverUrl
+        )
+        val eightBallBody = """{"data":[{"title":"Life Goes on (Live)","artist":{"name":"8Ball & MJG"},"album":{"title":"Live","cover_xl":"https://cdn-images.dzcdn.net/images/cover/live1/1000x1000-000000-80-0-0.jpg"}},{"title":"Life Goes On","artist":{"name":"8Ball"},"album":{"title":"Lost","cover_xl":"https://cdn-images.dzcdn.net/images/cover/studio1/1000x1000-000000-80-0-0.jpg"}}]}"""
+        assertEquals(
+            "https://cdn-images.dzcdn.net/images/cover/studio1/1000x1000-000000-80-0-0.jpg",
+            TrackArtworkResolver.selectDeezerCandidate(eightBallBody, "8Ball & MJG", "Life Goes On")?.coverUrl
+        )
     }
 }

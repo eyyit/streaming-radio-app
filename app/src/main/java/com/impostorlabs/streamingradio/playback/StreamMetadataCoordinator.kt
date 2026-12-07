@@ -67,6 +67,7 @@ internal class StreamMetadataCoordinator(
     private var metadataInterval: Int? = null
     private var advertisedBitrate: Int? = null
     private var displayedImageUrl: String? = null
+    private var explicitMidSongArtworkClear = false
     private var artworkJob: Job? = null
     private var subtitleFlashText: String? = null
     private var subtitleFlashJob: Job? = null
@@ -232,6 +233,7 @@ internal class StreamMetadataCoordinator(
         metadataInterval = null
         advertisedBitrate = null
         displayedImageUrl = null
+        explicitMidSongArtworkClear = false
         skippedImages.clear()
         streamImages.clear()
     }
@@ -266,9 +268,12 @@ internal class StreamMetadataCoordinator(
         cancelArtwork()
         displayedImageUrl = null
         if (trackChanged || explicitTitleClear) {
+            explicitMidSongArtworkClear = false
             skippedImages.clear()
             LivePlaybackHub.dispatch(PlaybackSignal.AnnouncementReceived(announcement))
             LivePlaybackHub.dispatch(PlaybackSignal.RecordingMetaUpdated(null))
+        } else if (announcement != null && streamImages.isExplicitlyClearedFor(announcement.rawText)) {
+            explicitMidSongArtworkClear = true
         }
 
         setArtwork(null)
@@ -319,7 +324,9 @@ internal class StreamMetadataCoordinator(
         }
 
         val announcement = LivePlaybackHub.snapshot().announcement ?: return false
-        if (streamImages.isExplicitlyClearedFor(announcement.rawText)) return false
+        val suppressCatalogForClear = explicitMidSongArtworkClear ||
+            (!announcement.isMusicTrack && streamImages.isExplicitlyClearedFor(announcement.rawText))
+        if (suppressCatalogForClear) return false
         val channel = selectedChannel ?: return false
         val broadcasterUrl = streamImages.urlFor(announcement.rawText)
             ?.let(::validatedBroadcastUrl)

@@ -22,7 +22,7 @@ object CatalogSearchTerms {
     /** Relaxed Lucene queries used only as a second pass when exact MusicBrainz search finds no artwork. */
     fun musicBrainzFuzzyQueries(artist: String, title: String): List<String> {
         val cleanedTitle = TitleQualifiers.stripDashNeutralSuffix(TitleQualifiers.recordingName(title))
-        val leadArtist = PerformerCredits.leadName(artist)
+        val leadArtist = PerformerCredits.firstSegment(artist)
         val strippedArtist = stripLeadingThe(leadArtist)
         val titleWords = CanonicalText.words(cleanedTitle)
         val artistWords = CanonicalText.words(strippedArtist)
@@ -96,7 +96,7 @@ object CatalogSearchTerms {
     }
 
     internal fun cleanSearchQueryText(artist: String, title: String): Pair<String, String> {
-        val cleanedArtist = stripLeadingThe(PerformerCredits.leadName(artist))
+        val cleanedArtist = stripLeadingThe(PerformerCredits.firstSegment(artist))
         val cleanedTitle = TitleQualifiers.stripDashNeutralSuffix(TitleQualifiers.recordingName(title))
         return cleanedArtist to cleanedTitle
     }
