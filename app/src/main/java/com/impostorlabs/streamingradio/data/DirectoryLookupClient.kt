@@ -54,12 +54,25 @@ object DirectoryLookupClient {
     ) {
         POPULAR("popular", "Popular"),
         US("us", "US", countryCode = "US"),
+        POP("pop", "Pop", tag = "pop"),
+        ROCK("rock", "Rock", tag = "rock"),
+        HIP_HOP("hiphop", "Hip-Hop", tag = "hiphop"),
+        RAP("rap", "Rap", tag = "rap"),
+        COUNTRY("country", "Country", tag = "country"),
+        METAL("metal", "Metal", tag = "metal"),
+        ELECTRONIC("electronic", "Electronic", tag = "electronic"),
         JAZZ("jazz", "Jazz", tag = "jazz"),
+        RNB("rnb", "R&B", tag = "rnb"),
+        SOUL("soul", "Soul", tag = "soul"),
+        BLUES("blues", "Blues", tag = "blues"),
         INDIE("indie", "Indie", tag = "indie"),
-        NEWS("news", "News", tag = "news"),
         CLASSICAL("classical", "Classical", tag = "classical"),
         AMBIENT("ambient", "Ambient", tag = "ambient"),
-        ROCK("rock", "Rock", tag = "rock")
+        REGGAE("reggae", "Reggae", tag = "reggae"),
+        OLDIES("oldies", "Oldies", tag = "oldies"),
+        EIGHTIES("80s", "80s", tag = "80s"),
+        NEWS("news", "News", tag = "news"),
+        TALK("talk", "Talk", tag = "talk")
     }
 
     enum class CodecFilter(
@@ -92,7 +105,9 @@ object DirectoryLookupClient {
         val apiOrder: String
     ) {
         POPULAR("popular", "Popular", "votes"),
-        BITRATE("bitrate", "Highest bitrate", "bitrate")
+        // Fetch top-voted real stations (limit=100) then rank client-side by perceptual qualityScore;
+        // Radio Browser's raw order=bitrate returns stations with typo bitrates like 96000/64000 bps.
+        BITRATE("bitrate", "Best quality", "votes")
     }
 
     data class DirectoryLogo(
@@ -111,7 +126,11 @@ object DirectoryLookupClient {
         val codec: String,
         val bitrateKbps: Int,
         val faviconUrl: String?,
-        val votes: Int
+        val votes: Int,
+        val countryCode: String = "",
+        val state: String = "",
+        val language: String = "",
+        val homepageUrl: String? = null
     ) {
         val primaryGenre: String
             get() = tags.split(',')
@@ -122,6 +141,48 @@ object DirectoryLookupClient {
                     if (ch.isLowerCase()) ch.titlecase(Locale.US) else ch.toString()
                 }
                 .orEmpty()
+
+        val genresLine: String
+            get() {
+                val seen = HashSet<String>()
+                val countryLower = country.trim().lowercase(Locale.US)
+                val codeLower = countryCode.trim().lowercase(Locale.US)
+                fun titleCaseTag(raw: String): String = raw.split(' ')
+                    .filter { it.isNotEmpty() }
+                    .joinToString(" ") { word ->
+                        word.replaceFirstChar { ch ->
+                            if (ch.isLowerCase()) ch.titlecase(Locale.US) else ch.toString()
+                        }
+                    }
+
+                val cleaned = tags.split(',')
+                    .asSequence()
+                    .map { it.trim() }
+                    .filter { tag ->
+                        tag.isNotEmpty() &&
+                            tag.length <= 28 &&
+                            !tag.startsWith("http", ignoreCase = true) &&
+                            tag.lowercase(Locale.US) != countryLower &&
+                            tag.lowercase(Locale.US) != codeLower &&
+                            seen.add(tag.lowercase(Locale.US))
+                    }
+                    .take(3)
+                    .map(::titleCaseTag)
+                    .joinToString(" · ")
+                if (cleaned.isNotEmpty()) return cleaned
+                val fallback = tags.split(',')
+                    .asSequence()
+                    .map { it.trim() }
+                    .firstOrNull { it.isNotEmpty() && !it.startsWith("http", ignoreCase = true) }
+                    ?.take(48)
+                    .orEmpty()
+                return if (fallback.isNotEmpty()) titleCaseTag(fallback) else ""
+            }
+
+        val countryPillLabel: String
+            get() = countryCode.trim().uppercase(Locale.US).ifBlank {
+                country.trim().take(12)
+            }
 
         val locationAndGenre: String
             get() {
@@ -140,6 +201,33 @@ object DirectoryLookupClient {
                     bitrateKbps > 0 -> "${bitrateKbps} kbps"
                     else -> ""
                 }
+            }
+
+        val qualityScore: Int
+            get() {
+                val c = codec.trim().uppercase(Locale.US)
+                val isLossless = c == "FLAC" || c == "ALAC" || c == "PCM" || c == "WAV"
+                if (isLossless) {
+                    return maxOf(bitrateKbps.coerceAtMost(1500), 600)
+                }
+                if (bitrateKbps <= 0) {
+                    return when {
+                        c.startsWith("OPUS") || c.startsWith("AAC") || c.startsWith("OGG") -> 2
+                        c == "MP3" -> 1
+                        else -> 0
+                    }
+                }
+                val effectiveBitrate = bitrateKbps.coerceAtMost(384)
+                val multiplier = when {
+                    c == "OPUS" || c.contains("OPUS") -> 1.55
+                    c == "AAC+" || c == "HE-AAC" || c == "AACP" ->
+                        if (effectiveBitrate <= 128) 1.45 else 1.35
+                    c == "AAC" || c.startsWith("AAC") || c == "M4A" -> 1.35
+                    c == "OGG" || c.startsWith("OGG") || c == "VORBIS" -> 1.25
+                    c == "MP3" -> 1.00
+                    else -> 0.90
+                }
+                return (effectiveBitrate * multiplier + 0.5).toInt()
             }
 
         val subtitle: String
@@ -185,6 +273,51 @@ object DirectoryLookupClient {
         object Failure : StationSearchOutcome()
     }
 
+    sealed class IcyProbeOutcome {
+        data class Supported(
+            val nowPlaying: String?,
+            val icyName: String?
+        ) : IcyProbeOutcome()
+
+        object NotDetected : IcyProbeOutcome()
+        object Unavailable : IcyProbeOutcome()
+    }
+
+    suspend fun probeIcyMetadata(
+        streamUrl: String,
+        timeoutMs: Int = 3_500
+    ): IcyProbeOutcome = withContext(Dispatchers.IO) {
+        currentCoroutineContext().ensureActive()
+        val safeUrl = httpUrlOrNull(streamUrl) ?: return@withContext IcyProbeOutcome.Unavailable
+        try {
+            val sample = SafeHttp.probeIcyMetadata(
+                url = safeUrl,
+                userAgent = StationCatalog.HTTP_AGENT,
+                timeoutMs = timeoutMs,
+                allowHttp = true
+            )
+            if (sample.metaInt > 0) {
+                IcyProbeOutcome.Supported(
+                    nowPlaying = parseIcyStreamTitle(sample.rawMetadataBlock),
+                    icyName = sample.icyName
+                )
+            } else {
+                IcyProbeOutcome.NotDetected
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            IcyProbeOutcome.Unavailable
+        }
+    }
+
+    internal fun parseIcyStreamTitle(rawBlock: String?): String? {
+        if (rawBlock.isNullOrBlank()) return null
+        val match = Regex("StreamTitle='([^']*)'", RegexOption.IGNORE_CASE).find(rawBlock)
+            ?: return null
+        return match.groupValues.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
     suspend fun searchStations(
         query: String = "",
         filter: DirectoryFilter = DirectoryFilter.POPULAR,
@@ -198,7 +331,11 @@ object DirectoryLookupClient {
 
         val trimmedQuery = query.trim().take(80)
         val clampedLimit = limit.coerceIn(1, 100)
-        val fetchLimit = if (codecFilter != CodecFilter.ANY || minBitrateKbps > 0) {
+        val fetchLimit = if (
+            codecFilter != CodecFilter.ANY ||
+            minBitrateKbps > 0 ||
+            sortOrder == SortOrder.BITRATE
+        ) {
             maxOf(clampedLimit, 100)
         } else {
             clampedLimit
@@ -314,7 +451,8 @@ object DirectoryLookupClient {
         val ordered = when (sortOrder) {
             SortOrder.POPULAR -> filtered
             SortOrder.BITRATE -> filtered.sortedWith(
-                compareByDescending<DirectoryStation> { it.bitrateKbps }
+                compareByDescending<DirectoryStation> { it.qualityScore }
+                    .thenByDescending { it.bitrateKbps }
                     .thenByDescending { it.votes }
             )
         }
@@ -444,8 +582,13 @@ object DirectoryLookupClient {
         val uuid = record.optString("stationuuid").trim()
             .ifEmpty { PlaylistM3uCodec.stableKey(streamUrl) }
         val country = record.optString("country").trim()
+        val countryCode = record.optString("countrycode").trim().uppercase(Locale.US)
+        val state = record.optString("state").trim()
+        val language = record.optString("language").trim()
+        val homepage = httpUrlOrNull(record.optString("homepage"))
         val tags = record.optString("tags").trim()
-        val bitrate = record.optInt("bitrate", 0).coerceAtLeast(0)
+        val rawBitrate = record.optInt("bitrate", 0).coerceAtLeast(0)
+        val bitrate = normalizeBitrateKbps(rawBitrate)
         val favicon = httpUrlOrNull(record.optString("favicon"))
         val votes = record.optInt("votes", 0).coerceAtLeast(0)
 
@@ -458,8 +601,19 @@ object DirectoryLookupClient {
             codec = codec,
             bitrateKbps = bitrate,
             faviconUrl = favicon,
-            votes = votes
+            votes = votes,
+            countryCode = countryCode,
+            state = state,
+            language = language,
+            homepageUrl = homepage
         )
+    }
+
+    internal fun normalizeBitrateKbps(rawBitrate: Int): Int {
+        if (rawBitrate <= 0) return 0
+        // Some Radio Browser entries mistakenly record bps (e.g. 64000, 96000, 128000) instead of kbps.
+        val normalized = if (rawBitrate >= 8_000) rawBitrate / 1_000 else rawBitrate
+        return normalized.coerceIn(0, 3_000)
     }
 
     suspend fun searchArtwork(

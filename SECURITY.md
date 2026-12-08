@@ -37,12 +37,13 @@ do not post private playlists, diagnostic logs, or credentials in public issues.
   `ArtworkContentProvider` enforces caller authorization, 2-segment path and
   query allowlisting, `canonicalFile` containment, symlink refusal, and
   5 MiB / 1024 px decoding limits.
-- **Local data protection:** `android:allowBackup="false"`,
-  `android:fullBackupContent="false"`, and `data_extraction_rules.xml` exclude
-  app-private data from cloud backup and device-to-device transfer.
-  `DiagnosticUrls` redacts URL paths, credentials, and query parameters from
-  logs while preserving host/endpoint context. No advertising or analytics SDK
-  is included.
+- **Local data protection:** `android:allowBackup="true"` with strict allowlists
+  in `backup_rules.xml` and `data_extraction_rules.xml` backs up only user
+  settings (`streaming_radio_prefs.xml`, `appearance.xml`) and saved playlists
+  (`playlist_library.xml`, `files/playlists`); caches, artwork blobs, databases,
+  and all other app-private files remain excluded. `DiagnosticUrls` redacts URL
+  paths, credentials, and query parameters from logs while preserving
+  host/endpoint context. No advertising or analytics SDK is included.
 - **Phone-to-car playlist transfer:** Uses 256-bit session IDs and claim
   secrets passed only in the URL fragment (`#s=...&k=...`, stripped via
   `history.replaceState`), strict Firebase RTDB rules with a 5-minute TTL,

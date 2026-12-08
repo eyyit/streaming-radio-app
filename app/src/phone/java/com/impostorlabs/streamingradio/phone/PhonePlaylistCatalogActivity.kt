@@ -2,15 +2,19 @@ package com.impostorlabs.streamingradio.phone
 
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.net.Uri
 import android.os.Bundle
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
@@ -26,6 +30,7 @@ import androidx.media3.common.util.UnstableApi
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.impostorlabs.streamingradio.R
 import com.impostorlabs.streamingradio.data.AppearanceTheme
+import com.impostorlabs.streamingradio.data.PlaylistM3uCodec
 import com.impostorlabs.streamingradio.data.PlaylistSource
 import com.impostorlabs.streamingradio.data.StationCatalog
 import kotlinx.coroutines.CancellationException
@@ -41,6 +46,24 @@ class PhonePlaylistCatalogActivity : AppCompatActivity() {
     }
     private lateinit var catalogRows: LinearLayout
     private lateinit var catalogEmptyNotice: TextView
+    private lateinit var catalogExportAllButton: Button
+    private var pendingExportBody: String? = null
+    private val exportAllLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("audio/x-mpegurl")
+    ) { uri: Uri? ->
+        val body = pendingExportBody
+        pendingExportBody = null
+        if (uri == null || body == null) return@registerForActivityResult
+        runCatching {
+            contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(body.toByteArray(Charsets.UTF_8))
+            } ?: error("Could not open destination file")
+        }.onSuccess {
+            Toast.makeText(this, "Exported playlists (.m3u)", Toast.LENGTH_SHORT).show()
+        }.onFailure { err ->
+            Toast.makeText(this, err.message ?: "Export failed", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -103,6 +126,19 @@ class PhonePlaylistCatalogActivity : AppCompatActivity() {
         )
         catalogContent.addView(catalogActionRow)
         catalogContent.addView(PhoneUi.gap(this, 8))
+        catalogExportAllButton = PhoneUi.button(this, "Export all playlists (.m3u)", false) {
+            val allStations = catalogStore.all()
+            if (allStations.isEmpty()) {
+                Toast.makeText(this, "No stations to export", Toast.LENGTH_SHORT).show()
+            } else {
+                pendingExportBody = PlaylistM3uCodec.format(allStations)
+                exportAllLauncher.launch("streaming-radio-playlists.m3u")
+            }
+        }.apply {
+            tag = "phone_playlists_export_all"
+        }
+        catalogContent.addView(catalogExportAllButton, LinearLayout.LayoutParams(-1, -2))
+        catalogContent.addView(PhoneUi.gap(this, 8))
 
         catalogEmptyNotice = PhoneUi.text(
             this,
@@ -137,6 +173,8 @@ class PhonePlaylistCatalogActivity : AppCompatActivity() {
         if (!::catalogRows.isInitialized) return
         val savedPlaylists = catalogStore.playlists()
         catalogEmptyNotice.visibility = if (savedPlaylists.isEmpty()) View.VISIBLE else View.GONE
+        catalogExportAllButton.visibility =
+            if (catalogStore.all().isEmpty()) View.GONE else View.VISIBLE
         catalogRows.removeAllViews()
         for (source in savedPlaylists) {
             appendCatalogPlaylist(source)
@@ -167,11 +205,12 @@ class PhonePlaylistCatalogActivity : AppCompatActivity() {
         playlistSummary.addView(playlistName)
 
         val savedStationCount = catalogStore.sourceStations(source.id).size
+        val countLabel = if (savedStationCount == 1) "1 station" else "$savedStationCount stations"
         val playlistDetailText = when {
-            refreshState.busy -> "$savedStationCount stations · Refreshing…"
+            refreshState.busy -> "$countLabel · Refreshing…"
             refreshState.failed -> "Could not refresh · Keeping saved stations"
-            source.isDirectory -> "$savedStationCount stations · Added from radio-browser.info"
-            else -> "$savedStationCount stations · ${if (source.isLocal) "Local import" else "Hosted playlist"}"
+            source.isDirectory -> "$countLabel · Added from radio-browser.info"
+            else -> "$countLabel · ${if (source.isLocal) "Local playlist" else "Hosted playlist"}"
         }
         val playlistDetail = PhoneUi.text(
             this,

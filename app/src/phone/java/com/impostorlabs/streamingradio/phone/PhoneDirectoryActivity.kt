@@ -54,6 +54,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -66,6 +67,7 @@ import com.impostorlabs.streamingradio.data.DirectoryLookupClient
 import com.impostorlabs.streamingradio.data.DirectoryLookupClient.CodecFilter
 import com.impostorlabs.streamingradio.data.DirectoryLookupClient.DirectoryFilter
 import com.impostorlabs.streamingradio.data.DirectoryLookupClient.DirectoryStation
+import com.impostorlabs.streamingradio.data.DirectoryLookupClient.IcyProbeOutcome
 import com.impostorlabs.streamingradio.data.DirectoryLookupClient.SortOrder
 import com.impostorlabs.streamingradio.data.DirectoryLookupClient.StationSearchOutcome
 import com.impostorlabs.streamingradio.data.PlaylistLibrary
@@ -105,6 +107,7 @@ class PhoneDirectoryActivity : AppCompatActivity() {
     private var previewPlayer: ExoPlayer? = null
     private var previewingStreamUrl: String? = null
     private val pendingMutations = mutableSetOf<String>()
+    private val icyProbeCache = mutableMapOf<String, IcyProbeOutcome>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -466,7 +469,7 @@ class PhoneDirectoryActivity : AppCompatActivity() {
             val parts = ArrayList<String>(3)
             if (codecFilter != CodecFilter.ANY) parts += codecFilter.label
             if (minBitrateKbps > 0) parts += "${minBitrateKbps}k+"
-            if (sortOrder == SortOrder.BITRATE) parts += "Bitrate ↓"
+            if (sortOrder == SortOrder.BITRATE) parts += "Quality ↓"
             activeFilterSummary.text = "${parts.joinToString(" · ")}  ✕"
             activeFilterSummary.setTextColor(theme.accent)
             activeFilterSummary.background = GradientDrawable().apply {
@@ -927,6 +930,25 @@ class PhoneDirectoryActivity : AppCompatActivity() {
                 .build()
                 .apply {
                     addListener(object : Player.Listener {
+                        override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+                            val title = mediaMetadata.title?.toString()?.trim().orEmpty()
+                            val artist = mediaMetadata.artist?.toString()?.trim().orEmpty()
+                            val nowPlaying = listOf(artist, title)
+                                .filter { it.isNotEmpty() }
+                                .distinct()
+                                .joinToString(" - ")
+                            if (nowPlaying.isNotEmpty()) {
+                                val existing = icyProbeCache[station.streamUrl]
+                                if (existing !is IcyProbeOutcome.Supported || existing.nowPlaying != nowPlaying) {
+                                    icyProbeCache[station.streamUrl] = IcyProbeOutcome.Supported(
+                                        nowPlaying = nowPlaying,
+                                        icyName = null
+                                    )
+                                    adapter.notifyDataSetChanged()
+                                }
+                            }
+                        }
+
                         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                             stopPreview()
                             Toast.makeText(
@@ -1021,6 +1043,178 @@ class PhoneDirectoryActivity : AppCompatActivity() {
         }
     }
 
+    private fun showStationInfoDialog(station: DirectoryStation) {
+        val theme = AppearanceTheme.current(this)
+        val container = PhoneUi.column(this).apply {
+            setPadding(dp(20), dp(12), dp(20), dp(8))
+        }
+
+        val icyBox = PhoneUi.column(this).apply {
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                setColor(PhoneUi.FIELD)
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(1), PhoneUi.CONTROL)
+            }
+        }
+        val icyHeadline = PhoneUi.text(this, "Checking artist & track info…", 13.5f).apply {
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(PhoneUi.MUTED)
+        }
+        val icySubline = PhoneUi.text(this, "", 12.5f).apply {
+            visibility = View.GONE
+        }
+        icyBox.addView(icyHeadline)
+        icyBox.addView(icySubline)
+        container.addView(icyBox, LinearLayout.LayoutParams(-1, -2))
+
+        fun renderIcyOutcome(outcome: IcyProbeOutcome) {
+            when (outcome) {
+                is IcyProbeOutcome.Supported -> {
+                    icyBox.background = GradientDrawable().apply {
+                        setColor(0xFF182A22.toInt())
+                        cornerRadius = dp(12).toFloat()
+                        setStroke(dp(1), 0xFF2F5D46.toInt())
+                    }
+                    icyHeadline.text = "✓ Sends artist & track info"
+                    icyHeadline.setTextColor(0xFF7CE0A3.toInt())
+                    if (!outcome.nowPlaying.isNullOrBlank()) {
+                        icySubline.text = "Now playing: ${outcome.nowPlaying}"
+                        icySubline.setTextColor(0xFFD8E2EC.toInt())
+                        icySubline.visibility = View.VISIBLE
+                    } else {
+                        icySubline.text = "ICY metadata header active"
+                        icySubline.setTextColor(PhoneUi.MUTED)
+                        icySubline.visibility = View.VISIBLE
+                    }
+                }
+                IcyProbeOutcome.NotDetected -> {
+                    icyBox.background = GradientDrawable().apply {
+                        setColor(PhoneUi.FIELD)
+                        cornerRadius = dp(12).toFloat()
+                        setStroke(dp(1), PhoneUi.CONTROL)
+                    }
+                    icyHeadline.text = "No ICY track metadata detected"
+                    icyHeadline.setTextColor(PhoneUi.MUTED)
+                    icySubline.visibility = View.GONE
+                }
+                IcyProbeOutcome.Unavailable -> {
+                    icyBox.background = GradientDrawable().apply {
+                        setColor(PhoneUi.FIELD)
+                        cornerRadius = dp(12).toFloat()
+                        setStroke(dp(1), PhoneUi.CONTROL)
+                    }
+                    icyHeadline.text = "Could not check (stream unreachable)"
+                    icyHeadline.setTextColor(PhoneUi.MUTED)
+                    icySubline.visibility = View.GONE
+                }
+            }
+        }
+
+        fun addDetail(label: String, value: String, selectable: Boolean = false) {
+            if (value.isBlank()) return
+            container.addView(PhoneUi.gap(this, 12))
+            container.addView(
+                PhoneUi.text(this, label, 11.5f, muted = true).apply {
+                    setTypeface(typeface, Typeface.BOLD)
+                }
+            )
+            container.addView(PhoneUi.gap(this, 2))
+            container.addView(
+                PhoneUi.text(this, value, 14f).apply {
+                    if (selectable) {
+                        setTextIsSelectable(true)
+                        setTextColor(0xFF9FC5E8.toInt())
+                    }
+                }
+            )
+        }
+
+        addDetail("QUALITY", station.qualityLabel.ifBlank { "Unknown" })
+        val locationParts = buildList {
+            val countryLabel = when {
+                station.country.isNotBlank() && station.countryCode.isNotBlank() ->
+                    "${station.country} (${station.countryCode})"
+                station.country.isNotBlank() -> station.country
+                station.countryCode.isNotBlank() -> station.countryCode
+                else -> ""
+            }
+            if (countryLabel.isNotEmpty()) add(countryLabel)
+            if (station.state.isNotBlank()) add(station.state)
+            if (station.language.isNotBlank()) {
+                add(
+                    station.language.split(',')
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .take(3)
+                        .joinToString(", ") { lang ->
+                            lang.replaceFirstChar { ch ->
+                                if (ch.isLowerCase()) ch.titlecase(Locale.US) else ch.toString()
+                            }
+                        }
+                )
+            }
+        }
+        addDetail("LOCATION & LANGUAGE", locationParts.joinToString(" · "))
+
+        val fullTags = station.tags.split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("http", ignoreCase = true) }
+            .distinctBy { it.lowercase(Locale.US) }
+            .joinToString(", ") { tag ->
+                tag.split(' ')
+                    .filter { it.isNotEmpty() }
+                    .joinToString(" ") { w ->
+                        w.replaceFirstChar { ch ->
+                            if (ch.isLowerCase()) ch.titlecase(Locale.US) else ch.toString()
+                        }
+                    }
+            }
+        addDetail("GENRES & TAGS", fullTags)
+        if (station.votes > 0) {
+            addDetail("POPULARITY", "${station.votes} votes")
+        }
+        addDetail("STREAM URL", station.streamUrl, selectable = true)
+        station.homepageUrl?.let { addDetail("HOMEPAGE", it, selectable = true) }
+
+        val targetName = activeTargetName()
+        val added = isInActiveTarget(station.streamUrl)
+        val previewing = previewingStreamUrl == station.streamUrl
+
+        val scroll = ScrollView(this).apply { addView(container) }
+        var probeJob: Job? = null
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(station.name)
+            .setView(scroll)
+            .setNeutralButton(if (previewing) "Stop preview" else "Preview") { _, _ ->
+                togglePreview(station)
+            }
+            .setNegativeButton("Close", null)
+            .setPositiveButton(if (added) "Remove" else "+ Add to $targetName") { _, _ ->
+                toggleAddStation(station)
+            }
+            .create()
+        dialog.setOnDismissListener {
+            probeJob?.cancel()
+        }
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(theme.accent)
+
+        val cached = icyProbeCache[station.streamUrl]
+        if (cached != null) {
+            renderIcyOutcome(cached)
+        } else {
+            probeJob = lifecycleScope.launch {
+                val result = DirectoryLookupClient.probeIcyMetadata(station.streamUrl)
+                icyProbeCache[station.streamUrl] = result
+                renderIcyOutcome(result)
+                if (result is IcyProbeOutcome.Supported) {
+                    adapter.notifyDataSetChanged()
+                }
+            }
+        }
+    }
+
     private fun dp(value: Int) = PhoneUi.dp(this, value)
 
     private inner class DirectoryAdapter : RecyclerView.Adapter<DirectoryAdapter.Holder>() {
@@ -1037,24 +1231,32 @@ class PhoneDirectoryActivity : AppCompatActivity() {
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
             val row = PhoneUi.row(this@PhoneDirectoryActivity).apply {
                 background = PhoneUi.shape(this@PhoneDirectoryActivity, PhoneUi.SURFACE, 14)
-                setPadding(dp(12), dp(10), dp(10), dp(10))
+                setPadding(dp(12), dp(10), dp(8), dp(10))
                 minimumHeight = dp(78)
                 layoutParams = RecyclerView.LayoutParams(-1, -2).apply {
                     bottomMargin = dp(8)
                 }
             }
 
-            val badge = TextView(this@PhoneDirectoryActivity).apply {
-                gravity = Gravity.CENTER
-                textSize = 16f
+            val addBtn = Button(this@PhoneDirectoryActivity).apply {
+                textSize = 20f
                 setTypeface(typeface, Typeface.BOLD)
-                setTextColor(PhoneUi.TEXT)
+                isAllCaps = false
                 includeFontPadding = false
+                gravity = Gravity.CENTER
+                minHeight = dp(44)
+                minimumHeight = dp(44)
+                minWidth = dp(44)
+                minimumWidth = dp(44)
+                setPadding(0, 0, 0, 0)
+                backgroundTintList = null
             }
-            row.addView(badge, LinearLayout.LayoutParams(dp(44), dp(44)))
+            row.addView(addBtn, LinearLayout.LayoutParams(dp(44), dp(44)))
 
             val labels = PhoneUi.column(this@PhoneDirectoryActivity).apply {
-                setPadding(dp(12), 0, dp(8), 0)
+                setPadding(dp(12), 0, dp(6), 0)
+                isClickable = true
+                isFocusable = true
             }
             val title = PhoneUi.text(this@PhoneDirectoryActivity, "", 16f).apply {
                 maxLines = 1
@@ -1065,6 +1267,7 @@ class PhoneDirectoryActivity : AppCompatActivity() {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
+            val pillRow = PhoneUi.row(this@PhoneDirectoryActivity)
             val qualityPill = TextView(this@PhoneDirectoryActivity).apply {
                 textSize = 11.5f
                 setTypeface(typeface, Typeface.BOLD)
@@ -1075,11 +1278,45 @@ class PhoneDirectoryActivity : AppCompatActivity() {
                 setPadding(dp(8), dp(3), dp(8), dp(3))
                 background = PhoneUi.shape(this@PhoneDirectoryActivity, 0xFF2D343E.toInt(), 8)
             }
+            val countryPill = TextView(this@PhoneDirectoryActivity).apply {
+                textSize = 11.5f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(0xFFB8C4D0.toInt())
+                includeFontPadding = false
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(dp(7), dp(3), dp(7), dp(3))
+                background = PhoneUi.shape(this@PhoneDirectoryActivity, 0xFF262C35.toInt(), 8)
+            }
+            val trackInfoPill = TextView(this@PhoneDirectoryActivity).apply {
+                text = "♪ Track info"
+                textSize = 11f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(0xFF7CE0A3.toInt())
+                includeFontPadding = false
+                maxLines = 1
+                setPadding(dp(7), dp(3), dp(7), dp(3))
+                background = PhoneUi.shape(this@PhoneDirectoryActivity, 0xFF1E3328.toInt(), 8)
+                visibility = View.GONE
+            }
+            pillRow.addView(qualityPill, LinearLayout.LayoutParams(-2, -2))
+            pillRow.addView(
+                countryPill,
+                LinearLayout.LayoutParams(-2, -2).apply {
+                    marginStart = dp(6)
+                }
+            )
+            pillRow.addView(
+                trackInfoPill,
+                LinearLayout.LayoutParams(-2, -2).apply {
+                    marginStart = dp(6)
+                }
+            )
             labels.addView(title)
             labels.addView(PhoneUi.gap(this@PhoneDirectoryActivity, 2))
             labels.addView(subtitle)
             labels.addView(PhoneUi.gap(this@PhoneDirectoryActivity, 4))
-            labels.addView(qualityPill, LinearLayout.LayoutParams(-2, -2))
+            labels.addView(pillRow, LinearLayout.LayoutParams(-2, -2))
             row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
 
             val previewBtn = PhoneUi.icon(
@@ -1093,25 +1330,18 @@ class PhoneDirectoryActivity : AppCompatActivity() {
             }
             row.addView(previewBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
 
-            val addBtn = Button(this@PhoneDirectoryActivity).apply {
-                textSize = 13f
-                isAllCaps = false
-                includeFontPadding = false
-                minHeight = dp(48)
-                minimumHeight = dp(48)
-                minWidth = dp(76)
-                minimumWidth = dp(76)
-                setPadding(dp(12), dp(8), dp(12), dp(8))
-                backgroundTintList = null
-            }
-            row.addView(
+            return Holder(
+                row,
                 addBtn,
-                LinearLayout.LayoutParams(-2, -2).apply {
-                    marginStart = dp(4)
-                }
+                labels,
+                title,
+                subtitle,
+                pillRow,
+                qualityPill,
+                countryPill,
+                trackInfoPill,
+                previewBtn
             )
-
-            return Holder(row, badge, title, subtitle, qualityPill, previewBtn, addBtn)
         }
 
         override fun onBindViewHolder(holder: Holder, position: Int) {
@@ -1119,31 +1349,67 @@ class PhoneDirectoryActivity : AppCompatActivity() {
             val theme = AppearanceTheme.current(this@PhoneDirectoryActivity)
             val added = isInActiveTarget(station.streamUrl)
             val previewing = previewingStreamUrl == station.streamUrl
+            val hasTrackInfo = icyProbeCache[station.streamUrl] is IcyProbeOutcome.Supported
 
-            holder.badge.text = monogram(station.name)
-            holder.badge.background = PhoneUi.shape(
-                this@PhoneDirectoryActivity,
-                badgeColor(station.name),
-                10
-            )
             holder.title.text = station.name
-            val locationText = station.locationAndGenre
+            val genresText = station.genresLine
             val qualityText = station.qualityLabel
-            if (locationText.isNotBlank()) {
+            val countryText = station.countryPillLabel
+
+            if (genresText.isNotBlank()) {
                 holder.subtitle.visibility = View.VISIBLE
-                holder.subtitle.text = locationText
-            } else if (qualityText.isBlank()) {
+                holder.subtitle.text = genresText
+            } else if (qualityText.isBlank() && countryText.isBlank() && !hasTrackInfo) {
                 holder.subtitle.visibility = View.VISIBLE
                 holder.subtitle.text = getString(R.string.phone_directory_default_subtitle)
             } else {
                 holder.subtitle.visibility = View.GONE
             }
+
             if (qualityText.isNotBlank()) {
                 holder.qualityPill.visibility = View.VISIBLE
                 holder.qualityPill.text = qualityText
             } else {
                 holder.qualityPill.visibility = View.GONE
             }
+
+            if (countryText.isNotBlank()) {
+                holder.countryPill.visibility = View.VISIBLE
+                holder.countryPill.text = countryText
+                val lp = holder.countryPill.layoutParams as? LinearLayout.LayoutParams
+                if (lp != null) {
+                    val desiredMargin = if (qualityText.isNotBlank()) dp(6) else 0
+                    if (lp.marginStart != desiredMargin) {
+                        lp.marginStart = desiredMargin
+                        holder.countryPill.layoutParams = lp
+                    }
+                }
+            } else {
+                holder.countryPill.visibility = View.GONE
+            }
+
+            if (hasTrackInfo) {
+                holder.trackInfoPill.visibility = View.VISIBLE
+                val lp = holder.trackInfoPill.layoutParams as? LinearLayout.LayoutParams
+                if (lp != null) {
+                    val desiredMargin = if (qualityText.isNotBlank() || countryText.isNotBlank()) dp(6) else 0
+                    if (lp.marginStart != desiredMargin) {
+                        lp.marginStart = desiredMargin
+                        holder.trackInfoPill.layoutParams = lp
+                    }
+                }
+            } else {
+                holder.trackInfoPill.visibility = View.GONE
+            }
+
+            holder.pillRow.visibility =
+                if (qualityText.isNotBlank() || countryText.isNotBlank() || hasTrackInfo) {
+                    View.VISIBLE
+                } else {
+                    View.GONE
+                }
+
+            holder.labels.setOnClickListener { showStationInfoDialog(station) }
 
             holder.previewBtn.setImageResource(
                 if (previewing) R.drawable.ic_transport_pause else R.drawable.ic_transport_play
@@ -1159,20 +1425,22 @@ class PhoneDirectoryActivity : AppCompatActivity() {
             holder.previewBtn.setOnClickListener { togglePreview(station) }
 
             if (added) {
-                holder.addBtn.text = getString(R.string.phone_directory_added)
+                holder.addBtn.text = "✓"
+                holder.addBtn.contentDescription = "Remove ${station.name}"
                 holder.addBtn.setTextColor(theme.accent)
                 holder.addBtn.background = GradientDrawable().apply {
                     setColor(PhoneUi.FIELD)
-                    cornerRadius = dp(18).toFloat()
+                    cornerRadius = dp(12).toFloat()
                     setStroke(dp(1), theme.accent)
                 }
             } else {
-                holder.addBtn.text = getString(R.string.phone_directory_add)
+                holder.addBtn.text = "+"
+                holder.addBtn.contentDescription = "Add ${station.name}"
                 holder.addBtn.setTextColor(PhoneUi.TEXT)
                 holder.addBtn.background = PhoneUi.shape(
                     this@PhoneDirectoryActivity,
                     PhoneUi.CONTROL,
-                    18
+                    12
                 )
             }
             holder.addBtn.setOnClickListener { toggleAddStation(station) }
@@ -1180,12 +1448,15 @@ class PhoneDirectoryActivity : AppCompatActivity() {
 
         inner class Holder(
             view: View,
-            val badge: TextView,
+            val addBtn: Button,
+            val labels: LinearLayout,
             val title: TextView,
             val subtitle: TextView,
+            val pillRow: LinearLayout,
             val qualityPill: TextView,
-            val previewBtn: ImageButton,
-            val addBtn: Button
+            val countryPill: TextView,
+            val trackInfoPill: TextView,
+            val previewBtn: ImageButton
         ) : RecyclerView.ViewHolder(view)
     }
 

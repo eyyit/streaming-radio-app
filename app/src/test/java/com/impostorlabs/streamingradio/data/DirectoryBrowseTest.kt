@@ -26,7 +26,8 @@ class DirectoryBrowseTest {
                 "name": "  Harbor   Jazz 91.5 ",
                 "url_resolved": "https://stream.example/jazz",
                 "country": "United States",
-                "tags": "jazz, smooth jazz",
+                "countrycode": "us",
+                "tags": "jazz, smooth jazz, united states, lounge",
                 "codec": "aac",
                 "bitrate": 128,
                 "favicon": "https://img.example/hj.png",
@@ -83,6 +84,8 @@ class DirectoryBrowseTest {
         assertEquals("Harbor Jazz 91.5", first.name)
         assertEquals("https://stream.example/jazz", first.streamUrl)
         assertEquals("Jazz", first.primaryGenre)
+        assertEquals("Jazz · Smooth Jazz · Lounge", first.genresLine)
+        assertEquals("US", first.countryPillLabel)
         assertEquals("United States · Jazz", first.locationAndGenre)
         assertEquals("AAC · 128 kbps", first.qualityLabel)
         assertEquals("United States · Jazz · AAC 128k", first.subtitle)
@@ -267,7 +270,10 @@ class DirectoryBrowseTest {
             sortOrder = DirectoryLookupClient.SortOrder.BITRATE
         )
         assertTrue(bitratePath.contains("codec=FLAC"))
-        assertTrue(bitratePath.contains("order=bitrate"))
+        assertTrue(bitratePath.contains("order=votes"))
+        assertEquals(96, DirectoryLookupClient.normalizeBitrateKbps(96000))
+        assertEquals(128, DirectoryLookupClient.normalizeBitrateKbps(128000))
+        assertEquals(320, DirectoryLookupClient.normalizeBitrateKbps(320))
     }
 
     @Test fun customPlaylistsFromDirectoryAreIndependent() {
@@ -301,5 +307,78 @@ class DirectoryBrowseTest {
         assertEquals(1, repo.sourceStations(classicalSource.id).size)
         assertTrue(repo.removeDirectoryStationFromPlaylist(classical2.streamUrl, classicalSource.id))
         assertEquals(1, repo.playlists().size)
+    }
+
+    @Test fun parseIcyStreamTitleExtractsLiveTrackMetadata() {
+        assertEquals(
+            "Radiohead - Reckoner",
+            DirectoryLookupClient.parseIcyStreamTitle("StreamTitle='Radiohead - Reckoner';StreamUrl='';")
+        )
+        assertEquals(null, DirectoryLookupClient.parseIcyStreamTitle("StreamTitle='';"))
+        assertEquals(null, DirectoryLookupClient.parseIcyStreamTitle(null))
+    }
+
+    @Test fun qualitySortRanksCodecEfficiencyAboveRawBitrate() {
+        val mp3160 = DirectoryLookupClient.DirectoryStation("1", "MP3 160", "https://s/1", "US", "rock", "MP3", 160, null, 500)
+        val aac160 = DirectoryLookupClient.DirectoryStation("2", "AAC 160", "https://s/2", "US", "rock", "AAC", 160, null, 100)
+        val mp3192 = DirectoryLookupClient.DirectoryStation("3", "MP3 192", "https://s/3", "US", "rock", "MP3", 192, null, 300)
+        val flac = DirectoryLookupClient.DirectoryStation("4", "FLAC", "https://s/4", "FR", "rock", "FLAC", 850, null, 50)
+        val aac320 = DirectoryLookupClient.DirectoryStation("5", "AAC 320", "https://s/5", "US", "rock", "AAC", 320, null, 200)
+        val mp3320 = DirectoryLookupClient.DirectoryStation("6", "MP3 320", "https://s/6", "US", "rock", "MP3", 320, null, 400)
+
+        assertTrue(aac160.qualityScore > mp3160.qualityScore)
+        assertTrue(aac160.qualityScore > mp3192.qualityScore)
+        assertTrue(aac320.qualityScore > mp3320.qualityScore)
+        assertTrue(flac.qualityScore > aac320.qualityScore)
+
+        val sorted = DirectoryLookupClient.filterAndSortStations(
+            stations = listOf(mp3160, aac160, mp3192, flac, aac320, mp3320),
+            sortOrder = DirectoryLookupClient.SortOrder.BITRATE
+        )
+        assertEquals(
+            listOf("FLAC", "AAC 320", "MP3 320", "AAC 160", "MP3 192", "MP3 160"),
+            sorted.map { it.name }
+        )
+    }
+
+    @Test fun reorderLocalPlaylistPersistsAcrossReload() {
+        val repo = fresh()
+        val s1 = DirectoryLookupClient.DirectoryStation("1", "WQXR", "https://s/1", "US", "classical", "AAC", 128, null, 100)
+        val s2 = DirectoryLookupClient.DirectoryStation("2", "Classic FM", "https://s/2", "GB", "classical", "MP3", 192, null, 90)
+        val s3 = DirectoryLookupClient.DirectoryStation("3", "BR-Klassik", "https://s/3", "DE", "classical", "MP3", 128, null, 80)
+
+        val src = repo.addDirectoryStationToPlaylist(s1, newPlaylistName = "Classical")
+        repo.addDirectoryStationToPlaylist(s2, targetSourceId = src.id)
+        repo.addDirectoryStationToPlaylist(s3, targetSourceId = src.id)
+
+        assertEquals(listOf("WQXR", "Classic FM", "BR-Klassik"), repo.sourceStations(src.id).map { it.title })
+        assertTrue(repo.reorderLocalPlaylist(src.id, listOf(s3.streamUrl, s1.streamUrl, s2.streamUrl)))
+        assertEquals(listOf("BR-Klassik", "WQXR", "Classic FM"), repo.sourceStations(src.id).map { it.title })
+
+        val reloaded = fresh()
+        assertEquals(listOf("BR-Klassik", "WQXR", "Classic FM"), reloaded.sourceStations(src.id).map { it.title })
+
+        // Move a station from Classical to a brand-new Jazz playlist
+        val movedStation = reloaded.sourceStations(src.id).first()
+        val jazzSrc = reloaded.moveStationToLocalPlaylist(
+            station = movedStation,
+            fromSourceId = src.id,
+            newPlaylistName = "Jazz",
+            copyOnly = false
+        )
+        assertEquals("Jazz", jazzSrc.name)
+        assertEquals(listOf("BR-Klassik"), reloaded.sourceStations(jazzSrc.id).map { it.title })
+        assertEquals(listOf("WQXR", "Classic FM"), reloaded.sourceStations(src.id).map { it.title })
+
+        // Copy a station from Classical to Jazz (keeps it in Classical too)
+        val copiedStation = reloaded.sourceStations(src.id).first()
+        reloaded.moveStationToLocalPlaylist(
+            station = copiedStation,
+            fromSourceId = src.id,
+            targetSourceId = jazzSrc.id,
+            copyOnly = true
+        )
+        assertEquals(listOf("BR-Klassik", "WQXR"), reloaded.sourceStations(jazzSrc.id).map { it.title })
+        assertEquals(listOf("WQXR", "Classic FM"), reloaded.sourceStations(src.id).map { it.title })
     }
 }

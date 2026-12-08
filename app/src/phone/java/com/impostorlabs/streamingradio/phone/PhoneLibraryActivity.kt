@@ -956,10 +956,15 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
             PhoneUi.text(this, "Choose what plays next", 14f, true)
         )
 
-        val collectionEntries = listOf(
-            StreamingRadioService.ROUTE_CATALOG to "${repo.all().size} stations",
-            StreamingRadioService.ROUTE_STARRED to "${repo.starred().size} stations"
-        )
+        fun stationCountLabel(count: Int) = if (count == 1) "1 station" else "$count stations"
+        val collectionEntries = buildList {
+            add(StreamingRadioService.ROUTE_CATALOG to stationCountLabel(repo.all().size))
+            add(StreamingRadioService.ROUTE_STARRED to stationCountLabel(repo.starred().size))
+            for (source in repo.playlists()) {
+                val count = repo.sourceStations(source.id).size
+                add("/playlist/${source.id}" to stationCountLabel(count))
+            }
+        }
         collectionEntries.forEach { (parent, detail) ->
             val collectionSelected = parent == prefs.activeBrowseParent ||
                 (parent == StreamingRadioService.ROUTE_CATALOG &&

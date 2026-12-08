@@ -16,7 +16,7 @@
     </queries>
 
     <application
-        android:allowBackup="false"
+        android:allowBackup="true"
         android:appCategory="audio"
         android:theme="@style/Theme.StreamingRadio"
         tools:replace="android:allowBackup,android:theme">

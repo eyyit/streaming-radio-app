@@ -233,7 +233,7 @@ class PhoneFlowUiTest {
             descendants(root).first { it.contentDescription == "Choose playback collection" }.performClick()
             val chooser = root.findViewWithTag<View>("phone_collection_chooser")
             assertEquals(
-                listOf("All stations", "Favorites", "Play mode: Saved order", "Play mode: Shuffle"),
+                listOf("All stations", "Favorites", "Test list", "Play mode: Saved order", "Play mode: Shuffle"),
                 descendants(chooser)
                     .mapNotNull { it.contentDescription?.toString()?.substringBefore(", ") }
                     .filter { it.isNotBlank() }

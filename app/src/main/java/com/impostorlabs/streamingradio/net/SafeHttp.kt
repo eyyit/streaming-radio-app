@@ -239,6 +239,62 @@ object SafeHttp {
         }
     }
 
+    data class IcyProbeSample(
+        val metaInt: Int,
+        val icyName: String?,
+        val rawMetadataBlock: String?
+    )
+
+    @Throws(IOException::class)
+    fun probeIcyMetadata(
+        url: String,
+        userAgent: String,
+        timeoutMs: Int = 3500,
+        allowHttp: Boolean = true
+    ): IcyProbeSample {
+        return exchange(
+            address = url,
+            agent = userAgent,
+            durationMillis = timeoutMs,
+            cleartextAllowed = allowHttp,
+            method = "GET",
+            extraHeaders = mapOf("Icy-MetaData" to "1")
+        ) { channel, window ->
+            val metaInt = channel.getHeaderField("icy-metaint")?.trim()?.toIntOrNull() ?: 0
+            val icyName = channel.getHeaderField("icy-name")?.trim()?.takeIf { it.isNotEmpty() }
+            if (metaInt !in 1..65536) {
+                return@exchange IcyProbeSample(metaInt = metaInt, icyName = icyName, rawMetadataBlock = null)
+            }
+            val rawBlock = runCatching {
+                channel.inputStream.use { input ->
+                    val skipBuf = ByteArray(4096)
+                    var remaining = metaInt
+                    while (remaining > 0) {
+                        window.checkActive()
+                        val read = input.read(skipBuf, 0, minOf(skipBuf.size, remaining))
+                        if (read <= 0) return@use null
+                        remaining -= read
+                    }
+                    window.checkActive()
+                    val lenByte = input.read()
+                    if (lenByte <= 0) return@use null
+                    val metaLen = (lenByte and 0xFF) * 16
+                    if (metaLen !in 1..4080) return@use null
+                    val metaBuf = ByteArray(metaLen)
+                    var offset = 0
+                    while (offset < metaLen) {
+                        window.checkActive()
+                        val read = input.read(metaBuf, offset, metaLen - offset)
+                        if (read <= 0) break
+                        offset += read
+                    }
+                    if (offset == 0) null else String(metaBuf, 0, offset, Charsets.UTF_8)
+                }
+            }.getOrNull()
+            IcyProbeSample(metaInt = metaInt, icyName = icyName, rawMetadataBlock = rawBlock)
+        }
+    }
+
     @Throws(IOException::class)
     fun getText(
         url: String,
@@ -379,6 +435,7 @@ object SafeHttp {
         cleartextAllowed: Boolean,
         method: String,
         permittedHosts: Set<String>? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
         receive: (HttpURLConnection, RequestWindow) -> T
     ): T {
         if (durationMillis <= 0) throw IOException("Invalid timeout")
@@ -395,6 +452,9 @@ object SafeHttp {
                 try {
                     window.attach(channel)
                     prepareRequest(channel, agent, window.socketTimeoutMillis(), method)
+                    for ((headerName, headerValue) in extraHeaders) {
+                        channel.setRequestProperty(headerName, headerValue)
+                    }
 
                     val response = channel.responseCode
                     window.checkActive()

@@ -374,6 +374,151 @@ class StationCatalog internal constructor(
         removeDirectoryStationFromPlaylistLocked(streamUri, sourceId = sourceId)
     }
 
+    fun reorderLocalPlaylist(
+        sourceId: String,
+        orderedStreamUris: List<String>
+    ): Boolean = synchronized(mutationLock) {
+        reorderLocalPlaylistLocked(sourceId, orderedStreamUris)
+    }
+
+    suspend fun reorderLocalPlaylistAsync(
+        sourceId: String,
+        orderedStreamUris: List<String>
+    ): Boolean = persist {
+        reorderLocalPlaylistLocked(sourceId, orderedStreamUris)
+    }
+
+    fun moveStationToLocalPlaylist(
+        station: RadioStation,
+        fromSourceId: String,
+        targetSourceId: String? = null,
+        newPlaylistName: String? = null,
+        copyOnly: Boolean = false
+    ): PlaylistSource = synchronized(mutationLock) {
+        moveStationToLocalPlaylistLocked(station, fromSourceId, targetSourceId, newPlaylistName, copyOnly)
+    }
+
+    suspend fun moveStationToLocalPlaylistAsync(
+        station: RadioStation,
+        fromSourceId: String,
+        targetSourceId: String? = null,
+        newPlaylistName: String? = null,
+        copyOnly: Boolean = false
+    ): PlaylistSource = persist {
+        moveStationToLocalPlaylistLocked(station, fromSourceId, targetSourceId, newPlaylistName, copyOnly)
+    }
+
+    private fun moveStationToLocalPlaylistLocked(
+        station: RadioStation,
+        fromSourceId: String,
+        targetSourceId: String?,
+        newPlaylistName: String?,
+        copyOnly: Boolean
+    ): PlaylistSource {
+        val previous = state
+        val trimmedNewName = newPlaylistName?.trim().orEmpty()
+        val existingTarget = when {
+            !targetSourceId.isNullOrBlank() ->
+                previous.sources.firstOrNull { it.id == targetSourceId && it.isLocal }
+                    ?: throw IllegalArgumentException("Selected playlist is unavailable.")
+            trimmedNewName.isNotEmpty() ->
+                previous.sources.firstOrNull {
+                    it.isLocal && it.name.equals(trimmedNewName, ignoreCase = true)
+                }
+            else ->
+                previous.sources.firstOrNull { it.url == PlaylistLibrary.DIRECTORY_COLLECTION_URL }
+        }
+        if (existingTarget != null && existingTarget.id == fromSourceId) {
+            return existingTarget
+        }
+
+        val address = existingTarget?.url ?: if (trimmedNewName.isNotEmpty()) {
+            "local:imported:${UUID.randomUUID()}"
+        } else {
+            PlaylistLibrary.DIRECTORY_COLLECTION_URL
+        }
+        val existingStations = existingTarget
+            ?.let { previous.contents[it.url].orEmpty() }
+            .orEmpty()
+        val updatedStations = if (existingStations.any { it.streamUri == station.streamUri }) {
+            existingStations
+        } else {
+            existingStations + station
+        }
+        val body = PlaylistM3uCodec.format(updatedStations)
+        val parsed = parseBody(body, address)
+        val targetSource = existingTarget?.copy(stationCount = parsed.size)
+            ?: if (trimmedNewName.isNotEmpty()) {
+                PlaylistSource(
+                    id = "pl_${UUID.randomUUID()}",
+                    url = address,
+                    name = localName(trimmedNewName),
+                    stationCount = parsed.size
+                )
+            } else {
+                PlaylistSource(
+                    id = PlaylistLibrary.DIRECTORY_COLLECTION_ID,
+                    url = address,
+                    name = PlaylistLibrary.DIRECTORY_COLLECTION_NAME,
+                    stationCount = parsed.size
+                )
+            }
+        val installed = installLocked(
+            source = targetSource,
+            downloaded = Download(body, parsed),
+            replacingId = existingTarget?.id
+        )
+        if (!copyOnly) {
+            val fromSource = state.sources.firstOrNull { it.id == fromSourceId }
+            if (fromSource != null && fromSource.isLocal) {
+                removeDirectoryStationFromPlaylistLocked(station.streamUri, sourceId = fromSourceId)
+            }
+        }
+        return installed
+    }
+
+    private fun reorderLocalPlaylistLocked(
+        sourceId: String,
+        orderedStreamUris: List<String>
+    ): Boolean {
+        val previous = state
+        val existingSource = previous.sources.firstOrNull { it.id == sourceId && it.isLocal }
+            ?: return false
+        val address = existingSource.url
+        val existingStations = previous.contents[address].orEmpty()
+        if (existingStations.size <= 1) return false
+
+        val byUri = LinkedHashMap<String, RadioStation>(existingStations.size)
+        for (station in existingStations) {
+            byUri.putIfAbsent(station.streamUri, station)
+        }
+        val reordered = ArrayList<RadioStation>(existingStations.size)
+        val used = HashSet<String>(existingStations.size)
+        for (rawUri in orderedStreamUris) {
+            val normalized = httpUrlOrNull(rawUri) ?: rawUri.trim()
+            val match = byUri[normalized] ?: byUri[rawUri]
+            if (match != null && used.add(match.streamUri)) {
+                reordered.add(match)
+            }
+        }
+        for (station in existingStations) {
+            if (used.add(station.streamUri)) {
+                reordered.add(station)
+            }
+        }
+        if (reordered.map { it.streamUri } == existingStations.map { it.streamUri }) {
+            return false
+        }
+        val body = PlaylistM3uCodec.format(reordered)
+        val parsed = parseBody(body, address)
+        installLocked(
+            source = existingSource.copy(stationCount = parsed.size),
+            downloaded = Download(body, parsed),
+            replacingId = existingSource.id
+        )
+        return true
+    }
+
     private fun addDirectoryStationToPlaylistLocked(
         entry: DirectoryLookupClient.DirectoryStation,
         targetSourceId: String?,
