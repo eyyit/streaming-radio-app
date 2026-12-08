@@ -78,7 +78,7 @@ internal class StreamingRadioLibraryCallback(
             items: List<MediaItem>
         )
         fun forgetArtworkPage(browser: MediaSession.ControllerInfo, parentId: String?)
-        fun resolveResumption(): MediaSession.MediaItemsWithStartPosition
+        fun resolveResumption(isForPlayback: Boolean): MediaSession.MediaItemsWithStartPosition
         fun resolveSelection(
             mediaItems: List<MediaItem>,
             startIndex: Int,
@@ -291,16 +291,23 @@ internal class StreamingRadioLibraryCallback(
         return Futures.immediateFuture(LibraryResult.ofVoid())
     }
 
-    @Deprecated("Deprecated in Media3")
     override fun onPlaybackResumption(
         mediaSession: MediaSession,
-        controller: MediaSession.ControllerInfo
+        controller: MediaSession.ControllerInfo,
+        isForPlayback: Boolean
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
         if (host.isStopped || !host.controllerAccess(controller).controlPlayback) {
             return deniedPlayback()
         }
-        return selectionFuture { host.resolveResumption() }
+        return selectionFuture { host.resolveResumption(isForPlayback) }
     }
+
+    @Deprecated("Deprecated in Media3")
+    override fun onPlaybackResumption(
+        mediaSession: MediaSession,
+        controller: MediaSession.ControllerInfo
+    ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> =
+        onPlaybackResumption(mediaSession, controller, isForPlayback = true)
 
     override fun onSetMediaItems(
         mediaSession: MediaSession,

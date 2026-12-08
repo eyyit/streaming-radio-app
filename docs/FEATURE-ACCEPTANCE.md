@@ -67,8 +67,11 @@ release. Failed or unverified checks hold the affected release.
   Settings, artwork-loading descriptions and legal notices. Obtain runtime
   evidence for the actual host wherever the behavior depends on it.
 - Verify cold physical play/pause-dial resumption from the Home media tile
-  without first opening the app. Preserve the Media3 media-button receiver,
-  verified legacy-controller access and playback-resumption callback contracts.
+  without first opening the app. Preserve `StreamingRadioService.onCreate()`
+  idle priming of `preferredResumeStation()` (non-`STATE_NONE`, `playWhenReady = false`,
+  no `prepare()`, no spurious visit), `ActiveStreamPlayerProxy` auto-prepare on
+  `play()`/`setPlayWhenReady(true)`, 3-arg `onPlaybackResumption(session, controller, isForPlayback)`,
+  the Media3 media-button receiver, and verified legacy-controller access.
 - On transfer-enabled releases, verify QR pairing, playlist handoff and retained
   provider configuration with the paired phone and AAOS host. The paired
   0.23.0 transfer behavior remains a baseline, not evidence for a new candidate.

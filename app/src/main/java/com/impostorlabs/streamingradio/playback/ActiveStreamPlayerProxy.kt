@@ -120,6 +120,18 @@ class ActiveStreamPlayerProxy(player: Player) : ForwardingPlayer(player) {
         }
     }
 
+    override fun play() {
+        prepareIfIdleOrEnded()
+        super.play()
+    }
+
+    override fun setPlayWhenReady(playWhenReady: Boolean) {
+        if (playWhenReady) {
+            prepareIfIdleOrEnded()
+        }
+        super.setPlayWhenReady(playWhenReady)
+    }
+
     override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
         announceSelection(mediaItemIndex)
         playback.seekTo(mediaItemIndex, positionMs)
@@ -273,11 +285,16 @@ class ActiveStreamPlayerProxy(player: Player) : ForwardingPlayer(player) {
         }
     }
 
-    private fun prepareIfRequested() {
-        if (!playback.playWhenReady || playback.mediaItemCount <= 0) return
+    private fun prepareIfIdleOrEnded() {
+        if (playback.mediaItemCount <= 0) return
         when (playback.playbackState) {
             Player.STATE_IDLE, Player.STATE_ENDED -> playback.prepare()
             Player.STATE_BUFFERING, Player.STATE_READY -> Unit
         }
+    }
+
+    private fun prepareIfRequested() {
+        if (!playback.playWhenReady) return
+        prepareIfIdleOrEnded()
     }
 }

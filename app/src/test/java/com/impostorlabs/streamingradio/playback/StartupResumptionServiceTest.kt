@@ -1381,6 +1381,164 @@ class StartupResumptionServiceTest {
         }
     }
 
+    @Test
+    fun coldServiceStartPrimesPreferredStationIdleWithoutAutoplayOrVisit() {
+        val expected = catalog.all().first()
+        settings.activeBrowseParent = ""
+        settings.historyIds = emptyList()
+
+        val controller = Robolectric.buildService(StreamingRadioService::class.java)
+        try {
+            controller.create()
+            val session = controller.get().onGetSession(localAppController)!!
+            val player = session.player
+
+            assertNotNull("Cold boot should prime a resumable station", player.currentMediaItem)
+            assertEquals(
+                expected.channelId,
+                RadioStation.parseChannelId(player.currentMediaItem!!.mediaId)
+            )
+            assertEquals(Player.STATE_IDLE, player.playbackState)
+            assertFalse("Cold boot priming must never autoplay", player.playWhenReady)
+            assertEquals("", AppPreferences(context).activeBrowseParent)
+            assertTrue("Cold boot priming must not record a visit", AppPreferences(context).historyIds.isEmpty())
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun playOnColdPrimedIdlePlayerPreparesAndStartsPlayback() {
+        val stations = catalog.all()
+        withService { _, player, _, session ->
+            val queue = stations.map {
+                MediaItem.Builder()
+                    .setMediaId(it.sessionItemId)
+                    .setUri(it.streamUri)
+                    .build()
+            }
+            player.setMediaItems(queue, 0, C.TIME_UNSET)
+            assertEquals(Player.STATE_IDLE, player.playbackState)
+            assertFalse(player.playWhenReady)
+
+            session.player.play()
+
+            assertTrue(player.playWhenReady)
+            assertNotEquals(
+                "Playing an idle primed station must prepare the player",
+                Player.STATE_IDLE,
+                player.playbackState
+            )
+            assertEquals(
+                stations.first().channelId,
+                RadioStation.parseChannelId(player.currentMediaItem!!.mediaId)
+            )
+        }
+    }
+
+    @Test
+    fun threeArgPlaybackResumptionQueryDoesNotMutateBlankScopeUntilPlayback() {
+        val expected = catalog.all().first()
+        settings.activeBrowseParent = ""
+        withService { _, player, callback, session ->
+            val queryResult = callback.onPlaybackResumption(
+                session,
+                localAppController,
+                false
+            ).get()
+            assertEquals(
+                expected.channelId,
+                RadioStation.parseChannelId(queryResult.mediaItems[queryResult.startIndex].mediaId)
+            )
+            assertEquals("", AppPreferences(context).activeBrowseParent)
+            assertFalse(player.playWhenReady)
+
+            val playResult = callback.onPlaybackResumption(
+                session,
+                localAppController,
+                true
+            ).get()
+            assertEquals(
+                expected.channelId,
+                RadioStation.parseChannelId(playResult.mediaItems[playResult.startIndex].mediaId)
+            )
+            assertEquals(
+                StreamingRadioService.ROUTE_CATALOG,
+                AppPreferences(context).activeBrowseParent
+            )
+            assertFalse(player.playWhenReady)
+        }
+    }
+
+    @Test
+    fun coldServiceStartAcceptsPhysicalPlayPauseDialAndStartsPlayback() {
+        val expected = catalog.all().first()
+        settings.activeBrowseParent = ""
+        settings.historyIds = emptyList()
+
+        val controller = Robolectric.buildService(StreamingRadioService::class.java)
+        try {
+            controller.create()
+            val service = controller.get()
+            val session = service.onGetSession(localAppController)!!
+            val callback = service.createTestLibraryCallback()
+            val player = session.player
+
+            assertNotNull("Cold boot must prime a station so AAOS never sees STATE_NONE", player.currentMediaItem)
+            assertEquals(
+                expected.channelId,
+                RadioStation.parseChannelId(player.currentMediaItem!!.mediaId)
+            )
+            assertTrue(player.isCommandAvailable(Player.COMMAND_PLAY_PAUSE))
+            assertTrue(player.isCommandAvailable(Player.COMMAND_PREPARE))
+            assertEquals(Player.STATE_IDLE, player.playbackState)
+            assertFalse(player.playWhenReady)
+
+            val carInputController = MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+                "com.android.car",
+                -1,
+                android.os.Process.SYSTEM_UID,
+                MediaSession.ControllerInfo.LEGACY_CONTROLLER_VERSION,
+                0,
+                false,
+                Bundle.EMPTY,
+                true
+            )
+            val untrustedController = MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+                "untrusted.test",
+                10,
+                20,
+                0,
+                0,
+                false,
+                Bundle.EMPTY,
+                false
+            )
+            val playPauseDown = Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(
+                Intent.EXTRA_KEY_EVENT,
+                android.view.KeyEvent(
+                    android.view.KeyEvent.ACTION_DOWN,
+                    android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                )
+            )
+            assertTrue(callback.onConnect(session, carInputController).isAccepted)
+            assertFalse(
+                "Trusted AAOS play/pause dial must pass through to Media3 default handler",
+                callback.onMediaButtonEvent(session, carInputController, playPauseDown)
+            )
+            assertTrue(
+                "Untrusted media button caller must still be blocked",
+                callback.onMediaButtonEvent(session, untrustedController, playPauseDown)
+            )
+
+            player.play()
+            assertTrue("Cold dial play must start playback without opening UI", player.playWhenReady)
+            assertNotEquals(Player.STATE_IDLE, player.playbackState)
+        } finally {
+            controller.destroy()
+        }
+    }
+
     private fun assertResume(
         parent: String,
         selected: RadioStation,

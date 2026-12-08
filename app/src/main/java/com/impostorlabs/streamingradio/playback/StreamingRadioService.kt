@@ -199,6 +199,7 @@ class StreamingRadioService : MediaLibraryService() {
 
         LivePlaybackHub.dispatch(PlaybackSignal.ClearAll)
         restoreStationTraversal()
+        primeInitialResumption(player)
 
         val listener = newPlayerListener()
         registeredPlayerListener = listener
@@ -210,6 +211,7 @@ class StreamingRadioService : MediaLibraryService() {
         publishRecoveryState()
 
         coordinator().stationChanged(currentStation()?.channelId)
+        refreshQueueAroundCurrent()
         refreshSessionCommands()
         publishTransport(player)
 
@@ -1843,8 +1845,10 @@ class StreamingRadioService : MediaLibraryService() {
                     parentId: String?
                 ) = this@StreamingRadioService.forgetArtworkPage(browser, parentId)
 
-                override fun resolveResumption(): MediaSession.MediaItemsWithStartPosition =
-                    this@StreamingRadioService.resolveResumption()
+                override fun resolveResumption(
+                    isForPlayback: Boolean
+                ): MediaSession.MediaItemsWithStartPosition =
+                    this@StreamingRadioService.resolveResumption(isForPlayback)
 
                 override fun resolveSelection(
                     mediaItems: List<MediaItem>,
@@ -1857,7 +1861,31 @@ class StreamingRadioService : MediaLibraryService() {
         )
 
     @androidx.annotation.OptIn(UnstableApi::class)
-    private fun resolveResumption(): MediaSession.MediaItemsWithStartPosition {
+    private fun primeInitialResumption(player: ExoPlayer) {
+        if (stopped || player.mediaItemCount > 0 || !libraryDependenciesAvailable()) return
+        val station = validStation(catalog?.preferredResumeStation()) ?: return
+        val tree = resolver()
+        val parent = tree.activeParent()
+        alignTraversal(parent)
+        val resumption = selectionQueue(station, parent, C.TIME_UNSET)
+        if (
+            resumption.mediaItems.isEmpty() ||
+            resumption.startIndex !in resumption.mediaItems.indices
+        ) {
+            return
+        }
+        player.setMediaItems(
+            resumption.mediaItems,
+            resumption.startIndex,
+            resumption.startPositionMs
+        )
+        observedChannelId = station.channelId
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun resolveResumption(
+        isForPlayback: Boolean = true
+    ): MediaSession.MediaItemsWithStartPosition {
         val player = engine
         if (player != null && player.currentMediaItem != null && player.mediaItemCount > 0) {
             val loaded = loadedItems(player)
@@ -1870,7 +1898,11 @@ class StreamingRadioService : MediaLibraryService() {
 
         val station = validStation(catalog?.preferredResumeStation())
             ?: throw IllegalStateException("No station is available to resume")
-        val parent = activateCollection(resolver().activeParent())
+        val parent = if (isForPlayback) {
+            activateCollection(resolver().activeParent())
+        } else {
+            resolver().activeParent()
+        }
         return selectionQueue(station, parent, C.TIME_UNSET)
     }
 
