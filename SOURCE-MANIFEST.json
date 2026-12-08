@@ -1,8 +1,8 @@
 {
   "formatVersion": 1,
   "project": "Streaming Radio independent source candidate",
-  "gitHead": "9c9df112339f5aa34ff7af5120a306430403f17d",
-  "workingTree": "dirty",
+  "gitHead": "e81785635168d9a43a8bdd77a87a8b5c3f50ad32",
+  "workingTree": "clean",
   "hashAlgorithm": "SHA-256",
   "selfHashExcluded": true,
   "manifestFilesExcludedFromIncludedFiles": [
@@ -322,8 +322,8 @@
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/ActiveStreamPlayerProxy.kt",
-      "size": 9336,
-      "sha256": "a2c90af5f70e19611cd7ec7f5da4b5a5a5c872e9274216cb3795bf695826efb9"
+      "size": 9704,
+      "sha256": "55214cc4586946a0c840724979915388a15904cd133853200eb79dd511508854"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/ArtworkAccessPolicy.kt",
@@ -477,13 +477,13 @@
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/StreamingRadioLibraryCallback.kt",
-      "size": 14886,
-      "sha256": "575a13e950c75f1513ca77732019871a160420bd5ab9c32272401b780d4bee05"
+      "size": 15222,
+      "sha256": "671a6ab61b042702a8caa7d0bf94752c7e95e6289ed6c035cc82ffe111e9f298"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/StreamingRadioService.kt",
-      "size": 82547,
-      "sha256": "f4a809fc472100d2592052a17b1ffd7c2f8053458529d7716a19a4df9bfba4a7"
+      "size": 83663,
+      "sha256": "75e1e4a13ca9342fb04e2b037c618038bb36d54dcbb2e808c75d40611d4c47af"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/StreamMetadataCoordinator.kt",
@@ -1237,8 +1237,8 @@
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/StartupResumptionServiceTest.kt",
-      "size": 69175,
-      "sha256": "757d6f60667a4077ef8df0271bec598462dd2eb8176cb9895a044b6ed8345872"
+      "size": 75375,
+      "sha256": "9220addb34aa51116184abf2fa4477dec5a8305a19d802aad1b294ba49906061"
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/StationArtworkPreloadPruneTest.kt",
@@ -1532,8 +1532,8 @@
     },
     {
       "path": "docs/FEATURE-ACCEPTANCE.md",
-      "size": 16905,
-      "sha256": "25da428a0a3cc410e489f0adba2ef9bada8cc984afd93c0a2f7f0de27a4ecf36"
+      "size": 17173,
+      "sha256": "0fac58c94c7f760755037a29b09e906305c9d574d703f509257f09fbc7c84f6b"
     },
     {
       "path": "docs/privacy.html",
@@ -1568,7 +1568,7 @@
     {
       "path": "gradle.properties",
       "size": 286,
-      "sha256": "171ed06e1f5a7e4922bc580a2bafa5208b87ffce49df9023a3b4da66a480905c"
+      "sha256": "4f5ca61a7a690ade2b7deb3b63621c4e83ed9705e5132b0d6f80d4e0dcfa8003"
     },
     {
       "path": "gradle/wrapper/gradle-wrapper.jar",
@@ -1767,7 +1767,6 @@
     }
   ],
   "warnings": [
-    "Working tree is dirty; Git HEAD does not identify the exported file contents.",
     "Local or emulator endpoint appears in tools/aaos-fixture-server.cjs.",
     "Reviewed reserved-domain rejection fixture in app/src/test/java/com/impostorlabs/streamingradio/data/PlaylistLibraryTest.kt:84",
     "Reviewed reserved-domain rejection fixture in app/src/test/java/com/impostorlabs/streamingradio/data/PlaylistNamesTest.kt:62",
