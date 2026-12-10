@@ -144,14 +144,6 @@ for (const sourceFile of [
 ]) {
   addFile(sourceFile);
 }
-for (const transferFile of [
-  'README.md', 'SETUP.md', 'package.json', 'firebase.json',
-  'database.rules.json', 'generate-rules.mjs'
-]) {
-  addFile('phone-transfer/' + transferFile);
-}
-addTree('phone-transfer/public');
-addTree('phone-transfer/tests');
 addFile('docs/WORKSTREAMS.md');
 addFile('docs/FEATURE-ACCEPTANCE.md');
 addFile('docs/DESIGN-SYSTEM.md');

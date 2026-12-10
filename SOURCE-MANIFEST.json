@@ -1,8 +1,8 @@
 {
   "formatVersion": 1,
   "project": "Streaming Radio independent source candidate",
-  "gitHead": "e81785635168d9a43a8bdd77a87a8b5c3f50ad32",
-  "workingTree": "clean",
+  "gitHead": "6aee0615db707d5069b72f47471c14c520154800",
+  "workingTree": "dirty",
   "hashAlgorithm": "SHA-256",
   "selfHashExcluded": true,
   "manifestFilesExcludedFromIncludedFiles": [
@@ -32,8 +32,8 @@
     },
     {
       "path": ".github/workflows/android-ci.yml",
-      "size": 3262,
-      "sha256": "2a71f46fcb1021e85c0047e53033ee7d64bd0571e290a868941d8c7bded0ce28"
+      "size": 2437,
+      "sha256": "6b0abb26c072a6f76d51f7b302f50b424120f15c3b8444c929731072c544b80d"
     },
     {
       "path": ".gitignore",
@@ -47,8 +47,8 @@
     },
     {
       "path": "app/build.gradle.kts",
-      "size": 10956,
-      "sha256": "2cacdc98d40756aef0ca0fb0e6a68db323c04fe49082c640f2d68cda3bbd7f70"
+      "size": 10439,
+      "sha256": "4b5a0207d074d8fc0c1234dce5c3ad7464191d0fab56a6005bd5016aedaaf71e"
     },
     {
       "path": "app/src/androidTest/java/com/impostorlabs/streamingradio/data/PlaylistRefreshCancellationRegression.kt",
@@ -87,8 +87,8 @@
     },
     {
       "path": "app/src/androidTestAutomotive/java/com/impostorlabs/streamingradio/automotive/PrototypeSmokeInstrumentation.kt",
-      "size": 59225,
-      "sha256": "1efca437017af1d338f3ee4085db9ee457af514d7b72d009eb41a7f6a4cb5c37"
+      "size": 59270,
+      "sha256": "4498f7a044ecabd7b4ac25bc9028393d3a84253ef16d1f193092ea0e965980f2"
     },
     {
       "path": "app/src/automotive/AndroidManifest.xml",
@@ -122,8 +122,8 @@
     },
     {
       "path": "app/src/automotive/java/com/impostorlabs/streamingradio/automotive/RadioManagement.kt",
-      "size": 86265,
-      "sha256": "4d9178f92779f02fbd7276990ffdded4fb039f299c7254bb7f1d0e0095bb7bb1"
+      "size": 73134,
+      "sha256": "add5bb2296e4c6472e9cb040e3bb29011a3d6b5dc4b45169055be0034ee8b249"
     },
     {
       "path": "app/src/automotive/java/com/impostorlabs/streamingradio/automotive/StationImageDialog.kt",
@@ -207,8 +207,8 @@
     },
     {
       "path": "app/src/main/assets/legal/dependency-notices.txt",
-      "size": 1740,
-      "sha256": "55256e21749cc95f6501910c07af57d1dd38b74d129e19e44fd564fb18550e95"
+      "size": 1534,
+      "sha256": "60027154a3608b0d81fa3cd93c70a22b31a9ccce4465d8024daaad21800c8856"
     },
     {
       "path": "app/src/main/assets/legal/lucide-isc.txt",
@@ -217,8 +217,8 @@
     },
     {
       "path": "app/src/main/assets/legal/open-source-notices.txt",
-      "size": 16405,
-      "sha256": "438bc41ca58a9079dd26677f2a9b23ebfdb3c6cc8ed9ee57702fcf40199a406e"
+      "size": 15908,
+      "sha256": "f1ca764041b0d5095a9fbb3b8abe6c095650681e3a5dfbbb9c71a6de58a15bf5"
     },
     {
       "path": "app/src/main/assets/legal/openai-loading-indicator-MIT.txt",
@@ -227,13 +227,13 @@
     },
     {
       "path": "app/src/main/assets/legal/privacy-policy.txt",
-      "size": 4754,
-      "sha256": "a477867da371cde7a7a391d5736c0802dbacd15bec3f79bca7677ab11b1bfcdc"
+      "size": 3564,
+      "sha256": "fef5880d1156f995a99a5e9f74bddda27feef2afd2fa4c7a4cde94f532734e09"
     },
     {
       "path": "app/src/main/assets/legal/runtime-dependency-notices.txt",
-      "size": 50566,
-      "sha256": "524886409035c31dd154d2bbd86c63785f264249a59ee5623c81d970b6418943"
+      "size": 50374,
+      "sha256": "d90e9a06947d1776e0f80ea24387720d4bf069341b3f438fb25ffce85c3df8cd"
     },
     {
       "path": "app/src/main/assets/stations.json",
@@ -252,8 +252,8 @@
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/data/AppPreferences.kt",
-      "size": 27435,
-      "sha256": "0d6378576eed06effa31fb46851e68d45df512467a00074f31de527243a7ced6"
+      "size": 27688,
+      "sha256": "afd496254307c8c31336506d62723fb0b58ea2327def848369cce84b08891a42"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/data/CatalogLimits.kt",
@@ -322,8 +322,8 @@
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/ActiveStreamPlayerProxy.kt",
-      "size": 9704,
-      "sha256": "55214cc4586946a0c840724979915388a15904cd133853200eb79dd511508854"
+      "size": 9944,
+      "sha256": "a654e168846c10e7b5ac75d18c0fdd905af891800c9d504dd6a276709780dd86"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/ArtworkAccessPolicy.kt",
@@ -347,8 +347,8 @@
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/AudioStreamFormat.kt",
-      "size": 7075,
-      "sha256": "a0668d7561c8342b77c4986b06823083fc8472a9ed8e5c3d557a9227cdfa9261"
+      "size": 7485,
+      "sha256": "d913e08de9e8ebe18318751f033aeded5826931bb1d736a5b6217b1c44c7155a"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/AudioWaitLabel.kt",
@@ -357,8 +357,8 @@
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/AutomotiveText.kt",
-      "size": 1987,
-      "sha256": "d17fb473d3c18d5ce07babe1e49e614ab7f42e3d67a979abd876e2448daa3ffa"
+      "size": 8009,
+      "sha256": "8ef9e8e8dbb8c374f15c2cdf6feceddd157fd9730f102d5c47be2453e7ed58fe"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/BrowsePage.kt",
@@ -442,8 +442,8 @@
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/SessionMetadataComposer.kt",
-      "size": 14490,
-      "sha256": "c667e5f29416c885adae516bd47de996f02180913e39dbe39a727afa0f827c1d"
+      "size": 14610,
+      "sha256": "2c5a3a07bc67ba39791d9902598a0d7eb48c1746079fb18bfc9ee8368e51d3a2"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/StationArtworkPageCoordinator.kt",
@@ -477,13 +477,13 @@
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/StreamingRadioLibraryCallback.kt",
-      "size": 15222,
-      "sha256": "671a6ab61b042702a8caa7d0bf94752c7e95e6289ed6c035cc82ffe111e9f298"
+      "size": 15450,
+      "sha256": "c0f27e031bb1d91ddf51642198ddac8cdb70c8a63ddf3cd0045c46a7d1424c79"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/StreamingRadioService.kt",
-      "size": 83663,
-      "sha256": "75e1e4a13ca9342fb04e2b037c618038bb36d54dcbb2e808c75d40611d4c47af"
+      "size": 84669,
+      "sha256": "786be70035305991015b4b7ce6c1c6968ec463e6df65715ebaedd7b13930e4ee"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/StreamMetadataCoordinator.kt",
@@ -509,21 +509,6 @@
       "path": "app/src/main/java/com/impostorlabs/streamingradio/StreamingRadioApp.kt",
       "size": 894,
       "sha256": "e3f278fa9a0908d90b4ae3a239fbc4e6802581e5384d30138b97e1e7ec67fb2c"
-    },
-    {
-      "path": "app/src/main/java/com/impostorlabs/streamingradio/transfer/PhoneTransferClient.kt",
-      "size": 14193,
-      "sha256": "fd21aeaf66fa4867348eec497584d42ae00c2184e122703a9bfe2ab13d52b4be"
-    },
-    {
-      "path": "app/src/main/java/com/impostorlabs/streamingradio/transfer/PrivateTransferStore.kt",
-      "size": 3573,
-      "sha256": "1662f13b99be48c800a744ed467b0cbf80dc8a87a87bec8b98b56a64981896c3"
-    },
-    {
-      "path": "app/src/main/java/com/impostorlabs/streamingradio/transfer/TransferTransport.kt",
-      "size": 7713,
-      "sha256": "f8c639210c61117cb749f9cfc58ffac28750b6d570cbfeb9f62170147d097353"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/ui/ArtworkLoadingView.kt",
@@ -722,8 +707,8 @@
     },
     {
       "path": "app/src/main/res/xml/network_security_config.xml",
-      "size": 1065,
-      "sha256": "3e76b93f642e7c327d2ba9870cc240a042c9b2ee5097b7dccf0904e57506d8c0"
+      "size": 805,
+      "sha256": "3b50e5635cf31c3d1c74cafbf1eccd79f41cb3efa19d51ae1c4c74f6627c4bf3"
     },
     {
       "path": "app/src/phone/AndroidManifest.xml",
@@ -1132,8 +1117,8 @@
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/AutomotiveTextTest.kt",
-      "size": 4001,
-      "sha256": "62ba5b48a48f66a5a2f06faf7e4c7ed94adf94e2081511355ead1a6c8556d2e0"
+      "size": 8266,
+      "sha256": "a76bd80738fed05eec73ce62bd3cb28b3958e1459987a480cfab6b745af428b7"
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/BrowsePageTest.kt",
@@ -1207,8 +1192,8 @@
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/NowPlayingMetadataTest.kt",
-      "size": 17763,
-      "sha256": "0cc15a0886433b6b2585105af4712e5d533b70a8f3941c78d4b207cf9dd27e8c"
+      "size": 18940,
+      "sha256": "93ad9cb4e32e822f8f576a694e63f28b57e64dcbf7f024b07b49707bcc8aa669"
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/PackedMp3Id3ExtractorTest.kt",
@@ -1237,8 +1222,8 @@
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/StartupResumptionServiceTest.kt",
-      "size": 75375,
-      "sha256": "9220addb34aa51116184abf2fa4477dec5a8305a19d802aad1b294ba49906061"
+      "size": 79410,
+      "sha256": "89dc9b2d2286da7a9192dc3135cc8b82af6d63dc6e67be02c01a49712b4bcaba"
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/StationArtworkPreloadPruneTest.kt",
@@ -1289,26 +1274,6 @@
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/TrackArtworkStorePolicyTest.kt",
       "size": 5608,
       "sha256": "badf568af89feb9962bb68d95e285781e9b0702cfe687f1d9b87ff47df3baea0"
-    },
-    {
-      "path": "app/src/test/java/com/impostorlabs/streamingradio/transfer/PairingQrTest.kt",
-      "size": 8611,
-      "sha256": "18580984345e916f01ec091a9fecda215fc3e61e39a05946830535a1de60e41a"
-    },
-    {
-      "path": "app/src/test/java/com/impostorlabs/streamingradio/transfer/PhoneTransferClientTest.kt",
-      "size": 21653,
-      "sha256": "e14bf07a81b38deb4d1046af5dbc2f97f4dc01694d51a237af9d99a5fa666e8f"
-    },
-    {
-      "path": "app/src/test/java/com/impostorlabs/streamingradio/transfer/PrivateTransferStoreTest.kt",
-      "size": 2888,
-      "sha256": "56ce653fc3a4ba6d25f666ab3312fcbc76bec2b130ea23e8b565218ab6ea6229"
-    },
-    {
-      "path": "app/src/test/java/com/impostorlabs/streamingradio/transfer/TransferTransportTest.kt",
-      "size": 5743,
-      "sha256": "22149b6549fe6694cc9a7ad4b7003a8db399eb11ad77d64f238411bb28a11dee"
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/ui/BitmapArtworkPinningTest.kt",
@@ -1532,13 +1497,13 @@
     },
     {
       "path": "docs/FEATURE-ACCEPTANCE.md",
-      "size": 17173,
-      "sha256": "0fac58c94c7f760755037a29b09e906305c9d574d703f509257f09fbc7c84f6b"
+      "size": 18896,
+      "sha256": "b55d53aaace2b4ce1e046a189b309b70295c4e3da322f9bf76c781835e5ec636"
     },
     {
       "path": "docs/privacy.html",
-      "size": 5343,
-      "sha256": "a0c1b581a5b5d708760cb4af912f5509c01e611a0fa29380f4c5296cbffa0b15"
+      "size": 4153,
+      "sha256": "8c6463d576f1c58f1cf1013cfebbb644eef73ffa8f9fbcea140322cc6ef3a714"
     },
     {
       "path": "docs/public/BUILD.md",
@@ -1568,7 +1533,7 @@
     {
       "path": "gradle.properties",
       "size": 286,
-      "sha256": "4f5ca61a7a690ade2b7deb3b63621c4e83ed9705e5132b0d6f80d4e0dcfa8003"
+      "sha256": "82afaa6d5d6251d3e7bbb23ed76fef4effc443d3fa2eb1c5f9c8b5490cb8d3ee"
     },
     {
       "path": "gradle/wrapper/gradle-wrapper.jar",
@@ -1601,81 +1566,6 @@
       "sha256": "6ac3f1f90fd46797c685e10cf7fc8ad808d00067116ad47a87fcb32b18085ca3"
     },
     {
-      "path": "phone-transfer/database.rules.json",
-      "size": 4450,
-      "sha256": "652661da6cfed68442709af915d2522bb025f09dcba508ce6c6b7bc43546c95e"
-    },
-    {
-      "path": "phone-transfer/firebase.json",
-      "size": 915,
-      "sha256": "36785c61a304fd2372e9560049de11fde88f2aa8f8d869910ec268e6ea1b26ed"
-    },
-    {
-      "path": "phone-transfer/generate-rules.mjs",
-      "size": 3820,
-      "sha256": "259874c74b2796358872f6efa2e9aabb9c21b7868c59c95d4625620c34a61668"
-    },
-    {
-      "path": "phone-transfer/package.json",
-      "size": 123,
-      "sha256": "e4140838864b9f1efa0f4a62eff423bdba05afad5025b1306469b6baff4f3168"
-    },
-    {
-      "path": "phone-transfer/public/app.mjs",
-      "size": 14702,
-      "sha256": "06a7136eae1d42a9433b22c323528011faa7ab1ff0c6ab48eb21ce1c4a4dee81"
-    },
-    {
-      "path": "phone-transfer/public/config.mjs",
-      "size": 154,
-      "sha256": "4ba6a333d8ae9f66623df29bc93e977496a1a77817ec77e739cb631f0c1e1fd8"
-    },
-    {
-      "path": "phone-transfer/public/index.html",
-      "size": 1761,
-      "sha256": "b370f010fabae46e7ddd84b82a544d683f5ef887c78763bc4e97380d3bd0a654"
-    },
-    {
-      "path": "phone-transfer/public/privacy.html",
-      "size": 2807,
-      "sha256": "dfd9e90786e6984d0de1ce8da715788d128c82e17f85a5a904b9402a3fb1dde5"
-    },
-    {
-      "path": "phone-transfer/public/protocol.mjs",
-      "size": 4864,
-      "sha256": "95fb99a708415c3648ac12edc363dffcb23519bc573db70a775bb08ae66891c6"
-    },
-    {
-      "path": "phone-transfer/public/style.css",
-      "size": 1403,
-      "sha256": "3086f8415d786a0b0bca70cfdec2a442a1d200a2b3e07706fe044a14e6edd38c"
-    },
-    {
-      "path": "phone-transfer/README.md",
-      "size": 5035,
-      "sha256": "7d83348a29a9e322fe551460d9ad75989a465712f9976358598ee71b45f41a0e"
-    },
-    {
-      "path": "phone-transfer/SETUP.md",
-      "size": 4991,
-      "sha256": "fbccbad0f5ae1289c48b37c25ade640e1df35a70633912ee8d3526fd8f06b24f"
-    },
-    {
-      "path": "phone-transfer/tests/app.test.mjs",
-      "size": 23769,
-      "sha256": "58110245be021d43f01548956b9f0d7c101bc723199e64ef7b94987cedb3792a"
-    },
-    {
-      "path": "phone-transfer/tests/protocol.test.mjs",
-      "size": 3591,
-      "sha256": "b52428c2e484f36913612a36a6322ab489c39cb1f90ed609b065d15c04affc09"
-    },
-    {
-      "path": "phone-transfer/tests/rules.emulator.mjs",
-      "size": 9498,
-      "sha256": "02c9c1804c6442b69f49d1ec5d7a24355ad17c3415bfde303e5a57478b9bd5a4"
-    },
-    {
       "path": "README.md",
       "size": 1160,
       "sha256": "c71717109e05b1063c0c8777ce63426d06abb364ebd33c6e02a50cfa87153258"
@@ -1692,8 +1582,8 @@
     },
     {
       "path": "THIRD-PARTY-NOTICES.md",
-      "size": 27881,
-      "sha256": "0d1a72c15b6a2653a108040af3aad4ceb702581acb280ee7ec30af777c35b844"
+      "size": 26771,
+      "sha256": "2dd0cdc303c453b504775e2f6b963a17a199e4f9bad1c424227b76bb0195a516"
     },
     {
       "path": "tools/aaos-fixture-server.cjs",
@@ -1727,8 +1617,8 @@
     },
     {
       "path": "tools/docker-build.sh",
-      "size": 10244,
-      "sha256": "860a6fe6ae97fe370c37d8ac6e009dea96642db7093eaf608666c651fca7084b"
+      "size": 10088,
+      "sha256": "cfb3bbcaf74e05d0aa8b2e9e5fe41fd260eea1b18b4b1dddbeb214e284a82934"
     },
     {
       "path": "tools/docker-build.test.cjs",
@@ -1747,26 +1637,27 @@
     },
     {
       "path": "tools/export-public-source.cjs",
-      "size": 13599,
-      "sha256": "6063c735d99b21103689f3c30c92973df9ebc0dab2d931ef7118ad3c84b2a2e0"
+      "size": 13345,
+      "sha256": "767a24e3ecb30b7ea2d05ba3d87728c2001b93f474e514e4ffa769b31d3625c2"
     },
     {
       "path": "tools/export-public-source.test.cjs",
-      "size": 13351,
-      "sha256": "99bd283237f23ca72051ec0b99d163d852a08101a189336fb112fedc1cfc78b0"
+      "size": 13329,
+      "sha256": "bf9a40de7d6e0b5e077ea2f3872602286fa14f6cb5f007ef50c0c87b8afa99a5"
     },
     {
       "path": "tools/verify-automotive.cjs",
-      "size": 11924,
-      "sha256": "223ed911902a611719b3f0a7403c31dabe3f39789c58f596417e82623fefbe95"
+      "size": 11803,
+      "sha256": "9fde713c10def20fc179705ae1b3e052667879ffd44db164cd3de378b14af803"
     },
     {
       "path": "tools/verify-automotive.test.cjs",
-      "size": 23227,
-      "sha256": "06cadcaf0c23f7156336cfaed1b5b77dad6a5c1bd023e7b65f73a5c3c4a65c50"
+      "size": 22957,
+      "sha256": "e7cf344a0a32cbe4d64f4677522a06fe256162e1059a1cf76ae9bdb7144806ea"
     }
   ],
   "warnings": [
+    "Working tree is dirty; Git HEAD does not identify the exported file contents.",
     "Local or emulator endpoint appears in tools/aaos-fixture-server.cjs.",
     "Reviewed reserved-domain rejection fixture in app/src/test/java/com/impostorlabs/streamingradio/data/PlaylistLibraryTest.kt:84",
     "Reviewed reserved-domain rejection fixture in app/src/test/java/com/impostorlabs/streamingradio/data/PlaylistNamesTest.kt:62",

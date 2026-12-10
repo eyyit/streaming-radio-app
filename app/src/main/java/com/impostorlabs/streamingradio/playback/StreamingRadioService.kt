@@ -1195,7 +1195,8 @@ class StreamingRadioService : MediaLibraryService() {
                     requestStationArtwork()
                 }
                 AppPreferences.KEY_ACTIVE_BROWSE -> requestStationArtwork()
-                AppPreferences.KEY_SHOW_RELEASE_YEAR ->
+                AppPreferences.KEY_SHOW_RELEASE_YEAR,
+                AppPreferences.KEY_SHOW_AUDIO_QUALITY ->
                     coordinatorIfAvailable()?.render(force = true)
                 AppPreferences.KEY_PLAY_MODE,
                 AppPreferences.KEY_MOST_LISTENED_ENABLED -> {
@@ -1439,17 +1440,18 @@ class StreamingRadioService : MediaLibraryService() {
                 controller.uid % 100_000 == android.os.Process.SYSTEM_UID
 
         return try {
+            val packages = packageManager.getPackagesForUid(controller.uid)
+            val packageMatchesUid = packages?.contains(controller.packageName) == true
+            val crossUserHidden = BuildConfig.IS_AUTOMOTIVE && packages == null
             if (
                 isSystemUid &&
                 (isSystemMediaSentinel ||
                     controller.packageName == "android" ||
-                    controller.packageName == "com.android.car")
+                    controller.packageName == "com.android.car" ||
+                    crossUserHidden)
             ) {
                 return true
             }
-            val packages = packageManager.getPackagesForUid(controller.uid)
-            val packageMatchesUid = packages?.contains(controller.packageName) == true
-            val crossUserHidden = BuildConfig.IS_AUTOMOTIVE && packages == null
             if (!packageMatchesUid && !crossUserHidden) {
                 false
             } else if (
@@ -1507,6 +1509,7 @@ class StreamingRadioService : MediaLibraryService() {
             MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
                 .buildUpon()
                 .remove(Player.COMMAND_SET_SHUFFLE_MODE)
+                .remove(Player.COMMAND_SET_REPEAT_MODE)
                 .apply {
                     if (isNotification && !BuildConfig.IS_AUTOMOTIVE) {
                         remove(Player.COMMAND_SEEK_BACK)
@@ -1515,6 +1518,23 @@ class StreamingRadioService : MediaLibraryService() {
                         remove(Player.COMMAND_SEEK_TO_DEFAULT_POSITION)
                     }
                 }
+                .build()
+        } else if (BuildConfig.IS_AUTOMOTIVE) {
+            // Allow vehicle steering-wheel bridges and third-party media controllers on AAOS
+            // to send standard transport controls without exposing custom/library mutations.
+            Player.Commands.Builder()
+                .addAll(
+                    Player.COMMAND_PLAY_PAUSE,
+                    Player.COMMAND_PREPARE,
+                    Player.COMMAND_STOP,
+                    Player.COMMAND_SEEK_TO_NEXT,
+                    Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                    Player.COMMAND_SEEK_TO_PREVIOUS,
+                    Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                    Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
+                    Player.COMMAND_GET_METADATA,
+                    Player.COMMAND_GET_TIMELINE
+                )
                 .build()
         } else {
             Player.Commands.EMPTY

@@ -110,6 +110,12 @@ class AppPreferences(context: Context) {
             writeBoolean(KEY_SHOW_RELEASE_YEAR, value)
         }
 
+    var showAudioQuality: Boolean
+        get() = readBoolean(KEY_SHOW_AUDIO_QUALITY, false)
+        set(value) {
+            writeBoolean(KEY_SHOW_AUDIO_QUALITY, value)
+        }
+
     var bufferTierIndex: Int
         get() {
             val stored = readOrDefault(StreamBufferTier.DEFAULT_TIER) {
@@ -678,6 +684,7 @@ class AppPreferences(context: Context) {
         const val KEY_ONLINE_ARTWORK: String = "online_artwork_enabled"
         const val KEY_ARTWORK_TRANSITIONS: String = "artwork_transitions_enabled"
         const val KEY_SHOW_RELEASE_YEAR: String = "show_release_year"
+        const val KEY_SHOW_AUDIO_QUALITY: String = "show_audio_quality"
         const val KEY_BUFFER_TIER: String = "stream_buffer_tier"
         const val KEY_REMOTE_PLAYLISTS: String = "remote_playlist_urls"
         const val KEY_STARRED: String = "starred_station_ids"

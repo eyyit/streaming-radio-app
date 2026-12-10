@@ -91,15 +91,20 @@ internal class StreamingRadioLibraryCallback(
         session: MediaSession,
         controller: MediaSession.ControllerInfo
     ): MediaSession.ConnectionResult {
+        if (host.isStopped) {
+            return MediaSession.ConnectionResult.reject()
+        }
         val access = host.controllerAccess(controller)
-        if (host.isStopped || !access.controlPlayback) {
+        if (!access.controlPlayback && !BuildConfig.IS_AUTOMOTIVE) {
             return MediaSession.ConnectionResult.reject()
         }
         val isNotification = session.isMediaNotificationController(controller)
         return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
             .setAvailableSessionCommands(host.sessionCommands(access, isNotification))
             .setAvailablePlayerCommands(host.playerCommands(access, isNotification))
-            .setCustomLayout(host.transportButtons())
+            .setCustomLayout(
+                if (access.controlPlayback) host.transportButtons() else emptyList()
+            )
             .build()
     }
 
@@ -116,7 +121,8 @@ internal class StreamingRadioLibraryCallback(
         controllerInfo: MediaSession.ControllerInfo,
         intent: Intent
     ): Boolean {
-        val allowed = !host.isStopped && host.controllerAccess(controllerInfo).controlPlayback
+        val allowed = !host.isStopped &&
+            (BuildConfig.IS_AUTOMOTIVE || host.controllerAccess(controllerInfo).controlPlayback)
         val event = if (intent.action == Intent.ACTION_MEDIA_BUTTON) {
             mediaKeyEvent(intent)
         } else {

@@ -203,11 +203,6 @@ resolution may select different versions.
 - com.google.android.material:material:1.13.0
 - org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2
 - com.google.guava:guava:33.7.2-android
-- com.google.zxing:core:3.5.4
-
-ZXing Core encodes local pairing QR codes. The declaration does not select
-the separate Java SE image integration module. Generated pairing QR images
-are application output, not bundled third-party icon artwork.
 
 The verified dual-release runtime record also identifies
 org.jetbrains.kotlin:kotlin-stdlib:2.2.21 under Apache License 2.0, matching
@@ -295,13 +290,13 @@ on that date.
 - :app:writeAutomotiveReleaseInventory
   Configuration: automotiveReleaseRuntimeClasspath
   Output: app/build/reports/release/runtime-components.json
-  Resolved count: 81 components (80 baseline AndroidX/Media3/Guava/Kotlin
-  components plus com.google.zxing:core:3.5.4, all Apache License 2.0).
+  Resolved count: 80 components (baseline AndroidX/Media3/Guava/Kotlin
+  components, all Apache License 2.0).
 
 - :app:writePhoneReleaseInventory
   Configuration: phoneReleaseRuntimeClasspath
   Output: app/build/reports/release/phone-runtime-components.json
-  Resolved count: 100 components (all 81 shared components plus 13 phone-only
+  Resolved count: 99 components (all 80 shared components plus 13 phone-only
   Apache-2.0 AndroidX/MediaRouter/Datatransport/Firebase-Encoders/javax.inject
   components and 6 phone-only Google Play Services / Cast SDK components under
   the Android SDK License and Google Cast SDK Additional Developer Terms).
@@ -358,15 +353,11 @@ runtime record.
 EXTERNAL SERVICES AND CAST CAF CDN
 
 Optional network integrations:
-- radio-browser.info for station-logo discovery.
+- radio-browser.info for station browsing and station-logo discovery.
 - MusicBrainz and Cover Art Archive for recording information and cover art.
-- Firebase Authentication, Hosting, and Realtime Database for configured
-  playlist transfer through HTTPS interfaces.
 
-These HTTPS integrations do not themselves establish that the corresponding
-Firebase Android SDKs or the services' server software are bundled in the
-application. The phone runtime inventory separately records these three
-Firebase Encoders components:
+The phone runtime inventory separately records these three transitive
+Firebase Encoders components from Google Cast / Datatransport:
 
 - com.google.firebase:firebase-encoders-json:18.0.0
 - com.google.firebase:firebase-encoders-proto:16.0.0

@@ -305,12 +305,13 @@ class PrototypeSmokeInstrumentation : Instrumentation() {
                                 (0 until view.childCount).flatMap { labels(view.getChildAt(it)) }
                             } else emptyList())
                     val captions = setOf(
-                        "Theme", "Manage playlists", "Automatic track and station artwork",
+                        "Theme", "Manage playlists", "Show codec and bitrate",
+                        "Show track and station artwork",
                         "Animate artwork changes", "Refresh playlists",
                         "Privacy policy", "Open-source licenses"
                     )
                     val found = labels(content).filter { it.text.toString() in captions }
-                    checkThat("all seven Settings captions are present", found.size == 7)
+                    checkThat("all eight Settings captions are present", found.size == 8)
                     checkThat(
                         "Settings omits station images entry",
                         labels(content).none { it.text.toString() == "Station images" }

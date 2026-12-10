@@ -25,6 +25,7 @@ import androidx.media3.exoplayer.source.SilenceMediaSource
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionCommands
 import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.impostorlabs.streamingradio.BuildConfig
@@ -1174,10 +1175,23 @@ class StartupResumptionServiceTest {
 
             for (untrustedController in listOf(spoofedHostController, unprivilegedHostController)) {
                 val result = callback.onConnect(session, untrustedController)
-                assertFalse(result.isAccepted)
-                assertFalse(
-                    result.availablePlayerCommands.contains(Player.COMMAND_PLAY_PAUSE)
-                )
+                if (BuildConfig.IS_AUTOMOTIVE) {
+                    assertTrue(
+                        "AAOS must accept transport-only connections for steering-wheel/3rd-party controllers",
+                        result.isAccepted
+                    )
+                    assertTrue(result.availablePlayerCommands.contains(Player.COMMAND_PLAY_PAUSE))
+                    assertTrue(result.availablePlayerCommands.contains(Player.COMMAND_SEEK_TO_NEXT))
+                    assertTrue(result.availablePlayerCommands.contains(Player.COMMAND_SEEK_TO_PREVIOUS))
+                    assertFalse(result.availablePlayerCommands.contains(Player.COMMAND_SET_MEDIA_ITEM))
+                    assertFalse(result.availablePlayerCommands.contains(Player.COMMAND_SET_REPEAT_MODE))
+                    assertEquals(SessionCommands.EMPTY, result.availableSessionCommands)
+                } else {
+                    assertFalse(result.isAccepted)
+                    assertFalse(
+                        result.availablePlayerCommands.contains(Player.COMMAND_PLAY_PAUSE)
+                    )
+                }
             }
 
             val command = SessionCommand(
@@ -1526,10 +1540,68 @@ class StartupResumptionServiceTest {
                 "Trusted AAOS play/pause dial must pass through to Media3 default handler",
                 callback.onMediaButtonEvent(session, carInputController, playPauseDown)
             )
-            assertTrue(
-                "Untrusted media button caller must still be blocked",
-                callback.onMediaButtonEvent(session, untrustedController, playPauseDown)
+            session.player.setRepeatMode(Player.REPEAT_MODE_ONE)
+            assertEquals(
+                "Repeat mode must remain OFF so Next never loops a single station",
+                Player.REPEAT_MODE_OFF,
+                player.repeatMode
             )
+
+            if (BuildConfig.IS_AUTOMOTIVE) {
+                assertFalse(
+                    "AAOS must permit play/pause hardware buttons from any controller",
+                    callback.onMediaButtonEvent(session, untrustedController, playPauseDown)
+                )
+
+                // Steering-wheel Next/Previous contract: OEM SYSTEM_UID and 3rd-party controllers
+                // must cycle through distinct stations without repeating the same station.
+                val oemSteeringWheel = MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+                    "com.volvocars.carinput",
+                    -1,
+                    android.os.Process.SYSTEM_UID,
+                    MediaSession.ControllerInfo.LEGACY_CONTROLLER_VERSION,
+                    0,
+                    false,
+                    Bundle.EMPTY,
+                    true
+                )
+                val nextDown = Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(
+                    Intent.EXTRA_KEY_EVENT,
+                    android.view.KeyEvent(
+                        android.view.KeyEvent.ACTION_DOWN,
+                        android.view.KeyEvent.KEYCODE_MEDIA_NEXT
+                    )
+                )
+                val prevDown = Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(
+                    Intent.EXTRA_KEY_EVENT,
+                    android.view.KeyEvent(
+                        android.view.KeyEvent.ACTION_DOWN,
+                        android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                    )
+                )
+                assertTrue(callback.onConnect(session, oemSteeringWheel).isAccepted)
+                assertTrue(callback.onConnect(session, untrustedController).isAccepted)
+
+                val firstId = RadioStation.parseChannelId(player.currentMediaItem!!.mediaId)
+                assertTrue(callback.onMediaButtonEvent(session, oemSteeringWheel, nextDown))
+                val secondId = RadioStation.parseChannelId(player.currentMediaItem!!.mediaId)
+                assertNotEquals("OEM steering-wheel Next must advance to a different station", firstId, secondId)
+
+                assertTrue(callback.onMediaButtonEvent(session, untrustedController, nextDown))
+                val thirdId = RadioStation.parseChannelId(player.currentMediaItem!!.mediaId)
+                assertNotEquals("3rd-party Next must advance to a different station", secondId, thirdId)
+
+                assertTrue(callback.onMediaButtonEvent(session, oemSteeringWheel, prevDown))
+                assertEquals(secondId, RadioStation.parseChannelId(player.currentMediaItem!!.mediaId))
+
+                session.player.seekToNext()
+                assertEquals(thirdId, RadioStation.parseChannelId(player.currentMediaItem!!.mediaId))
+            } else {
+                assertTrue(
+                    "Untrusted phone media button caller must remain blocked",
+                    callback.onMediaButtonEvent(session, untrustedController, playPauseDown)
+                )
+            }
 
             player.play()
             assertTrue("Cold dial play must start playback without opening UI", player.playWhenReady)

@@ -138,22 +138,22 @@ test('secret canaries in executable and extensionless text block export without 
   // Construct synthetic values at runtime so this test remains safe to self-export.
   const token = ['ghp_', 'A'.repeat(36)].join('');
   const cases = [
-    ['phone-transfer/generate-rules.mjs', token, 'GitHub token'],
+    ['tools/check-source-tree.cjs', token, 'GitHub token'],
     ...[
       'js', 'cjs', 'mjs', 'jsx', 'ts', 'tsx', 'mts', 'cts',
       'kt', 'kts', 'java', 'py', 'pyw', 'rb', 'php', 'pl', 'pm',
       'sh', 'bash', 'zsh', 'fish', 'ps1', 'psm1', 'psd1', 'bat', 'cmd',
       'html', 'htm', 'svg', 'xml', 'css', 'lua', 'r', 'groovy', 'unknown',
-    ].map(extension => ['phone-transfer/public/canary.' + extension, token, 'GitHub token']),
-    ['phone-transfer/public/runner', '#!/bin/sh\n' + token, 'GitHub token'],
-    ['phone-transfer/public/Dockerfile', token, 'GitHub token'],
+    ].map(extension => ['app/src/main/assets/canary.' + extension, token, 'GitHub token']),
+    ['app/src/main/assets/runner', '#!/bin/sh\n' + token, 'GitHub token'],
+    ['app/src/main/assets/Dockerfile', token, 'GitHub token'],
     ['NOTICE', token, 'GitHub token'],
     ['docs/cast-receiver.html', token, 'GitHub token'],
-    ['phone-transfer/public/canary.MJS', token, 'GitHub token'],
-    ['phone-transfer/public/canary.mjs', '//\u0000\n' + token, 'GitHub token'],
-    ['phone-transfer/public/canary.ps1',
+    ['app/src/main/assets/canary.MJS', token, 'GitHub token'],
+    ['app/src/main/assets/canary.mjs', '//\u0000\n' + token, 'GitHub token'],
+    ['app/src/main/assets/canary.ps1',
       Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(token, 'utf16le')]), 'GitHub token'],
-    ['phone-transfer/public/canary.cmd',
+    ['app/src/main/assets/canary.cmd',
       Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(token, 'utf16le').swap16()]), 'GitHub token'],
     ...[
       ['private key', ['-----BEGIN ', 'PRIVATE KEY-----'].join('')],
@@ -164,7 +164,7 @@ test('secret canaries in executable and extensionless text block export without 
       ['authorization bearer', ['Bearer ', 'a'.repeat(24)].join('')],
       ['URL user information', ['https://', 'canary', ':', 'synthetic', '@', 'radio.example/'].join('')],
       ['credential assignment', ['api_key', ' = "', 'synthetic-value-only', '"'].join('')],
-    ].map(([pattern, value]) => ['phone-transfer/public/canary.mjs', value, pattern]),
+    ].map(([pattern, value]) => ['app/src/main/assets/canary.mjs', value, pattern]),
   ];
 
   for (const [relativePath, contents, pattern] of cases) {

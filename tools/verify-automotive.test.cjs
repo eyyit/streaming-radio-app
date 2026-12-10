@@ -178,9 +178,9 @@ test('receipt serialization preserves the supplied document and newline', contex
   assert.deepEqual(readReceipt(receiptRoot), suppliedReceipt);
 });
 
-test('the shared test gate includes both phone protocol and browser ownership tests', context => {
+test('the shared test gate runs all repository tool tests', context => {
   assert.equal(typeof toolTests, 'function');
-  const gateRoot = createWorkspaceFixture(context, 'phone-gate');
+  const gateRoot = createWorkspaceFixture(context, 'tool-gate');
   const gateEnvironment = {...process.env};
   delete gateEnvironment.NODE_TEST_CONTEXT;
 
@@ -188,11 +188,8 @@ test('the shared test gate includes both phone protocol and browser ownership te
     'tools/check-dependencies.test.cjs',
     'tools/check-source-tree.test.cjs',
     'tools/verify-automotive.test.cjs',
-    'tools/install-and-root-state.test.cjs',
     'tools/export-public-source.test.cjs',
     'tools/docker-build.test.cjs',
-    'phone-transfer/tests/protocol.test.mjs',
-    'phone-transfer/tests/app.test.mjs',
   ];
   for (const relativeTestPath of supportingTests) {
     const fixtureTestPath = path.join(gateRoot, relativeTestPath);
@@ -201,13 +198,11 @@ test('the shared test gate includes both phone protocol and browser ownership te
   }
 
   assert.doesNotThrow(() => toolTests(gateRoot, gateEnvironment));
-  for (const requiredPhoneTest of ['protocol.test.mjs', 'app.test.mjs']) {
-    const phoneTestPath = path.join(gateRoot, 'phone-transfer', 'tests', requiredPhoneTest);
-    fs.writeFileSync(phoneTestPath, "throw new Error('phone transfer gate fixture');\n");
-    expectVerificationFailure(() => toolTests(gateRoot, gateEnvironment), 'TOOL_TESTS_FAILED');
-    fs.writeFileSync(phoneTestPath, '');
-    assert.doesNotThrow(() => toolTests(gateRoot, gateEnvironment));
-  }
+  const checkDepTest = path.join(gateRoot, 'tools/check-dependencies.test.cjs');
+  fs.writeFileSync(checkDepTest, "throw new Error('tool gate fixture');\n");
+  expectVerificationFailure(() => toolTests(gateRoot, gateEnvironment), 'TOOL_TESTS_FAILED');
+  fs.writeFileSync(checkDepTest, '');
+  assert.doesNotThrow(() => toolTests(gateRoot, gateEnvironment));
 });
 
 function requireManifestComponent(manifestSource, tagName, componentName, requiredActions) {

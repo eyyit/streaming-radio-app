@@ -4,7 +4,6 @@ package com.impostorlabs.streamingradio.automotive
 import android.app.Activity
 import android.app.Dialog
 import android.content.res.ColorStateList
-import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -38,11 +37,6 @@ import java.util.Locale
 import androidx.core.view.AccessibilityDelegateCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.qrcode.QRCodeWriter
 import com.impostorlabs.streamingradio.AutomotiveUxGuard
 import com.impostorlabs.streamingradio.BuildConfig
 import com.impostorlabs.streamingradio.R
@@ -60,13 +54,6 @@ import com.impostorlabs.streamingradio.data.StationCatalog
 import com.impostorlabs.streamingradio.data.StationText
 import com.impostorlabs.streamingradio.playback.ArtworkWorkScheduler
 import com.impostorlabs.streamingradio.playback.SessionMetadataComposer
-import com.impostorlabs.streamingradio.transfer.PhoneTransferClient
-import com.impostorlabs.streamingradio.transfer.PrivateTransferStore
-import com.impostorlabs.streamingradio.transfer.TransferConfig
-import com.impostorlabs.streamingradio.transfer.TransferKind
-import com.impostorlabs.streamingradio.transfer.TransferPayload
-import com.impostorlabs.streamingradio.transfer.TransferPoll
-import com.impostorlabs.streamingradio.transfer.TransferSession
 import com.impostorlabs.streamingradio.ui.BitmapArtworkLoader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -74,11 +61,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.channelFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.ceil
 
 /** Owns parked management views and their work without replacing the playing session. */
@@ -672,7 +656,17 @@ class RadioManagement(
                             mutedColor
                         ).apply { setPadding(dp(12), 0, dp(12), dp(12)) }
                     )
-                    toggle(group, "Automatic track and station artwork", prefs.onlineArtworkEnabled) {
+                    toggle(group, "Show codec and bitrate", prefs.showAudioQuality) {
+                        prefs.showAudioQuality = it
+                    }
+                    group.addView(
+                        text(
+                            "Shows audio codec and bitrate in Now Playing. Off gives more room for station and playlist.",
+                            22f,
+                            mutedColor
+                        ).apply { setPadding(dp(12), 0, dp(12), dp(12)) }
+                    )
+                    toggle(group, "Show track and station artwork", prefs.onlineArtworkEnabled) {
                         prefs.onlineArtworkEnabled = it
                     }
                     settingsAction(group, "Refresh playlists") { refreshPlaylists() }
@@ -694,7 +688,17 @@ class RadioManagement(
                         mutedColor
                     )
                 )
-                toggle(body, "Automatic track and station artwork", prefs.onlineArtworkEnabled) {
+                toggle(body, "Show codec and bitrate", prefs.showAudioQuality) {
+                    prefs.showAudioQuality = it
+                }
+                body.addView(
+                    text(
+                        "Shows audio codec and bitrate in Now Playing. Off gives more room for station and playlist.",
+                        16f,
+                        mutedColor
+                    )
+                )
+                toggle(body, "Show track and station artwork", prefs.onlineArtworkEnabled) {
                     prefs.onlineArtworkEnabled = it
                 }
                 if (includeArtworkTransitions) {
@@ -1398,19 +1402,6 @@ class RadioManagement(
                 return field
             }
 
-            if (source == null) {
-                body.addView(
-                    button("Use phone", true) { receivePhonePlaylist(saved, dialog) },
-                    LinearLayout.LayoutParams(-1, dp(actionHeightDp())).apply {
-                        topMargin = dp(12)
-                        bottomMargin = dp(8)
-                    }
-                )
-                body.addView(
-                    managementText("Scan a QR code to paste a URL or send an M3U.", 24f, 17f, mutedColor)
-                )
-            }
-
             val urlField = if (source?.isLocal == true) {
                 null
             } else {
@@ -1678,307 +1669,6 @@ class RadioManagement(
         }
 
         renderRestoration()
-    }
-
-    /** Tracks dismissal separately from session creation so late sessions can still be deleted. */
-    private class PhoneTransferWork(val client: PhoneTransferClient) {
-        var session: TransferSession? = null
-        var isClosed = false
-            private set
-
-        fun closeScreen() {
-            if (isClosed) return
-            isClosed = true
-            val sessionToDelete = session ?: return
-
-            // Dismissing UI cancels its jobs; deletion gets its own bounded lifetime.
-            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                withTimeoutOrNull(15_000) {
-                    deleteSession(sessionToDelete)
-                }
-            }
-        }
-
-        suspend fun deleteSession(sessionToDelete: TransferSession): Boolean =
-            try {
-                client.close(sessionToDelete)
-                true
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // The private store retains the session for a later cleanup attempt.
-                false
-            }
-    }
-
-    private fun receivePhonePlaylist(saved: () -> Unit, parentDialog: Dialog) {
-        if (BuildConfig.IS_AUTOMOTIVE && !AutomotiveUxGuard.canUseSettings) return
-        val configuration = runCatching {
-            TransferConfig(
-                BuildConfig.PHONE_TRANSFER_API_KEY,
-                BuildConfig.PHONE_TRANSFER_DATABASE_URL,
-                BuildConfig.PHONE_TRANSFER_HOSTING_URL
-            )
-        }.getOrNull()
-
-        if (configuration == null) {
-            showScreen("Use phone") { body, _ ->
-                body.addView(
-                    managementText(
-                        "Phone transfer is not configured in this build. You can still enter a playlist URL.",
-                        28f,
-                        20f
-                    )
-                )
-            }
-            return
-        }
-
-        val transfer = PhoneTransferWork(
-            PhoneTransferClient(configuration, PrivateTransferStore(activity, configuration))
-        )
-        showScreen("Use phone", "Cancel", onClose = transfer::closeScreen) { body, dialog ->
-            body.addView(managementText("Scan with your phone camera", 36f, 24f).apply {
-                ViewCompat.setAccessibilityHeading(this, true)
-            })
-            val qrImage = ImageView(activity).apply {
-                contentDescription = "Scan this QR code to send a playlist"
-                scaleType = ImageView.ScaleType.FIT_CENTER
-            }
-            body.addView(qrImage, LinearLayout.LayoutParams(dp(280), dp(280)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                topMargin = dp(20)
-                bottomMargin = dp(20)
-            })
-            val status = managementText("Starting phone transfer…", 28f, 20f, mutedColor)
-            body.addView(status)
-            body.addView(
-                managementText(
-                    "Then paste a URL or select an M3U file.\nThe code expires after five minutes.",
-                    26f,
-                    18f,
-                    mutedColor
-                )
-            )
-
-            launchFor(dialog) {
-                try {
-                    withTimeoutOrNull(15_000) { transfer.client.cleanupKnownSessions() }
-                    val session = transfer.client.createSession()
-                    transfer.session = session
-                    if (transfer.isClosed) {
-                        transfer.client.close(session)
-                        return@launchFor
-                    }
-
-                    qrImage.setImageBitmap(pairingBitmap(session))
-                    status.text = "Ready for a playlist from your phone…"
-                    when (val result = awaitPhonePayloadWhileStarted(transfer.client, session)) {
-                        is TransferPoll.Submitted -> {
-                            status.text = "Checking playlist…"
-                            val payload = result.payload
-                            val stations = withContext(Dispatchers.IO) {
-                                if (payload.kind == TransferKind.URL) {
-                                    catalog.validatePlaylist(payload.value)
-                                } else {
-                                    PlaylistLibrary.parseCachedPlaylist(
-                                        payload.value,
-                                        PlaylistLibrary.LOCAL_SNAPSHOT_URL
-                                    )
-                                }
-                            }
-                            val playlistName = payload.name.ifBlank {
-                                if (payload.kind == TransferKind.URL) {
-                                    PlaylistNames.fromUrl(payload.value, "Playlist")
-                                } else {
-                                    "Imported playlist"
-                                }
-                            }
-                            confirmPhonePlaylist(
-                                body,
-                                dialog,
-                                parentDialog,
-                                transfer,
-                                session,
-                                payload,
-                                playlistName,
-                                stations.size,
-                                saved
-                            )
-                        }
-                        TransferPoll.Expired -> {
-                            status.text = "This code has expired. Start a new session."
-                            body.addView(
-                                button("New QR code", true) {
-                                    dialog.dismiss()
-                                    receivePhonePlaylist(saved, parentDialog)
-                                },
-                                LinearLayout.LayoutParams(-1, dp(actionHeightDp()))
-                            )
-                        }
-                        TransferPoll.Waiting -> Unit
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    qrImage.setImageDrawable(null)
-                    status.text = "Phone transfer could not complete. Existing playlists are unchanged."
-                    body.addView(
-                        button("Enter URL instead", true) { dialog.dismiss() },
-                        LinearLayout.LayoutParams(-1, dp(actionHeightDp()))
-                    )
-                }
-            }
-        }
-    }
-
-    private suspend fun awaitPhonePayloadWhileStarted(
-        client: PhoneTransferClient,
-        session: TransferSession
-    ): TransferPoll {
-        val owner = activity as? LifecycleOwner
-            ?: error("Phone transfer requires a lifecycle owner")
-        // Stopping cancels the active request. Starting resumes the same unexpired session.
-        // first() also removes the lifecycle observer once a terminal result is delivered.
-        return channelFlow {
-            owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                send(client.awaitPayload(session))
-            }
-        }.first()
-    }
-
-    private suspend fun pairingBitmap(session: TransferSession): Bitmap =
-        withContext(Dispatchers.Default) {
-            val side = 560
-            val matrix = QRCodeWriter().encode(session.pairingUrl, BarcodeFormat.QR_CODE, side, side)
-            val pixels = IntArray(side * side) { offset ->
-                if (matrix[offset % side, offset / side]) Color.BLACK else Color.WHITE
-            }
-            Bitmap.createBitmap(pixels, side, side, Bitmap.Config.ARGB_8888)
-        }
-
-    private fun confirmPhonePlaylist(
-        body: LinearLayout,
-        dialog: Dialog,
-        parentDialog: Dialog,
-        transfer: PhoneTransferWork,
-        session: TransferSession,
-        payload: TransferPayload,
-        playlistName: String,
-        stationCount: Int,
-        saved: () -> Unit
-    ) {
-        val panel = (body.parent as? ScrollView)?.parent as? ViewGroup
-        val header = panel?.getChildAt(0) as? ViewGroup
-        (header?.getChildAt(0) as? TextView)?.text = "Add this playlist?"
-
-        body.removeAllViews()
-        body.addView(managementText("Add this playlist?", 36f, 26f).apply {
-            ViewCompat.setAccessibilityHeading(this, true)
-        })
-        body.addView(managementText(playlistName, 36f, 26f))
-        body.addView(managementText("$stationCount stations", 32f, 22f))
-        val storageDescription = if (payload.kind == TransferKind.URL) {
-            "Hosted playlist · updates from its source automatically"
-        } else {
-            "Saved in the car · this file does not refresh automatically"
-        }
-        body.addView(managementText(storageDescription, 26f, 18f, mutedColor))
-        if (payload.kind == TransferKind.URL) {
-            body.addView(managementText(payload.value, 26f, 18f, mutedColor).apply {
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.MIDDLE
-            })
-        }
-
-        val importStatus = managementText("Your current playlists stay in the app.", 26f, 18f, mutedColor)
-        body.addView(importStatus)
-        lateinit var addButton: TextView
-        addButton = button("Add playlist", true) {
-            if (!addButton.isEnabled || transfer.isClosed) return@button
-            if (BuildConfig.IS_AUTOMOTIVE && !AutomotiveUxGuard.canUseSettings) {
-                dialog.dismiss()
-                return@button
-            }
-            if (System.currentTimeMillis() >= session.expiresAt) {
-                importStatus.text = "Pairing expired. Cancel and start a new QR code."
-                return@button
-            }
-
-            addButton.isEnabled = false
-            importStatus.text = "Adding playlist…"
-            launchFor(dialog) {
-                try {
-                    val imported = if (payload.kind == TransferKind.URL) {
-                        catalog.savePlaylist(playlistName, payload.value)
-                    } else {
-                        catalog.saveLocalPlaylistAsync(playlistName, payload.value)
-                    }
-                    changed()
-                    val transferDeleted = transfer.deleteSession(session)
-                    showPhoneImportSuccess(
-                        body,
-                        panel,
-                        dialog,
-                        parentDialog,
-                        imported.id,
-                        stationCount,
-                        transferDeleted,
-                        saved
-                    )
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    importStatus.text = "Could not add this playlist. Your existing playlists are unchanged."
-                    addButton.isEnabled = true
-                }
-            }
-        }
-        body.addView(addButton, LinearLayout.LayoutParams(-1, dp(actionHeightDp())).apply {
-            topMargin = dp(20)
-        })
-    }
-
-    private fun showPhoneImportSuccess(
-        body: LinearLayout,
-        panel: ViewGroup?,
-        dialog: Dialog,
-        parentDialog: Dialog,
-        importedId: String,
-        stationCount: Int,
-        transferDeleted: Boolean,
-        saved: () -> Unit
-    ) {
-        val header = panel?.getChildAt(0) as? ViewGroup
-        (header?.getChildAt(0) as? TextView)?.text = "Playlist added"
-
-        fun finishImport(openPlaylist: Boolean) {
-            dialog.dismiss()
-            parentDialog.dismiss()
-            saved()
-            if (openPlaylist) openSource(importedId) { changed() }
-        }
-
-        (header?.getChildAt(1) as? TextView)?.let { done ->
-            done.text = "Done"
-            refreshDoneAppearance(done)
-            done.setOnClickListener { finishImport(false) }
-        }
-        body.removeAllViews()
-        body.addView(managementText("Playlist added", 36f, 26f).apply {
-            ViewCompat.setAccessibilityHeading(this, true)
-        })
-        body.addView(managementText("$stationCount stations are ready.", 32f, 22f))
-        val cleanupDescription = if (transferDeleted) {
-            "The temporary transfer is deleted."
-        } else {
-            "Added to the car. Temporary-transfer cleanup will be retried."
-        }
-        body.addView(managementText(cleanupDescription, 26f, 18f, mutedColor))
-        body.addView(
-            button("Open playlist", true) { finishImport(true) },
-            LinearLayout.LayoutParams(-1, dp(actionHeightDp()))
-        )
     }
 
     private fun refreshPlaylists(updated: () -> Unit = {}) {

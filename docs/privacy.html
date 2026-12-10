@@ -1,5 +1,5 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Streaming Radio Privacy Policy — Impostor Labs</title><style>:root{color-scheme:light dark;--bg:#ffffff;--fg:#1f2328;--link:#0969da}@media(prefers-color-scheme:dark){:root{--bg:#121518;--fg:#eceff3;--link:#82c0ff}}body{font:18px/1.6 system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 24px;color:var(--fg);background:var(--bg)}a{color:var(--link)}pre{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}</style><main><pre>Streaming Radio privacy policy
-Updated 6 December 2026. Publisher brand: Impostor Labs.
+Updated 10 December 2026. Publisher brand: Impostor Labs.
 Contact: impostor.labs@gmail.com
 
 This policy describes Streaming Radio for Android and Android Automotive OS.
@@ -25,22 +25,6 @@ image search terms and optional public station-directory searches ("Browse direc
 are sent to Radio Browser (CC0 public directory). Cached images are local.
 The local debug prototype may also use Apple/iTunes Search; that integration
 is disabled in the public candidate pending its promotional-content terms.
-
-Optional playlist transfer: When configured and used, this feature uses
-Firebase Authentication and Realtime Database to pair the phone and car.
-Firebase receives anonymous technical account identifiers, connection
-information such as your IP address, and the playlist URL or M3U contents
-and optional name you submit. HTTPS protects the transfer in transit. The
-playlist contents are not end-to-end encrypted. Manual playlist entry
-and radio playback do not require Firebase. The bundled default configuration
-keeps playlist transfer disabled until a Firebase project is configured.
-
-Pairing access expires after five minutes. The app tries to delete completed
-or cancelled transfers and retries cleanup when a client returns. Expiration
-blocks access but does not delete the data. If cleanup never succeeds, the
-server records may remain indefinitely. The phone browser and car may keep
-technical credentials and pending session details locally to retry cleanup.
-Anonymous Firebase accounts do not have a guaranteed deletion deadline.
 
 Google Cast is available only in the phone app. Its SDK may perform device
 discovery while the app is in use, as well as when you start a Cast session. It
@@ -72,10 +56,8 @@ https://metabrainz.org/privacy
 https://coverartarchive.org/
 https://www.deezer.com/legal/personal-datas
 https://policies.google.com/privacy
-https://firebase.google.com/support/privacy
 https://www.apple.com/legal/privacy/ (debug prototype only)
 
-There is no user account to delete. See optional playlist transfer above
-for how its anonymous technical accounts and transfer data are handled.
+There is no user account to delete.
 Questions or privacy requests: impostor.labs@gmail.com
 </pre></main></html>

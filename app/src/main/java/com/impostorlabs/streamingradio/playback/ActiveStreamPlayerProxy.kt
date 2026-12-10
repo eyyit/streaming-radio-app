@@ -50,6 +50,7 @@ class ActiveStreamPlayerProxy(player: Player) : ForwardingPlayer(player) {
     override fun getAvailableCommands(): Player.Commands {
         val commands = super.getAvailableCommands().buildUpon()
         commands.remove(Player.COMMAND_SET_SHUFFLE_MODE)
+        commands.remove(Player.COMMAND_SET_REPEAT_MODE)
 
         for (direction in Direction.entries) {
             for (command in direction.commands) {
@@ -73,6 +74,11 @@ class ActiveStreamPlayerProxy(player: Player) : ForwardingPlayer(player) {
     /** The station traversal policy supplies the queue's ordering. */
     override fun setShuffleModeEnabled(shuffleModeEnabled: Boolean) {
         playback.shuffleModeEnabled = false
+    }
+
+    /** Live radio stations never loop a single item on Next/Previous. */
+    override fun setRepeatMode(repeatMode: Int) {
+        playback.repeatMode = Player.REPEAT_MODE_OFF
     }
 
     override fun setMediaItem(mediaItem: MediaItem) {

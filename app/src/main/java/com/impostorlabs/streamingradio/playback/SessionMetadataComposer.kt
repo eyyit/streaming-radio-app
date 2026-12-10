@@ -287,7 +287,9 @@ class SessionMetadataComposer(
             quality = audioSpecs,
             collection = collection,
             artworkLoading = artworkLoading,
-            playMode = playModeLabel
+            playMode = playModeLabel,
+            showAudioQuality = prefs.showAudioQuality,
+            compactAutomotiveLayout = BuildConfig.IS_AUTOMOTIVE
         )
 
         val description = when {

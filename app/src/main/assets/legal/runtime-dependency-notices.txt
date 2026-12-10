@@ -546,12 +546,9 @@ pkg:maven/org.jetbrains/annotations@23.0.0 — The Apache Software License, Vers
 
 pkg:maven/org.jspecify/jspecify@1.0.1 — The Apache License, Version 2.0
 
---- Additional components verified in 1 December 2026 dual-variant resolution ---
+--- Additional components verified in dual-variant resolution ---
 
-[Shared: phone + automotive (81st automotive component)]
-pkg:maven/com.google.zxing/core@3.5.4 - The Apache Software License, Version 2.0 (inherited from com.google.zxing:zxing-parent:3.5.4)
-
-[Phone-only runtime components (19 components; total phone release = 100)]
+[Phone-only runtime components (19 components; total phone release = 99, automotive = 80)]
 pkg:maven/androidx.documentfile/documentfile@1.0.0 - The Apache Software License, Version 2.0
 pkg:maven/androidx.legacy/legacy-support-core-utils@1.0.0 - The Apache Software License, Version 2.0
 pkg:maven/androidx.localbroadcastmanager/localbroadcastmanager@1.0.0 - The Apache Software License, Version 2.0

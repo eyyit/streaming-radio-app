@@ -319,12 +319,17 @@ class NowPlayingMetadataTest {
         assertEquals("Catalog Title", metadata.title.toString())
         assertEquals("Catalog Title", metadata.displayTitle.toString())
         assertEquals("Catalog Artist", metadata.artist.toString())
-        assertEquals("Catalog Artist · 1987 · Catalog Title", metadata.subtitle.toString())
+        assertEquals(
+            if (BuildConfig.IS_AUTOMOTIVE) "Catalog Artist · 1987"
+            else "Catalog Artist · 1987 · Catalog Title",
+            metadata.subtitle.toString()
+        )
         assertEquals("Night Signals", metadata.albumTitle.toString())
         assertEquals("Alternative", metadata.genre.toString())
         assertEquals(1987, metadata.releaseYear)
         assertEquals(
-            "AAC-LC · 96 kbps · Evening Mix",
+            if (BuildConfig.IS_AUTOMOTIVE) "Harbor Radio · Evening Mix"
+            else "AAC-LC · 96 kbps · Evening Mix",
             metadata.description.toString()
         )
         assertEquals(
@@ -353,7 +358,10 @@ class NowPlayingMetadataTest {
         val metadata = compose()
 
         assertNull(metadata.releaseYear)
-        assertEquals("Catalog Artist · Catalog Title", metadata.subtitle.toString())
+        assertEquals(
+            if (BuildConfig.IS_AUTOMOTIVE) "Catalog Artist" else "Catalog Artist · Catalog Title",
+            metadata.subtitle.toString()
+        )
         assertEquals("Catalog Title", metadata.title.toString())
         assertEquals("Catalog Artist", metadata.artist.toString())
         assertEquals("Night Signals", metadata.albumTitle.toString())
@@ -365,15 +373,36 @@ class NowPlayingMetadataTest {
         listOf<Int?>(null, 1899, 2101).forEach { year ->
             val metadata = compose(meta = recording(year = year))
             assertNull(metadata.releaseYear)
-            assertEquals("Catalog Artist · Catalog Title", metadata.subtitle.toString())
+            assertEquals(
+                if (BuildConfig.IS_AUTOMOTIVE) "Catalog Artist" else "Catalog Artist · Catalog Title",
+                metadata.subtitle.toString()
+            )
         }
+    }
+
+    @Test
+    fun automotiveShowAudioQualityToggleSwitchesBetweenStationAndCodecLayouts() {
+        if (!BuildConfig.IS_AUTOMOTIVE) return
+        prefs.showReleaseYear = false
+        prefs.showAudioQuality = false
+
+        val qualityOff = compose()
+        assertEquals("Catalog Title", qualityOff.displayTitle.toString())
+        assertEquals("Catalog Artist", qualityOff.subtitle.toString())
+        assertEquals("Harbor Radio · Evening Mix", qualityOff.description.toString())
+
+        prefs.showAudioQuality = true
+        val qualityOn = compose()
+        assertEquals("Catalog Title", qualityOn.displayTitle.toString())
+        assertEquals("Catalog Artist · Harbor Radio", qualityOn.subtitle.toString())
+        assertEquals("AAC-LC/96 kbps · Evening Mix", qualityOn.description.toString())
     }
 
     @Test
     fun diagnosticDescriptionUsesPlatformDetailButQualityExtraStaysCompact() {
         val metadata = compose(diagnostic = true)
         val expectedDescription = if (BuildConfig.IS_AUTOMOTIVE) {
-            "AAC-LC · 96 kbps · Evening Mix"
+            "Harbor Radio · Evening Mix"
         } else {
             "Evening Mix · AAC (AAC-LC) · 96 kbps · 48 kHz · Stereo"
         }

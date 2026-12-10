@@ -49,15 +49,6 @@ android {
         targetSdk = 36
         versionCode = baseVersionCode
         versionName = effectiveVersionName
-        for ((field, property) in mapOf(
-            "PHONE_TRANSFER_API_KEY" to "phoneTransferApiKey",
-            "PHONE_TRANSFER_DATABASE_URL" to "phoneTransferDatabaseUrl",
-            "PHONE_TRANSFER_HOSTING_URL" to "phoneTransferHostingUrl"
-        )) {
-            val value = providers.gradleProperty(property).orElse("").get()
-                .replace("\\", "\\\\").replace("\"", "\\\"")
-            buildConfigField("String", field, "\"$value\"")
-        }
         buildConfigField("boolean", "IS_AUTOMOTIVE", "false")
     }
 
@@ -231,7 +222,6 @@ dependencies {
     implementation("androidx.media3:media3-session:$media3")
     implementation("androidx.media3:media3-datasource:$media3")
 
-    implementation("com.google.zxing:core:3.5.4")
     implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("com.google.android.material:material:1.13.0")

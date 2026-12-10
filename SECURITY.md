@@ -24,7 +24,6 @@ do not post private playlists, diagnostic logs, or credentials in public issues.
 - **Network transport (`SafeHttp`, `network_security_config.xml`):**
   `network_security_config.xml` enforces `cleartextTrafficPermitted="false"`
   for all control-plane, metadata, and hosting domains (`googleapis.com`,
-  `firebaseio.com`, `firebasedatabase.app`, `web.app`, `firebaseapp.com`,
   `gstatic.com`, `musicbrainz.org`, `coverartarchive.org`, `radio-browser.info`,
   `impostorlabs.com`) while permitting arbitrary user-configured HTTP radio
   streams. `SafeHttp` enforces per-request deadlines via a shared daemon
@@ -32,10 +31,15 @@ do not post private playlists, diagnostic logs, or credentials in public issues.
   HTTP downgrades, rejects userinfo/fragments, requests `Accept-Encoding:
   identity`, bounds response byte sizes, and applies strict UTF-8 decoding.
 - **MediaSession & ContentProvider boundaries:** `MediaControllerAccessPolicy`
-  authorizes playback and library control via `MEDIA_CONTENT_CONTROL`,
+  authorizes library browsing and custom commands (favorites, artwork refresh,
+  play-mode cycling) via `MEDIA_CONTENT_CONTROL`,
   `MediaSessionManager.isTrustedForMediaControl`, and UID-to-package checks.
-  `ArtworkContentProvider` enforces caller authorization, 2-segment path and
-  query allowlisting, `canonicalFile` containment, symlink refusal, and
+  On AAOS, standard transport controls (`Play`/`Pause`/`Next`/`Previous` via
+  `onMediaButtonEvent` and transport-only `onConnect` commands) are permitted
+  for all callers so vehicle steering-wheel bridges and third-party media
+  controllers work reliably without exposing private library data or custom
+  mutations. `ArtworkContentProvider` enforces caller authorization, 2-segment
+  path and query allowlisting, `canonicalFile` containment, symlink refusal, and
   5 MiB / 1024 px decoding limits.
 - **Local data protection:** `android:allowBackup="true"` with strict allowlists
   in `backup_rules.xml` and `data_extraction_rules.xml` backs up only user
@@ -43,12 +47,8 @@ do not post private playlists, diagnostic logs, or credentials in public issues.
   (`playlist_library.xml`, `files/playlists`); caches, artwork blobs, databases,
   and all other app-private files remain excluded. `DiagnosticUrls` redacts URL
   paths, credentials, and query parameters from logs while preserving
-  host/endpoint context. No advertising or analytics SDK is included.
-- **Phone-to-car playlist transfer:** Uses 256-bit session IDs and claim
-  secrets passed only in the URL fragment (`#s=...&k=...`, stripped via
-  `history.replaceState`), strict Firebase RTDB rules with a 5-minute TTL,
-  atomic cleanup, `navigator.locks` single-tab ownership, strict CSP headers,
-  and empty-key removal in `PrivateTransferStore`.
+  host/endpoint context. No advertising, analytics, or Firebase transfer SDK is
+  included.
 - **Google Cast receiver (`docs/cast-receiver.html`):** Phone-only sender;
   receiver enforces owner-sender / `ownerToken` takeover rules, sticky explicit
   artwork clear semantics, and public-DNS-only HTTPS artwork filtering.

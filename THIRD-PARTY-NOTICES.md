@@ -18,14 +18,13 @@ version comes from
 
 The bundled
 [runtime dependency notices](app/src/main/assets/legal/runtime-dependency-notices.txt)
-record all resolved runtime components for both release flavors verified on
-1 December 2026: 100 components for `phoneReleaseRuntimeClasspath` and 81
+record all resolved runtime components for both release flavors:
+99 components for `phoneReleaseRuntimeClasspath` and 80
 components for `automotiveReleaseRuntimeClasspath` (0 OSV advisory matches on
-both inventories). That record includes the 80 baseline Apache-2.0 components,
-`com.google.zxing:core:3.5.4` (shared), and the 19 phone-only Cast,
-MediaRouter, Datatransport, Firebase Encoders, and Google Play Services
-components with their resolved POM licenses and embedded AAR third-party
-attributions. Advisory counts describe the verified inventories on that date.
+both inventories). That record includes the 80 baseline Apache-2.0 components
+and the 19 phone-only Cast, MediaRouter, Datatransport, Firebase Encoders, and
+Google Play Services components with their resolved POM licenses and embedded
+AAR third-party attributions. Advisory counts describe the verified inventories.
 
 The runtime notice file reconciles embedded notices across all six Google Play
 Services / Cast AARs listed below. It preserves the complete verbatim Animal
@@ -43,8 +42,8 @@ Release attribution uses separate Gradle tasks for both release configurations:
 
 | Release flavor | Inventory task | Runtime configuration | Output report | Resolved count |
 |---|---|---|---|---|
-| Automotive | `:app:writeAutomotiveReleaseInventory` | `automotiveReleaseRuntimeClasspath` | `app/build/reports/release/runtime-components.json` | 81 |
-| Phone | `:app:writePhoneReleaseInventory` | `phoneReleaseRuntimeClasspath` | `app/build/reports/release/phone-runtime-components.json` | 100 |
+| Automotive | `:app:writeAutomotiveReleaseInventory` | `automotiveReleaseRuntimeClasspath` | `app/build/reports/release/runtime-components.json` | 80 |
+| Phone | `:app:writePhoneReleaseInventory` | `phoneReleaseRuntimeClasspath` | `app/build/reports/release/phone-runtime-components.json` | 99 |
 
 Both tasks are defined in [app/build.gradle.kts](app/build.gradle.kts) and keep
 their outputs separate so neither flavor overwrites the other's evidence.
@@ -70,19 +69,13 @@ under Apache License 2.0; resolution may select different versions.
 | `com.google.android.material:material` | 1.13.0 | Material UI components |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-android` | 1.10.2 | Coroutine runtime and Android dispatch |
 | `com.google.guava:guava` | 33.7.2-android | Collections and future interoperability |
-| `com.google.zxing:core` | 3.5.4 | Local pairing QR-code encoding |
 
 License references retained from the dependency documentation:
 [Media3](https://raw.githubusercontent.com/androidx/media/1.11.0/LICENSE),
 [AndroidX](https://raw.githubusercontent.com/androidx/androidx/androidx-main/LICENSE.txt),
 [Material Components](https://raw.githubusercontent.com/material-components/material-components-android/1.13.0/LICENSE),
-[Coroutines](https://raw.githubusercontent.com/Kotlin/kotlinx.coroutines/1.10.2/LICENSE.txt),
-[Guava](https://raw.githubusercontent.com/google/guava/v33.7.2/LICENSE), and
-[ZXing](https://raw.githubusercontent.com/zxing/zxing/zxing-3.5.4/LICENSE).
-
-The ZXing declaration selects `core`, not the separate Java SE image integration
-module. Generated pairing QR images are application output, not bundled
-third-party icon artwork.
+[Coroutines](https://raw.githubusercontent.com/Kotlin/kotlinx.coroutines/1.10.2/LICENSE.txt), and
+[Guava](https://raw.githubusercontent.com/google/guava/v33.7.2/LICENSE).
 
 Kotlin's standard library also supports the application at runtime. The
 verified dual-release record identifies `org.jetbrains.kotlin:kotlin-stdlib:2.2.21`,
@@ -124,10 +117,8 @@ Google's SDK terms apply separately from the application license:
 
 The first four tables organize the 80 baseline shared components in the
 bundled record. Each is recorded there under Apache License 2.0. The subsequent
-tables add ZXing Core to reach 81 shared components, then the 19 phone-only
-components to reach 100 phone components. These are the resolved versions
-verified on 1 December 2026. Multiple modules in a cell share the displayed
-group and version.
+tables add the 19 phone-only components to reach 99 phone components. Multiple
+modules in a cell share the displayed group and version.
 
 A resolution graph can include metadata-only components and empty compatibility
 artifacts. Inclusion does not establish that a component contributes executable
@@ -202,15 +193,6 @@ code to an APK.
 | `org.jetbrains.kotlin` | `kotlin-stdlib` | 2.2.21 |
 | `org.jetbrains.kotlin` | `kotlin-bom` | 1.8.22 |
 | `org.jspecify` | `jspecify` | 1.0.1 |
-
-### Additional shared component
-
-| Maven coordinate | Recorded version | Recorded license |
-|---|---|---|
-| `com.google.zxing:core` | 3.5.4 | Apache-2.0, inherited from `com.google.zxing:zxing-parent:3.5.4` |
-
-Together with the 80 baseline components, this completes the 81-component
-Automotive inventory. All 81 components also appear in the Phone inventory.
 
 ### Phone-only Apache-2.0 components
 
@@ -464,12 +446,9 @@ listed above.
 
 Optional network integrations include radio-browser.info (CC0 public directory) for
 on-demand station browsing and station-logo discovery, and MusicBrainz/Cover Art Archive
-for recording information and cover art. When configured, playlist transfer uses Firebase Authentication, Hosting,
-and Realtime Database through HTTPS interfaces. These HTTPS integrations do not
-themselves establish that the corresponding Firebase Android SDKs or the
-services' server software are bundled in the application. The phone runtime
-inventory separately records the three Firebase Encoders components listed
-above.
+for recording information and cover art. The phone runtime inventory separately
+records the three transitive Firebase Encoders components listed above (pulled in
+by Google Cast / Datatransport).
 
 The standalone [Cast receiver page](docs/cast-receiver.html) loads Google's Cast
 Application Framework receiver SDK from:

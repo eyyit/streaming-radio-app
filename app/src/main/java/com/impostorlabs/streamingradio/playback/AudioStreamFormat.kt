@@ -14,6 +14,8 @@ data class DecodedAudioSpecs(
 ) {
     fun summaryLine(): String = AudioSpecsDisplay(this).summary()
 
+    fun compactSlashLine(): String = AudioSpecsDisplay(this).compactSlash()
+
     fun technicalDetail(): String = AudioSpecsDisplay(this).details()
 
     companion object {
@@ -172,6 +174,16 @@ private class AudioSpecsDisplay(private val specs: DecodedAudioSpecs) {
         }
         val measurement = bitrateText() ?: sampleRateText()
         return if (measurement == null) heading else "$heading · $measurement"
+    }
+
+    fun compactSlash(): String {
+        val heading = if (profile != null && !profile.equals(specs.formatName, true)) {
+            profile
+        } else {
+            baseName
+        }
+        val measurement = bitrateText() ?: sampleRateText()
+        return if (measurement == null) heading else "$heading/$measurement"
     }
 
     fun details(): String = buildString {

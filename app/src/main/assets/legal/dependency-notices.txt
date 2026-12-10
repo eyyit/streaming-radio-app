@@ -5,9 +5,6 @@ The phone flavor additionally links Google Cast Framework 22.3.1 under Google's
 Android Software Development Kit License (https://developer.android.com/studio/terms.html)
 and Google Cast terms (https://developers.google.com/cast/docs/terms).
 
-Optional phone playlist transfer, when configured, uses Firebase Authentication
-(anonymous technical sessions), Hosting, and Realtime Database.
-
 ## Open-Source Libraries
 
 | Library | Version | License | Role |
@@ -21,7 +18,6 @@ Optional phone playlist transfer, when configured, uses Firebase Authentication
 | AndroidX Media | 1.7.0 | Apache-2.0 | MediaBrowserService compatibility |
 | Kotlin Coroutines (Android) | 1.10.2 | Apache-2.0 | Concurrency and StateFlow |
 | Guava (Android) | 33.7.2-android | Apache-2.0 | ListenableFuture for Media3 |
-| ZXing Core | 3.5.4 | Apache-2.0 | Local QR code encoding |
 
 ## External Public APIs
 - radio-browser.info: optional public station logo directory search

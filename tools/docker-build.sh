@@ -178,9 +178,6 @@ build_container_args=(
     --mount "type=bind,src=$pending_build_dir,dst=/out"
     --mount "type=volume,src=$gradle_cache_volume,dst=/gradle-cache"
     --env "MODE=$build_mode"
-    --env ORG_GRADLE_PROJECT_phoneTransferApiKey
-    --env ORG_GRADLE_PROJECT_phoneTransferDatabaseUrl
-    --env ORG_GRADLE_PROJECT_phoneTransferHostingUrl
 )
 
 if [ "$build_mode" = signed-bundle ]; then

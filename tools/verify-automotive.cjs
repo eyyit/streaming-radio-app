@@ -139,9 +139,7 @@ function toolTests(root, env) {
     'verify-automotive.test.cjs', 'export-public-source.test.cjs', 'docker-build.test.cjs'
   ].map(testFile => path.join(root, 'tools', testFile));
   run(process.execPath, [
-    '--test', ...verificationTests,
-    path.join(root, 'phone-transfer/tests/protocol.test.mjs'),
-    path.join(root, 'phone-transfer/tests/app.test.mjs')
+    '--test', ...verificationTests
   ], root, env, 'TOOL_TESTS_FAILED');
 }
 

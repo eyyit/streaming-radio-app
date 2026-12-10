@@ -66,15 +66,40 @@ release. Failed or unverified checks hold the affected release.
   Favorites, artwork picker/fallback, long metadata, audio-profile labels,
   Settings, artwork-loading descriptions and legal notices. Obtain runtime
   evidence for the actual host wherever the behavior depends on it.
+- **AAOS Hardware Media Buttons & Station Navigation (RELEASE-BLOCKING CONTRACT).**
+  Never regress steering-wheel or console Next/Previous/Play/Pause controls on
+  AAOS. Every AAOS candidate must pass automated contract tests in
+  `StartupResumptionServiceTest` verifying:
+  1. `StreamingRadioLibraryCallback.onConnect()` and `onMediaButtonEvent()`
+     accept **any** controller (including OEM `SYSTEM_UID`, cross-user car
+     input services, `UNKNOWN_UID`, and untrusted third-party controllers) for
+     standard transport (`Play`/`Pause`/`Next`/`Previous`/`Skip`/`Step`) while
+     keeping privileged custom commands (`editFavorites`, `refreshArtwork`,
+     mode cycling) and library browsing gated by `MediaControllerAccessPolicy`.
+  2. `ActiveStreamPlayerProxy` removes `COMMAND_SET_REPEAT_MODE` and locks
+     `repeatMode = Player.REPEAT_MODE_OFF` so the car host can never trap Next
+     in single-station repeat.
+  3. Repeated Next and Previous presses (both via `onMediaButtonEvent` and
+     `seekToNext`/`seekToPrevious`) advance sequentially through distinct
+     stations in `All stations` / active collection without repeating the same
+     station, in both `Saved order` and `Shuffle`.
+  4. Verify on physical Volvo hardware before promoting from closed testing to
+     Production: steering-wheel `<` / `>`, center-console `<` / `>`, and
+     Now Playing station/collection/play-mode display with `Show codec and
+     bitrate` OFF and ON.
 - Verify cold physical play/pause-dial resumption from the Home media tile
   without first opening the app. Preserve `StreamingRadioService.onCreate()`
   idle priming of `preferredResumeStation()` (non-`STATE_NONE`, `playWhenReady = false`,
   no `prepare()`, no spurious visit), `ActiveStreamPlayerProxy` auto-prepare on
   `play()`/`setPlayWhenReady(true)`, 3-arg `onPlaybackResumption(session, controller, isForPlayback)`,
-  the Media3 media-button receiver, and verified legacy-controller access.
-- On transfer-enabled releases, verify QR pairing, playlist handoff and retained
-  provider configuration with the paired phone and AAOS host. The paired
-  0.23.0 transfer behavior remains a baseline, not evidence for a new candidate.
+  the Media3 media-button receiver, and AAOS transport-button access.
+- Verify AAOS Settings toggles: `Show track and station artwork` (renamed from
+  `Automatic track and station artwork`) and `Show codec and bitrate` (default
+  OFF; hides codec/bitrate so Line 3 shows `Station · Collection [· Shuffle/Most
+  listened]` with default `Saved order` omitted; ON moves Station to Line 2 and
+  shows `$codec/$bitrate` on Line 3).
+- Firebase QR phone-to-car playlist transfer and ZXing Core were removed; AAOS
+  adds stations via the built-in Radio Browser directory or playlist URL entry.
 
 ## Shared and distribution
 
@@ -113,9 +138,9 @@ and all applicable dependency and asset notices.
 For each candidate:
 
 1. Record the actual resolved runtime components for each flavor using
-   `:app:writePhoneReleaseInventory` (100 components) and
-   `:app:writeAutomotiveReleaseInventory` (81 components), including ZXing and
-   phone Cast transitive dependencies, and run `tools/check-dependencies.cjs`
+   `:app:writePhoneReleaseInventory` (99 components) and
+   `:app:writeAutomotiveReleaseInventory` (80 components), including phone Cast
+   transitive dependencies, and run `tools/check-dependencies.cjs`
    against both inventories. Match those records to the APK/AAB digest and
    packaged legal assets.
 2. Check that the artifact includes the
