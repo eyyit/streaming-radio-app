@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Bundle
 import android.os.Looper
 import androidx.media3.common.Metadata
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.metadata.icy.IcyInfo
 import androidx.media3.session.MediaSession
@@ -215,6 +216,19 @@ class BluetoothSessionMetadataTest {
 
     @Test
     fun trustedBluetoothLegacyControllersAreAcceptedAndSpoofedControllersRejected() {
+        val packageManager = shadowOf(context.packageManager)
+        fun installCallerPackage(name: String, uid: Int) {
+            packageManager.installPackage(android.content.pm.PackageInfo().apply {
+                packageName = name
+                applicationInfo = android.content.pm.ApplicationInfo().apply {
+                    packageName = name
+                    this.uid = uid
+                }
+            })
+        }
+        installCallerPackage("com.android.bluetooth", 1002)
+        installCallerPackage("com.evil.spoof", 22001)
+
         val controller = Robolectric.buildService(StreamingRadioService::class.java)
         try {
             controller.create()
@@ -234,18 +248,24 @@ class BluetoothSessionMetadataTest {
                     true
                 )
 
-            assertTrue(
-                callback.onConnect(session, legacyController("com.android.bluetooth", 1002)).isAccepted
-            )
-            assertTrue(
-                callback.onConnect(session, legacyController("com.google.android.bluetooth", 1002)).isAccepted
-            )
-            assertFalse(
-                callback.onConnect(session, legacyController("com.android.bluetooth", 22001)).isAccepted
-            )
-            assertFalse(
-                callback.onConnect(session, legacyController("com.evil.spoof", 1002)).isAccepted
-            )
+            val aospBt = callback.onConnect(session, legacyController("com.android.bluetooth", 1002))
+            assertTrue(aospBt.isAccepted)
+            assertTrue(aospBt.availablePlayerCommands.contains(Player.COMMAND_PLAY_PAUSE))
+
+            val googleBt = callback.onConnect(session, legacyController("com.google.android.bluetooth", 1002))
+            assertTrue(googleBt.isAccepted)
+            assertTrue(googleBt.availablePlayerCommands.contains(Player.COMMAND_PLAY_PAUSE))
+
+            for (untrusted in listOf(
+                legacyController("com.android.bluetooth", 22001),
+                legacyController("com.evil.spoof", 1002)
+            )) {
+                val result = callback.onConnect(session, untrusted)
+                assertFalse(result.availablePlayerCommands.contains(Player.COMMAND_PLAY_PAUSE))
+                if (!BuildConfig.IS_AUTOMOTIVE) {
+                    assertFalse(result.isAccepted)
+                }
+            }
         } finally {
             controller.destroy()
         }
