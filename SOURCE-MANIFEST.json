@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "project": "Streaming Radio independent source candidate",
-  "gitHead": "1f01633ddb7d28e2e08398ef99bc6569e8d770e1",
+  "gitHead": "341b97245364e71d68a52ef2f539c21b375b275e",
   "workingTree": "clean",
   "hashAlgorithm": "SHA-256",
   "selfHashExcluded": true,
@@ -92,8 +92,8 @@
     },
     {
       "path": "app/src/automotive/AndroidManifest.xml",
-      "size": 1752,
-      "sha256": "7a8db56c38b42174e130911d409347f4ff90d1d7f6f0b958bb5b581dd3f3b618"
+      "size": 1828,
+      "sha256": "9e6639be77519876afa2076c0a8496116b1bd6be411f41736f9a2b3fae8e5f5e"
     },
     {
       "path": "app/src/automotive/assets/stations.json",
@@ -112,8 +112,8 @@
     },
     {
       "path": "app/src/automotive/java/com/impostorlabs/streamingradio/automotive/AutomotiveSettingsActivity.kt",
-      "size": 2016,
-      "sha256": "377e612f7c0365886a5571e6654313840d7a788c78b9cd0ec77ecee44ffc15e0"
+      "size": 2423,
+      "sha256": "6403835e10f42b8ddf22e90bc75214023a5f9229e56724f62ed30bf5d322ced9"
     },
     {
       "path": "app/src/automotive/java/com/impostorlabs/streamingradio/automotive/ImpostorPlayerActivity.kt",
@@ -122,8 +122,8 @@
     },
     {
       "path": "app/src/automotive/java/com/impostorlabs/streamingradio/automotive/RadioManagement.kt",
-      "size": 73134,
-      "sha256": "add5bb2296e4c6472e9cb040e3bb29011a3d6b5dc4b45169055be0034ee8b249"
+      "size": 73201,
+      "sha256": "126c7b2b47110dcc21df3e1ab5d01e7ba0cdc3ffe8e714c4e5a5515c29dbef90"
     },
     {
       "path": "app/src/automotive/java/com/impostorlabs/streamingradio/automotive/StationImageDialog.kt",
@@ -367,8 +367,8 @@
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/BrowseTreeResolver.kt",
-      "size": 14158,
-      "sha256": "11628963d48deaa76b8ae9439a2e8d5da0501d3747f1f46c2b3efac0ed3cbc00"
+      "size": 14897,
+      "sha256": "624fe084c69ecd30fadfbf1b1c5bade5a989a500a0dd7c0dee7223334b572f81"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/CatalogSearchTerms.kt",
@@ -477,13 +477,13 @@
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/StreamingRadioLibraryCallback.kt",
-      "size": 15450,
-      "sha256": "c0f27e031bb1d91ddf51642198ddac8cdb70c8a63ddf3cd0045c46a7d1424c79"
+      "size": 16404,
+      "sha256": "fe75a5826667240c7c5ad10bc417af65e269eca8dddc42861c0ca6fcb69c10e1"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/StreamingRadioService.kt",
-      "size": 84669,
-      "sha256": "786be70035305991015b4b7ce6c1c6968ec463e6df65715ebaedd7b13930e4ee"
+      "size": 98932,
+      "sha256": "90dc712f85d1600952a67256c2e2104915e577ea736e9b97452785fb48e3ace9"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/StreamMetadataCoordinator.kt",
@@ -1222,8 +1222,8 @@
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/StartupResumptionServiceTest.kt",
-      "size": 79410,
-      "sha256": "89dc9b2d2286da7a9192dc3135cc8b82af6d63dc6e67be02c01a49712b4bcaba"
+      "size": 86455,
+      "sha256": "67bf223b9fdfbb69cb6405c10ac04f60938cec477f21c34bd9b3a1c353953e4c"
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/StationArtworkPreloadPruneTest.kt",
@@ -1497,8 +1497,8 @@
     },
     {
       "path": "docs/FEATURE-ACCEPTANCE.md",
-      "size": 18896,
-      "sha256": "b55d53aaace2b4ce1e046a189b309b70295c4e3da322f9bf76c781835e5ec636"
+      "size": 20250,
+      "sha256": "2b4297b39ecfea965cd5a5eab04613dcd5305acdd66961d2d9876f133519dda4"
     },
     {
       "path": "docs/privacy.html",
@@ -1533,7 +1533,7 @@
     {
       "path": "gradle.properties",
       "size": 286,
-      "sha256": "82afaa6d5d6251d3e7bbb23ed76fef4effc443d3fa2eb1c5f9c8b5490cb8d3ee"
+      "sha256": "668fcc8fdc7b686263f473eb990f57d04332afe67ca704d34d636c1b98f859ed"
     },
     {
       "path": "gradle/wrapper/gradle-wrapper.jar",
@@ -1653,7 +1653,7 @@
     {
       "path": "tools/verify-automotive.test.cjs",
       "size": 22957,
-      "sha256": "e7cf344a0a32cbe4d64f4677522a06fe256162e1059a1cf76ae9bdb7144806ea"
+      "sha256": "e3450ffd98be5d3eae02316c33d57b9c376fb4a9a7f7494e94dbdfdeef2167e0"
     }
   ],
   "warnings": [
