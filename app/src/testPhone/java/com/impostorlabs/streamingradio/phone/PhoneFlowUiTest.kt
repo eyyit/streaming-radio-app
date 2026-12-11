@@ -1102,6 +1102,85 @@ class PhoneFlowUiTest {
         }
     }
 
+    @Test fun libraryLaunchStaysAtTopWhenLastPlayedStationIsDownTheList() {
+        org.robolectric.Shadows.shadowOf(context).declareComponentUnbindable(
+            android.content.ComponentName(context, StreamingRadioService::class.java)
+        )
+        val entries = (1..30).joinToString("\n", prefix = "#EXTM3U\n") {
+            "#EXTINF:-1,Station $it\nhttps://radio.example/$it"
+        }
+        runBlocking { repo.saveLocalPlaylist("Test list", entries) }
+        val all = repo.all()
+        val lastPlayed = all[22]
+        LivePlaybackHub.dispatch(PlaybackSignal.ChannelSelected(lastPlayed.channelId))
+        val host = Robolectric.buildActivity(PhoneLibraryActivity::class.java)
+        host.get().setTheme(R.style.Theme_StreamingRadioPhone)
+        try {
+            val activity = host.setup().get()
+            val root = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+            measureCompact(root)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper(2, java.util.concurrent.TimeUnit.SECONDS)
+            measureCompact(root)
+            val list = descendants(root).filterIsInstance<RecyclerView>().single()
+            val layout = list.layoutManager as androidx.recyclerview.widget.LinearLayoutManager
+            assertEquals("Cold open must stay at top of station list", 0, layout.findFirstVisibleItemPosition())
+
+            // Subsequent same-station metadata updates must keep the list at the top.
+            LivePlaybackHub.dispatch(PlaybackSignal.AnnouncementReceived(
+                ProgramAnnouncement(rawText = "Artist - Track", performer = "Artist", trackTitle = "Track")
+            ))
+            org.robolectric.shadows.ShadowLooper.idleMainLooper(2, java.util.concurrent.TimeUnit.SECONDS)
+            measureCompact(root)
+            assertEquals("Same-station update after launch must stay at top", 0, layout.findFirstVisibleItemPosition())
+
+            // External station change while open must still reveal the newly selected station.
+            LivePlaybackHub.dispatch(PlaybackSignal.ChannelSelected(all[25].channelId))
+            org.robolectric.shadows.ShadowLooper.idleMainLooper(2, java.util.concurrent.TimeUnit.SECONDS)
+            measureCompact(root)
+            assertNotNull("External station change while open must reveal row 25", layout.findViewByPosition(25))
+        } finally {
+            host.pause().stop().destroy()
+        }
+    }
+
+    @Test fun initialNonScrollingRevealDoesNotJumpOnSameStationRefreshOrShrink() {
+        org.robolectric.Shadows.shadowOf(context).declareComponentUnbindable(
+            android.content.ComponentName(context, StreamingRadioService::class.java)
+        )
+        val entries = (1..25).joinToString("\n", prefix = "#EXTM3U\n") {
+            "#EXTINF:-1,Station $it\nhttps://radio.example/$it"
+        }
+        runBlocking { repo.saveLocalPlaylist("Test list", entries) }
+        val all = repo.all()
+        val host = Robolectric.buildActivity(PhoneLibraryActivity::class.java)
+        host.get().setTheme(R.style.Theme_StreamingRadioPhone)
+        try {
+            val activity = host.setup().get()
+            val adapter = PhoneStationAdapter(activity, prefs, repo) {}
+            adapter.update(all)
+            val list = RecyclerView(activity).apply {
+                layoutManager = androidx.recyclerview.widget.LinearLayoutManager(activity)
+                this.adapter = adapter
+            }
+            activity.setContentView(list)
+            val widthSpec = View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY)
+            list.measure(widthSpec, View.MeasureSpec.makeMeasureSpec(300, View.MeasureSpec.EXACTLY))
+            list.layout(0, 0, 360, 300)
+
+            val follow = PhoneStationFollow()
+            follow.reveal(list, adapter, "all", all[20].channelId, scrollOnInitialSelection = false)
+            follow.reveal(list, adapter, "all", all[20].channelId, scrollOnInitialSelection = false)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.SECONDS)
+            // Viewport shrink while not actively following must not yank list off the top.
+            list.measure(widthSpec, View.MeasureSpec.makeMeasureSpec(220, View.MeasureSpec.EXACTLY))
+            list.layout(0, 0, 360, 220)
+            val layout = list.layoutManager as androidx.recyclerview.widget.LinearLayoutManager
+            assertEquals("Initial open with scrollOnInitialSelection=false must stay at row 0", 0, layout.findFirstVisibleItemPosition())
+        } finally {
+            host.pause().stop().destroy()
+        }
+    }
+
     @Test fun uiAuditContrastRipplesAndThemeSettingsParityWork() {
         runBlocking {
             repo.saveLocalPlaylist("Test list", "#EXTM3U\n#EXTINF:-1,Harbor FM\nhttps://radio.example/h\n")

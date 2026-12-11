@@ -345,7 +345,8 @@ class PhonePlaylistActivity : PhonePlaybackActivity() {
                     playlistRows,
                     playlistAdapter,
                     playlistSourceId,
-                    playingStationId
+                    playingStationId,
+                    scrollOnInitialSelection = false
                 )
             }
         }

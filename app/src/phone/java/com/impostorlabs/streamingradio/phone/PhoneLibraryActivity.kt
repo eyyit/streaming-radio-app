@@ -935,7 +935,8 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
                 libraryStationList,
                 libraryStationAdapter,
                 libraryBrowseId,
-                stationId
+                stationId,
+                scrollOnInitialSelection = false
             )
             return
         }

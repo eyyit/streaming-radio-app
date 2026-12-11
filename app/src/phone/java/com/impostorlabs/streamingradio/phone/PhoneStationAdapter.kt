@@ -432,6 +432,7 @@ internal class PhoneStationAdapter(
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class PhoneStationFollow {
     private var selection: Pair<String, String>? = null
+    private var followingSelection = false
     private var userScrolled = false
     private var activeAdapter: PhoneStationAdapter? = null
     private var motion: ValueAnimator? = null
@@ -444,6 +445,7 @@ internal class PhoneStationFollow {
 
     private fun browsing() {
         userScrolled = true
+        followingSelection = false
         stop()
         cancelCentering()
     }
@@ -538,6 +540,26 @@ internal class PhoneStationFollow {
         }
     }
 
+    private fun scrollToPositionWithOffset(layout: LinearLayoutManager, position: Int, offset: Int) {
+        adjustingScroll = true
+        try {
+            layout.scrollToPositionWithOffset(position, offset)
+        } finally {
+            adjustingScroll = false
+        }
+    }
+
+    private fun revealImmediately(list: RecyclerView, layout: LinearLayoutManager, position: Int) {
+        val distance = remainingDistance(list, layout, position)
+        if (distance != 0f) scrollBy(list, distance)
+        if (layout.findViewByPosition(position) == null) {
+            scrollToPositionWithOffset(layout, position, list.paddingTop)
+        } else {
+            val remaining = remainingDistance(list, layout, position)
+            if (remaining != 0f) scrollBy(list, remaining)
+        }
+    }
+
     private val touchListener = object : RecyclerView.SimpleOnItemTouchListener() {
         override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
             if (e.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -548,7 +570,7 @@ internal class PhoneStationFollow {
     }
     private val layoutListener = View.OnLayoutChangeListener { view, _, top, _, bottom, _, oldTop, _, oldBottom ->
         val list = view as? RecyclerView ?: return@OnLayoutChangeListener
-        if (shouldYield(list) || motion != null || isCentering) return@OnLayoutChangeListener
+        if (!followingSelection || shouldYield(list) || motion != null || isCentering) return@OnLayoutChangeListener
         if (bottom - top >= oldBottom - oldTop) return@OnLayoutChangeListener
         val adapter = activeAdapter ?: return@OnLayoutChangeListener
         val stationId = selection?.second ?: return@OnLayoutChangeListener
@@ -556,11 +578,16 @@ internal class PhoneStationFollow {
         val position = adapter.positionOf(stationId)
         val layout = list.layoutManager as? LinearLayoutManager ?: return@OnLayoutChangeListener
         if (position < 0) return@OnLayoutChangeListener
-        val distance = remainingDistance(list, layout, position)
-        if (distance != 0f) scrollBy(list, distance)
+        revealImmediately(list, layout, position)
     }
 
-    fun reveal(list: RecyclerView, adapter: PhoneStationAdapter, collection: String, stationId: String?) {
+    fun reveal(
+        list: RecyclerView,
+        adapter: PhoneStationAdapter,
+        collection: String,
+        stationId: String?,
+        scrollOnInitialSelection: Boolean = true
+    ) {
         observe(list, adapter)
         val request = adapter to adapter.explicitSelectionVersion
         val explicit = adapter.explicitSelectionVersion > 0 &&
@@ -575,6 +602,7 @@ internal class PhoneStationFollow {
             stop()
             cancelCentering()
             selection = null
+            followingSelection = false
             return
         }
         val key = collection to stationId
@@ -589,18 +617,18 @@ internal class PhoneStationFollow {
         }
         if (shouldYield(list)) {
             selection = key
+            followingSelection = false
             return
         }
         if (key == selection) {
-            if (shouldYield(list) || motion != null || isCentering) return
+            if (!followingSelection || shouldYield(list) || motion != null || isCentering) return
             list.doOnLayout {
-                if (selection != key || shouldYield(list) || motion != null || isCentering) return@doOnLayout
+                if (selection != key || !followingSelection || shouldYield(list) || motion != null || isCentering) return@doOnLayout
                 if (list.adapter !== adapter || !list.isShown || list.scrollState == RecyclerView.SCROLL_STATE_DRAGGING) return@doOnLayout
                 val position = adapter.positionOf(stationId)
                 val layout = list.layoutManager as? LinearLayoutManager ?: return@doOnLayout
                 if (position < 0) return@doOnLayout
-                val distance = remainingDistance(list, layout, position)
-                if (distance != 0f) scrollBy(list, distance)
+                revealImmediately(list, layout, position)
             }
             return
         }
@@ -608,23 +636,37 @@ internal class PhoneStationFollow {
         cancelCentering()
         if (adapter.positionOf(stationId) < 0) {
             selection = null
+            followingSelection = false
             return
         }
         selection = key
+        if (!scrollOnInitialSelection && !explicit && !stationChanged) {
+            followingSelection = false
+            return
+        }
+        followingSelection = true
         list.doOnLayout {
-            if (selection != key || shouldYield(list)) return@doOnLayout
+            if (selection != key || !followingSelection || shouldYield(list)) return@doOnLayout
             if (list.adapter !== adapter || !list.isShown) {
                 selection = null
+                followingSelection = false
                 return@doOnLayout
             }
             if (list.scrollState == RecyclerView.SCROLL_STATE_DRAGGING) return@doOnLayout
             val position = adapter.positionOf(stationId)
             val layout = list.layoutManager as? LinearLayoutManager ?: return@doOnLayout
             if (position < 0) return@doOnLayout
+            if (layout.findViewByPosition(position) == null &&
+                layout.findFirstVisibleItemPosition() == RecyclerView.NO_POSITION
+            ) {
+                selection = null
+                followingSelection = false
+                return@doOnLayout
+            }
             val distance = remainingDistance(list, layout, position)
             if (distance == 0f) return@doOnLayout
             if (!ValueAnimator.areAnimatorsEnabled()) {
-                layout.scrollToPositionWithOffset(position, list.paddingTop)
+                scrollToPositionWithOffset(layout, position, list.paddingTop)
                 return@doOnLayout
             }
 
@@ -637,6 +679,7 @@ internal class PhoneStationFollow {
         stop()
         cancelCentering()
         userScrolled = false
+        followingSelection = false
         allowedInputFocus = null
         allowedAccessibilityFocus = null
         selection = null
@@ -664,6 +707,7 @@ internal class PhoneStationFollow {
         allowExplicitSelection(list)
         handledSelection = adapter to adapter.explicitSelectionVersion
         selection = key
+        followingSelection = true
         list.stopScroll()
         var estimated = false
         var positioned = false
@@ -737,7 +781,7 @@ internal class PhoneStationFollow {
                     } else {
                         // Estimates are only used while the target is far offscreen;
                         // anchor it once variable-height rows are encountered.
-                        layout.scrollToPositionWithOffset(position, list.paddingTop)
+                        scrollToPositionWithOffset(layout, position, list.paddingTop)
                     }
                 }
             }
