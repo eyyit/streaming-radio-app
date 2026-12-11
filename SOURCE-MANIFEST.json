@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "project": "Streaming Radio independent source candidate",
-  "gitHead": "93cd950e83f74aed3491f572e987631c99c12d45",
+  "gitHead": "b4bc89f55b3a4b202917b50fde3c3897dc0608ae",
   "workingTree": "clean",
   "hashAlgorithm": "SHA-256",
   "selfHashExcluded": true,
@@ -817,8 +817,8 @@
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneLibraryActivity.kt",
-      "size": 47157,
-      "sha256": "21742c006b5c466e6d4e00e03d40bdcc46509f340dbce784fe7dad9ecf95821c"
+      "size": 47207,
+      "sha256": "9fa1d93738329501bca03b1e68d6622fe3967af18b1c6fac6b5c3cbab409331b"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneM3uFile.kt",
@@ -842,8 +842,8 @@
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhonePlaylistActivity.kt",
-      "size": 34567,
-      "sha256": "f0713ff703af768a3cc87001921c924871766ee03f58e14d3b5d405f94ec0956"
+      "size": 34621,
+      "sha256": "a7ad3192335494332a88dc688c03d7b9f62112bf6bb6a9bb0d3f5a7b8ee19810"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhonePlaylistCatalogActivity.kt",
@@ -857,8 +857,8 @@
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneStationAdapter.kt",
-      "size": 35445,
-      "sha256": "74af69aa1a123e3b2c9ec507a8681d1ea1222397919a5cc4cd0310cd8ec529d4"
+      "size": 37048,
+      "sha256": "1c9f9b867b1a8ee913d14f2a5925b6f62ba41fcf0e15b15dead42d791f671b74"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneStationArtwork.kt",
@@ -1422,8 +1422,8 @@
     },
     {
       "path": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneFlowUiTest.kt",
-      "size": 62589,
-      "sha256": "3bea961e761d17b237c3441e0de250fc2b140c575b4a09ea53f8b5699ac7af1f"
+      "size": 67205,
+      "sha256": "c33da50051e2cecabfcf48a18ad54d1b4f64fd6808964cdf6680f9dae219eb64"
     },
     {
       "path": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneImportFlowTest.kt",
@@ -1538,7 +1538,7 @@
     {
       "path": "gradle.properties",
       "size": 286,
-      "sha256": "3de9bec129d73baed11f29675cc8cdd59af3ed1b21efbedefb37e3db1969f8ca"
+      "sha256": "fd6f2c06cfdda6cf3255db9cf6e521f631d37079749343ac690036b348754b66"
     },
     {
       "path": "gradle/wrapper/gradle-wrapper.jar",
