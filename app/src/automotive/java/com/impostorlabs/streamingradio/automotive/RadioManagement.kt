@@ -20,6 +20,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.Button
@@ -52,6 +53,10 @@ import com.impostorlabs.streamingradio.data.QueuePlayMode
 import com.impostorlabs.streamingradio.data.RadioStation
 import com.impostorlabs.streamingradio.data.StationCatalog
 import com.impostorlabs.streamingradio.data.StationText
+import com.impostorlabs.streamingradio.data.StreamBufferTier
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 import com.impostorlabs.streamingradio.playback.ArtworkWorkScheduler
 import com.impostorlabs.streamingradio.playback.SessionMetadataComposer
 import com.impostorlabs.streamingradio.ui.BitmapArtworkLoader
@@ -118,8 +123,18 @@ class RadioManagement(
             cornerRadius = dp(radiusDp).toFloat()
         }
 
-    private fun ripple(color: Int, radiusDp: Int = 18, tint: Int = 0x30ffffff) =
-        RippleDrawable(ColorStateList.valueOf(tint), rounded(color, radiusDp), null)
+    private fun ripple(
+        color: Int,
+        radiusDp: Int = 18,
+        tint: Int = AutomotiveDesign.RIPPLE_LIGHT,
+        strokeColor: Int? = null
+    ) = AutomotiveDesign.rippleSurface(
+        activity,
+        color,
+        radiusDp = radiusDp,
+        strokeColor = strokeColor,
+        darkRipple = tint == AutomotiveDesign.RIPPLE_DARK
+    )
 
     private fun column(): LinearLayout = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
@@ -179,15 +194,35 @@ class RadioManagement(
         val horizontalPadding = dp(if (usesNativeManagementScale) 24 else 18)
         setPadding(horizontalPadding, dp(6), horizontalPadding, dp(6))
         isFocusable = true
-        background = ripple(if (accent) accentColor else AutomotiveDesign.CONTROL)
+        background = ripple(
+            if (accent) accentColor else AutomotiveDesign.CONTROL,
+            tint = if (accent) AutomotiveDesign.RIPPLE_DARK else AutomotiveDesign.RIPPLE_LIGHT
+        )
         setOnClickListener { action() }
         exposeButtonRole(this)
+    }
+
+    private fun dangerButton(
+        value: String,
+        action: () -> Unit
+    ): TextView = button(value, accent = false, action = action).apply {
+        setTextColor(AutomotiveDesign.TEXT)
+        background = ripple(AutomotiveDesign.DANGER)
     }
 
     private fun refreshDoneAppearance(view: View) {
         if (view is TextView && view.text.toString() == "Done") {
             view.setTextColor(AppearanceTheme.current(activity).onAccent)
-            view.background = ripple(accentColor)
+            view.background = ripple(accentColor, tint = AutomotiveDesign.RIPPLE_DARK)
+        } else if (view is Switch) {
+            if (usesNativeManagementScale) {
+                configureNativeSwitch(view)
+            } else {
+                view.thumbTintList = ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                    intArrayOf(accentColor, AutomotiveDesign.MUTED)
+                )
+            }
         }
         if (view is ViewGroup) {
             for (index in 0 until view.childCount) {
@@ -302,6 +337,8 @@ class RadioManagement(
         fun releaseScreen(dialog: Dialog) {
             if (dismissalHandled) return
             dismissalHandled = true
+            activity.getSystemService(InputMethodManager::class.java)
+                ?.hideSoftInputFromWindow(root.windowToken, 0)
             cancelWorkFor(dialog)
             hostedScreens.removeAll { it.dialog === dialog }
             host?.removeView(root)
@@ -511,14 +548,18 @@ class RadioManagement(
             ) {
                 val row = LinearLayout(activity).apply {
                     gravity = Gravity.CENTER_VERTICAL
+                    isClickable = true
+                    isFocusable = true
                     if (!fullArea) {
-                        background = rounded(AutomotiveDesign.CONTROL)
+                        background = ripple(AutomotiveDesign.CONTROL)
                         setPadding(dp(12), 0, dp(16), 0)
+                    } else {
+                        background = ripple(Color.TRANSPARENT, 14)
                     }
                 }
                 val label = text(
                     caption,
-                    if (fullArea) 36f else AutomotiveDesign.SETTINGS_LABEL_SP
+                    if (fullArea) AutomotiveDesign.LARGE_MANAGEMENT_LABEL_SP else AutomotiveDesign.SETTINGS_LABEL_SP
                 ).apply {
                     gravity = Gravity.CENTER_VERTICAL
                     typeface = Typeface.create(AutomotiveDesign.SETTINGS_FONT_FAMILY, Typeface.NORMAL)
@@ -535,7 +576,10 @@ class RadioManagement(
                     if (fullArea) {
                         configureNativeSwitch(this)
                     } else {
-                        thumbTintList = ColorStateList.valueOf(accentColor)
+                        thumbTintList = ColorStateList(
+                            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                            intArrayOf(accentColor, AutomotiveDesign.MUTED)
+                        )
                         minHeight = dp(AutomotiveDesign.SETTINGS_SWITCH_HEIGHT_DP)
                     }
                     isChecked = selected
@@ -545,6 +589,7 @@ class RadioManagement(
                         changed()
                     }
                 }
+                row.setOnClickListener { control.toggle() }
                 row.addView(
                     control,
                     LinearLayout.LayoutParams(
@@ -594,6 +639,41 @@ class RadioManagement(
                 val caption = "Play mode · ${prefs.playMode.label}"
                 playModeCaption?.text = caption
                 playModeCaption?.contentDescription = caption
+            }
+
+            var bufferCaption: TextView? = null
+            fun currentBufferTier(): StreamBufferTier =
+                StreamBufferTier.TIERS[prefs.bufferTierIndex.coerceIn(StreamBufferTier.TIERS.indices)]
+            fun refreshBufferCaption() {
+                val caption = "Playback buffer · ${currentBufferTier().title}"
+                bufferCaption?.text = caption
+                bufferCaption?.contentDescription = caption
+            }
+
+            fun chooseBufferTier() {
+                showScreen("Playback buffer") { bufferBody, bufferDialog ->
+                    bufferBody.addView(
+                        text(
+                            "Larger buffers absorb brief mobile signal drops on the road.",
+                            if (fullArea) 24f else 17f,
+                            mutedColor
+                        )
+                    )
+                    val selectedIndex = prefs.bufferTierIndex.coerceIn(StreamBufferTier.TIERS.indices)
+                    StreamBufferTier.TIERS.forEachIndexed { index, tier ->
+                        bufferBody.addView(
+                            button(tier.title, accent = index == selectedIndex) {
+                                prefs.bufferTierIndex = index
+                                refreshBufferCaption()
+                                changed()
+                                bufferDialog.dismiss()
+                            },
+                            LinearLayout.LayoutParams(-1, -2).apply {
+                                topMargin = dp(12)
+                            }
+                        )
+                    }
+                }
             }
 
             fun choosePlayMode() {
@@ -669,6 +749,8 @@ class RadioManagement(
                     toggle(group, "Show track and station artwork", prefs.onlineArtworkEnabled) {
                         prefs.onlineArtworkEnabled = it
                     }
+                    settingsAction(group, "Playback buffer · ${currentBufferTier().title}") { chooseBufferTier() }
+                    bufferCaption = group.getChildAt(group.childCount - 1) as? TextView
                     settingsAction(group, "Refresh playlists") { refreshPlaylists() }
                 }
                 settingsGroup { legalActions(it) }
@@ -706,6 +788,8 @@ class RadioManagement(
                         prefs.artworkTransitionsEnabled = it
                     }
                 }
+                settingsAction(body, "Playback buffer · ${currentBufferTier().title}") { chooseBufferTier() }
+                bufferCaption = body.getChildAt(body.childCount - 1) as? TextView
                 settingsAction(body, "Refresh playlists") { refreshPlaylists() }
                 legalActions(body)
             }
@@ -713,11 +797,15 @@ class RadioManagement(
     }
 
     private fun configureNativeSwitch(control: Switch) {
-        fun track(enabled: Boolean) = GradientDrawable().apply {
+        fun track(enabled: Boolean, focused: Boolean) = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(27).toFloat()
             setColor(if (enabled) accentColor else AutomotiveDesign.CONTROL)
-            if (!enabled) setStroke(dp(2), AutomotiveDesign.BORDER)
+            if (focused) {
+                setStroke(dp(3).coerceAtLeast(2), AutomotiveDesign.TEXT)
+            } else if (!enabled) {
+                setStroke(dp(2), AutomotiveDesign.BORDER)
+            }
             setSize(dp(108), dp(54))
         }
 
@@ -732,8 +820,10 @@ class RadioManagement(
                 dp(5)
             )
             trackDrawable = StateListDrawable().apply {
-                addState(intArrayOf(android.R.attr.state_checked), track(true))
-                addState(intArrayOf(), track(false))
+                addState(intArrayOf(android.R.attr.state_checked, android.R.attr.state_focused), track(true, true))
+                addState(intArrayOf(android.R.attr.state_focused), track(false, true))
+                addState(intArrayOf(android.R.attr.state_checked), track(true, false))
+                addState(intArrayOf(), track(false, false))
             }
             thumbTintList = ColorStateList.valueOf(Color.WHITE)
             trackTintList = null
@@ -898,20 +988,38 @@ class RadioManagement(
         onClose: () -> Unit = {},
         onChanged: () -> Unit
     ) {
-        val quickFilters = listOf(
-            DirectoryFilter.POPULAR,
-            DirectoryFilter.JAZZ,
-            DirectoryFilter.INDIE,
-            DirectoryFilter.NEWS,
-            DirectoryFilter.CLASSICAL,
-            DirectoryFilter.ROCK
-        )
+        val quickFilters = DirectoryFilter.values().toList()
         var activeFilter = DirectoryFilter.POPULAR
         var searchExpanded = false
         var activeQuery = ""
         var activeSearchJob: Job? = null
+        var previewPlayer: ExoPlayer? = null
+        var previewingUrl: String? = null
+        val previewButtons = mutableMapOf<String, ImageButton>()
 
-        showScreen("Browse directory", onClose = onClose) { body, dialog ->
+        fun stopDirectoryPreview() {
+            previewPlayer?.runCatching {
+                stop()
+                release()
+            }
+            previewPlayer = null
+            val previousUrl = previewingUrl
+            previewingUrl = null
+            if (previousUrl != null) {
+                previewButtons[previousUrl]?.apply {
+                    setImageResource(R.drawable.ic_transport_play)
+                    setColorFilter(AutomotiveDesign.TEXT)
+                }
+            }
+        }
+
+        showScreen(
+            "Browse directory",
+            onClose = {
+                stopDirectoryPreview()
+                onClose()
+            }
+        ) { body, dialog ->
             val chipRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -933,8 +1041,19 @@ class RadioManagement(
                 gravity = Gravity.CENTER_VERTICAL
                 visibility = View.GONE
             }
-            val searchField = EditText(activity).apply {
+            lateinit var triggerSearch: () -> Unit
+            lateinit var searchField: EditText
+            val clearButton = button("Clear", accent = false) {
+                searchField.setText("")
+                activeQuery = ""
+                triggerSearch()
+            }.apply {
+                contentDescription = "Clear search"
+                visibility = View.GONE
+            }
+            searchField = EditText(activity).apply {
                 hint = "Search stations, genre, or country"
+                contentDescription = "Search stations, genre, or country"
                 setTextColor(AutomotiveDesign.TEXT)
                 setHintTextColor(mutedColor)
                 textSize = if (usesNativeManagementScale) {
@@ -947,11 +1066,14 @@ class RadioManagement(
                 imeOptions = EditorInfo.IME_ACTION_SEARCH
                 minHeight = dp(actionHeightDp())
                 setPadding(dp(16), dp(8), dp(16), dp(8))
-                background = GradientDrawable().apply {
-                    setColor(AutomotiveDesign.FIELD)
-                    cornerRadius = dp(16).toFloat()
-                    setStroke(dp(1), AutomotiveDesign.BORDER)
-                }
+                background = AutomotiveDesign.fieldBackground(activity, accentColor, 16)
+                addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                    override fun afterTextChanged(s: Editable?) {
+                        clearButton.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
+                    }
+                })
             }
             searchRow.addView(
                 searchField,
@@ -959,7 +1081,12 @@ class RadioManagement(
                     marginEnd = dp(8)
                 }
             )
-            lateinit var triggerSearch: () -> Unit
+            searchRow.addView(
+                clearButton,
+                LinearLayout.LayoutParams(-2, dp(actionHeightDp())).apply {
+                    marginEnd = dp(8)
+                }
+            )
             searchRow.addView(
                 button("Go", accent = true) {
                     activeQuery = searchField.text?.toString().orEmpty().trim()
@@ -1006,25 +1133,69 @@ class RadioManagement(
                 return "${words[0].first()}${words[1].first()}".uppercase(Locale.US)
             }
 
-            val badgePalette = intArrayOf(
-                0xFF3E667A.toInt(),
-                0xFF9E683B.toInt(),
-                0xFF4F6F6E.toInt(),
-                0xFF3E694C.toInt(),
-                0xFF6B5374.toInt(),
-                0xFF7A4B56.toInt()
-            )
+            val badgePalette = AutomotiveDesign.BADGE_PALETTE
+
+            fun styleDirectoryActionButton(actionBtn: TextView, station: DirectoryStation, added: Boolean) {
+                actionBtn.isSelected = added
+                if (added) {
+                    actionBtn.text = "Added"
+                    actionBtn.contentDescription = "Remove ${station.name}"
+                    actionBtn.setTextColor(accentColor)
+                    val check = androidx.core.content.ContextCompat.getDrawable(activity, R.drawable.ic_check)?.mutate()?.apply {
+                        val edge = dp(if (usesNativeManagementScale) 24 else 18)
+                        setBounds(0, 0, edge, edge)
+                        setTint(accentColor)
+                    }
+                    actionBtn.compoundDrawablePadding = dp(8)
+                    actionBtn.setCompoundDrawablesRelative(check, null, null, null)
+                    actionBtn.background = ripple(AutomotiveDesign.FIELD, radiusDp = 18, strokeColor = accentColor)
+                } else {
+                    actionBtn.text = "+ Add"
+                    actionBtn.contentDescription = "Add ${station.name}"
+                    actionBtn.setTextColor(AutomotiveDesign.TEXT)
+                    actionBtn.setCompoundDrawablesRelative(null, null, null, null)
+                    actionBtn.background = ripple(AutomotiveDesign.CONTROL, radiusDp = 18)
+                }
+            }
+
+            fun toggleDirectoryPreview(station: DirectoryStation, previewBtn: ImageButton) {
+                if (previewingUrl == station.streamUrl) {
+                    stopDirectoryPreview()
+                    return
+                }
+                stopDirectoryPreview()
+                previewingUrl = station.streamUrl
+                previewBtn.setImageResource(R.drawable.ic_transport_pause)
+                previewBtn.setColorFilter(accentColor)
+                previewBtn.contentDescription = "Stop preview of ${station.name}"
+                val player = ExoPlayer.Builder(activity).build().apply {
+                    addListener(object : Player.Listener {
+                        override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                            stopDirectoryPreview()
+                            previewBtn.contentDescription = "Preview ${station.name}"
+                        }
+                    })
+                    setMediaItem(MediaItem.fromUri(station.streamUrl))
+                    prepare()
+                    playWhenReady = true
+                }
+                previewPlayer = player
+            }
 
             fun renderResults(stations: List<DirectoryStation>) {
+                previewButtons.clear()
                 resultsContainer.removeAllViews()
                 if (stations.isEmpty()) {
                     resultsContainer.addView(
-                        text("No matching stations found. Try another filter.", 20f, mutedColor)
+                        text("No matching stations found. Try another filter.", 20f, mutedColor).apply {
+                            ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
+                        }
                     )
                     return
                 }
                 val tileSizeDp = if (usesNativeManagementScale) 112 else 64
                 val rowMinHeightDp = if (usesNativeManagementScale) 128 else 84
+                val previewSizeDp = if (usesNativeManagementScale) 72 else 52
                 stations.forEach { station ->
                     val row = LinearLayout(activity).apply {
                         orientation = LinearLayout.HORIZONTAL
@@ -1041,6 +1212,7 @@ class RadioManagement(
                         setTextColor(AutomotiveDesign.TEXT)
                         gravity = Gravity.CENTER
                         background = rounded(badgePalette[colorIndex], 16)
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                     }
                     row.addView(badge, LinearLayout.LayoutParams(dp(tileSizeDp), dp(tileSizeDp)))
 
@@ -1067,30 +1239,49 @@ class RadioManagement(
                     )
                     row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
 
-                    val isAdded = catalog.hasStream(station.streamUrl)
-                    val actionBtn = button(
-                        if (isAdded) "Added ✓" else "+ Add",
-                        accent = false
-                    ) {
-                        launchFor(dialog) {
-                            if (catalog.hasStream(station.streamUrl)) {
-                                catalog.removeDirectoryStation(station.streamUrl)
-                            } else {
-                                catalog.addDirectoryStationAsync(station)
-                            }
-                            onChanged()
-                            renderResults(stations)
+                    val isPreviewing = previewingUrl == station.streamUrl
+                    val previewBtn = ImageButton(activity).apply {
+                        setImageResource(if (isPreviewing) R.drawable.ic_transport_pause else R.drawable.ic_transport_play)
+                        setColorFilter(if (isPreviewing) accentColor else AutomotiveDesign.TEXT)
+                        contentDescription = if (isPreviewing) "Stop preview of ${station.name}" else "Preview ${station.name}"
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        setPadding(dp(14), dp(14), dp(14), dp(14))
+                        background = AutomotiveDesign.iconRipple(activity, previewSizeDp / 2)
+                        setOnClickListener { toggleDirectoryPreview(station, this) }
+                    }
+                    previewButtons[station.streamUrl] = previewBtn
+                    row.addView(
+                        previewBtn,
+                        LinearLayout.LayoutParams(dp(previewSizeDp), dp(previewSizeDp)).apply {
+                            marginEnd = dp(8)
                         }
-                    }.apply {
-                        if (isAdded) {
-                            setTextColor(accentColor)
-                            background = GradientDrawable().apply {
-                                setColor(AutomotiveDesign.FIELD)
-                                cornerRadius = dp(18).toFloat()
-                                setStroke(dp(2), accentColor)
+                    )
+
+                    lateinit var actionBtn: TextView
+                    actionBtn = button("+ Add", accent = false) {
+                        if (!actionBtn.isEnabled) return@button
+                        actionBtn.isEnabled = false
+                        actionBtn.alpha = 0.5f
+                        launchFor(dialog) {
+                            try {
+                                if (catalog.hasStream(station.streamUrl)) {
+                                    catalog.removeDirectoryStation(station.streamUrl)
+                                } else {
+                                    catalog.addDirectoryStationAsync(station)
+                                }
+                                onChanged()
+                            } finally {
+                                actionBtn.isEnabled = true
+                                actionBtn.alpha = 1f
+                                styleDirectoryActionButton(
+                                    actionBtn,
+                                    station,
+                                    catalog.hasStream(station.streamUrl)
+                                )
                             }
                         }
                     }
+                    styleDirectoryActionButton(actionBtn, station, catalog.hasStream(station.streamUrl))
                     row.addView(actionBtn, LinearLayout.LayoutParams(-2, dp(actionHeightDp())))
 
                     resultsContainer.addView(
@@ -1112,6 +1303,8 @@ class RadioManagement(
                             renderChips()
                             triggerSearch()
                         }
+                    }.apply {
+                        isSelected = selected
                     }
                     chipRow.addView(
                         chip,
@@ -1127,6 +1320,8 @@ class RadioManagement(
                     if (searchExpanded) {
                         searchField.requestFocus()
                     }
+                }.apply {
+                    isSelected = searchExpanded
                 }
                 chipRow.addView(
                     searchToggle,
@@ -1139,9 +1334,23 @@ class RadioManagement(
             triggerSearch = {
                 activeSearchJob?.cancel()
                 resultsContainer.removeAllViews()
-                resultsContainer.addView(
+                val loadingRow = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(8), dp(12), dp(8), dp(12))
+                }
+                loadingRow.addView(
+                    ProgressBar(activity).apply {
+                        isIndeterminate = true
+                        indeterminateTintList = ColorStateList.valueOf(accentColor)
+                        contentDescription = "Loading stations"
+                    },
+                    LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(14) }
+                )
+                loadingRow.addView(
                     text("Loading stations…", if (usesNativeManagementScale) 24f else 18f, mutedColor)
                 )
+                resultsContainer.addView(loadingRow)
                 val querySnapshot = activeQuery
                 val filterSnapshot = activeFilter
                 val job = scope.launch {
@@ -1207,12 +1416,17 @@ class RadioManagement(
                     marginEnd = dp(12)
                 }
             )
-            actions.addView(button("Remove") {
-                confirmPlaylistRemoval(id, source.name) {
-                    sourceDialog.dismiss()
-                    onChanged()
-                }
-            })
+            actions.addView(
+                button("Remove") {
+                    confirmPlaylistRemoval(id, source.name) {
+                        sourceDialog.dismiss()
+                        onChanged()
+                    }
+                }.apply {
+                    setTextColor(AutomotiveDesign.ERROR)
+                },
+                LinearLayout.LayoutParams(-2, dp(actionHeightDp()))
+            )
             body.addView(actions)
 
             val sourceDescription = if (source.isLocal) {
@@ -1220,11 +1434,28 @@ class RadioManagement(
             } else {
                 "${source.stationCount} stations · M3U source order"
             }
-            body.addView(text(sourceDescription, 16f, mutedColor))
+            body.addView(
+                managementText(sourceDescription, 22f, 16f, mutedColor).apply {
+                    fontFeatureSettings = "tnum"
+                }
+            )
 
             val stationAdapter = SourceStationAdapter(id, owner)
+            val listFrame = android.widget.FrameLayout(activity)
             val stationList = ListView(activity).apply { dividerHeight = 0 }
-            body.addView(stationList, LinearLayout.LayoutParams(-1, 0, 1f))
+            val emptySourceView = managementText(
+                "No visible stations in this playlist.",
+                24f,
+                18f,
+                mutedColor
+            ).apply {
+                gravity = Gravity.CENTER
+                visibility = View.GONE
+            }
+            stationList.emptyView = emptySourceView
+            listFrame.addView(stationList, android.widget.FrameLayout.LayoutParams(-1, -1))
+            listFrame.addView(emptySourceView, android.widget.FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+            body.addView(listFrame, LinearLayout.LayoutParams(-1, 0, 1f))
             stationList.divider = ColorDrawable(Color.TRANSPARENT)
             stationList.dividerHeight = dp(8)
             stationList.cacheColorHint = Color.TRANSPARENT
@@ -1261,13 +1492,24 @@ class RadioManagement(
             background = rounded(AutomotiveDesign.CONTROL)
             setPadding(dp(8), dp(8), dp(8), dp(8))
         }
-        row.addView(stationLogo(station, owner), LinearLayout.LayoutParams(dp(112), dp(112)).apply {
+        row.addView(stationLogo(station, owner).apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(dp(112), dp(112)).apply {
             marginEnd = dp(12)
         })
 
         val details = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
         row.addView(details, LinearLayout.LayoutParams(0, dp(112), 1f))
-        val captions = column()
+        val captions = column().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            if (play != null) {
+                isClickable = true
+                isFocusable = true
+                background = ripple(Color.TRANSPARENT, 12)
+                setOnClickListener { play.invoke(station, "/playlist/$sourceId") }
+                AutomotiveDesign.exposeButtonRole(this)
+            }
+        }
         details.addView(captions, LinearLayout.LayoutParams(0, -1, 1f))
 
         val stationName = text(station.title, 23f).apply {
@@ -1276,18 +1518,14 @@ class RadioManagement(
             ellipsize = TextUtils.TruncateAt.END
             setPadding(dp(8), 0, dp(8), 0)
         }
-        if (play != null) {
-            stationName.setOnClickListener { play.invoke(station, "/playlist/$sourceId") }
-            exposeButtonRole(stationName)
-        }
-        captions.addView(stationName, LinearLayout.LayoutParams(-1, dp(32)))
+        captions.addView(stationName, LinearLayout.LayoutParams(-1, -2))
         captions.addView(
             text(StationText.subtitle(station), 16f, mutedColor).apply {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 setPadding(dp(8), 0, dp(8), 0)
             },
-            LinearLayout.LayoutParams(-1, dp(28))
+            LinearLayout.LayoutParams(-1, -2)
         )
 
         val iconActions = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -1304,17 +1542,17 @@ class RadioManagement(
                 }
                 setImageResource(
                     if (starred) {
-                        R.drawable.ic_star_filled
+                        R.drawable.ic_star_filled_aa
                     } else {
-                        R.drawable.ic_star_outline
+                        R.drawable.ic_star_outline_aa
                     }
                 )
                 setColorFilter(
-                    if (starred) accentColor else Color.WHITE
+                    if (starred) accentColor else AutomotiveDesign.TEXT
                 )
             }
             renderFavorite()
-            background = rounded(Color.TRANSPARENT)
+            background = AutomotiveDesign.iconRipple(activity, 40)
             setPadding(dp(12), dp(12), dp(12), dp(12))
             scaleType = ImageView.ScaleType.FIT_CENTER
             setOnClickListener {
@@ -1328,7 +1566,7 @@ class RadioManagement(
         iconActions.addView(
             ImageButton(activity).apply {
                 setImageResource(R.drawable.ic_station_image)
-                background = rounded(Color.TRANSPARENT)
+                background = AutomotiveDesign.iconRipple(activity, 40)
                 setPadding(dp(12), dp(12), dp(12), dp(12))
                 contentDescription = "Change ${station.title} station image"
                 scaleType = ImageView.ScaleType.FIT_CENTER
@@ -1391,7 +1629,7 @@ class RadioManagement(
                         18f
                     }
                     setPadding(dp(14), dp(8), dp(14), dp(8))
-                    background = rounded(AutomotiveDesign.FIELD, 12)
+                    background = AutomotiveDesign.fieldBackground(activity, accentColor, 12)
                 }
                 label.labelFor = field.id
                 val fieldHeight = if (usesNativeManagementScale) {
@@ -1399,7 +1637,8 @@ class RadioManagement(
                 } else {
                     56
                 }
-                body.addView(field, LinearLayout.LayoutParams(-1, dp(fieldHeight)).apply {
+                field.minHeight = dp(fieldHeight)
+                body.addView(field, LinearLayout.LayoutParams(-1, -2).apply {
                     bottomMargin = dp(12)
                 })
                 return field
@@ -1410,6 +1649,7 @@ class RadioManagement(
             } else {
                 input("M3U playlist URL", source?.url.orEmpty()).apply {
                     inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                    imeOptions = EditorInfo.IME_ACTION_NEXT
                     hint = "https://example.com/stations.m3u"
                     setHintTextColor(mutedColor)
                 }
@@ -1418,6 +1658,7 @@ class RadioManagement(
                 if (source?.isLocal == true) "Name" else "Name (optional)",
                 source?.name.orEmpty()
             ).apply {
+                imeOptions = EditorInfo.IME_ACTION_DONE
                 if (source?.isLocal != true) {
                     hint = "Leave blank to use the playlist URL"
                     setHintTextColor(mutedColor)
@@ -1425,6 +1666,11 @@ class RadioManagement(
             }
 
             if (source?.isLocal == true) {
+                val renameError = text("", 17f, AutomotiveDesign.ERROR).apply {
+                    visibility = View.GONE
+                    ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
+                }
+                body.addView(renameError)
                 body.addView(
                     text(
                         "Saved on device; no remote refresh. Add a hosted M3U as a separate playlist when needed.",
@@ -1432,13 +1678,23 @@ class RadioManagement(
                         mutedColor
                     )
                 )
+                val commitRename: () -> Unit = {
+                    if (catalog.renameLocalPlaylist(nameField.text.toString().trim(), source.id)) {
+                        dialog.dismiss()
+                        saved()
+                    } else {
+                        renameError.text = "Enter a valid playlist name."
+                        renameError.visibility = View.VISIBLE
+                    }
+                }
+                nameField.setOnEditorActionListener { _, actionId, _ ->
+                    if (actionId == EditorInfo.IME_ACTION_DONE) {
+                        commitRename()
+                        true
+                    } else false
+                }
                 body.addView(
-                    button("Save changes", true) {
-                        if (catalog.renameLocalPlaylist(nameField.text.toString().trim(), source.id)) {
-                            dialog.dismiss()
-                            saved()
-                        }
-                    },
+                    button("Save changes", true) { commitRename() },
                     LinearLayout.LayoutParams(-2, dp(actionHeightDp()))
                 )
                 return@showScreen
@@ -1450,7 +1706,9 @@ class RadioManagement(
                 "Test the URL before saving. Existing stations stay available if validation fails.",
                 17f,
                 mutedColor
-            )
+            ).apply {
+                ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
+            }
             body.addView(status)
             val progress = ProgressBar(activity).apply {
                 isIndeterminate = true
@@ -1490,14 +1748,14 @@ class RadioManagement(
                         val candidateUrl = remoteUrlField.text.toString().trim()
                         val stations = catalog.validatePlaylist(candidateUrl)
                         validation.acceptedUrl = candidateUrl
-                        status.setTextColor(0xff83d9a3.toInt())
+                        status.setTextColor(AutomotiveDesign.SUCCESS)
                         status.text =
                             "${stations.size} stations found · Ready to ${if (source == null) "add" else "save"}"
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (failure: Exception) {
                         validation.acceptedUrl = null
-                        status.setTextColor(0xfff28585.toInt())
+                        status.setTextColor(AutomotiveDesign.ERROR)
                         val explanation = failure.message?.take(180)
                             ?: "Could not load this playlist. Check the URL or try another M3U."
                         status.text = "$explanation\nYour last good playlist is unchanged."
@@ -1530,7 +1788,7 @@ class RadioManagement(
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (failure: Exception) {
-                        status.setTextColor(0xfff28585.toInt())
+                        status.setTextColor(AutomotiveDesign.ERROR)
                         status.text = failure.message
                             ?: "Could not save. Your previous playlist is unchanged."
                     } finally {
@@ -1566,9 +1824,9 @@ class RadioManagement(
                 ellipsize = TextUtils.TruncateAt.END
             })
 
-            fun choice(title: String, explanation: String, action: () -> Unit) {
+            fun choice(title: String, explanation: String, destructive: Boolean, action: () -> Unit) {
                 val card = column().apply {
-                    background = rounded(AutomotiveDesign.FIELD, 20)
+                    background = rounded(AutomotiveDesign.SURFACE, 20)
                     setPadding(dp(16), dp(12), dp(16), dp(12))
                 }
                 card.addView(text(title, 27f).apply {
@@ -1576,8 +1834,13 @@ class RadioManagement(
                     ViewCompat.setAccessibilityHeading(this, true)
                 })
                 card.addView(text(explanation, 21f, mutedColor))
+                val cta = if (destructive) {
+                    dangerButton(title, action)
+                } else {
+                    button(title, accent = false, action = action)
+                }
                 card.addView(
-                    button(title, true, action),
+                    cta,
                     LinearLayout.LayoutParams(-2, dp(actionHeightDp())).apply { topMargin = dp(10) }
                 )
                 body.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
@@ -1585,7 +1848,8 @@ class RadioManagement(
 
             choice(
                 "Hide from All stations",
-                "Hide only from All stations. Keep it in this playlist and Favorites. Restore in the app."
+                "Hide only from All stations. Keep it in this playlist and Favorites. Restore in the app.",
+                destructive = false
             ) {
                 catalog.hideFromAll(station)
                 dialog.dismiss()
@@ -1594,7 +1858,8 @@ class RadioManagement(
             choice(
                 "Remove from App",
                 "Exclude this stream across all sources and Favorites. Keep exclusion after refresh. " +
-                    "Restore in Settings. Source M3Us stay unchanged."
+                    "Restore in Settings. Source M3Us stay unchanged.",
+                destructive = true
             ) {
                 catalog.removeFromApp(station)
                 dialog.dismiss()
@@ -1688,7 +1953,9 @@ class RadioManagement(
                 "Refreshing saved sources…\nYour last good stations stay available while this runs.",
                 20f,
                 mutedColor
-            )
+            ).apply {
+                ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
+            }
             body.addView(status)
 
             launchFor(dialog) {
@@ -1702,20 +1969,32 @@ class RadioManagement(
                         "Playlists updated. ${catalog.all().size} stations available."
                     }
                     if (catalog.lastRefreshFailureCount > 0) {
-                        status.setTextColor(0xfff28585.toInt())
+                        status.setTextColor(AutomotiveDesign.ERROR)
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    status.setTextColor(0xfff28585.toInt())
+                    status.setTextColor(AutomotiveDesign.ERROR)
                     status.text = "Refresh failed. Your last good playlists are unchanged. " +
                         "Try again when a connection is available."
                 } finally {
                     progress.visibility = View.GONE
                 }
-                addAction(body, "Done") {
-                    dialog.dismiss()
-                    updated()
+                val panel = (body.parent as? ScrollView)?.parent as? ViewGroup
+                val header = panel?.getChildAt(0) as? ViewGroup
+                val headerAction = header?.getChildAt(1) as? TextView
+                if (headerAction != null) {
+                    headerAction.text = "Done"
+                    refreshDoneAppearance(headerAction)
+                    headerAction.setOnClickListener {
+                        dialog.dismiss()
+                        updated()
+                    }
+                } else {
+                    addAction(body, "Done") {
+                        dialog.dismiss()
+                        updated()
+                    }
                 }
             }
         }
@@ -1732,27 +2011,13 @@ class RadioManagement(
                 )
             )
             body.addView(
-                button("Remove playlist", true) {
+                dangerButton("Remove playlist") {
                     catalog.removePlaylist(id)
                     dialog.dismiss()
                     removed()
                 },
                 LinearLayout.LayoutParams(-2, dp(actionHeightDp())).apply { topMargin = dp(20) }
             )
-        }
-    }
-
-    private fun chooseStationImage() {
-        if (!prefs.onlineArtworkEnabled) {
-            StationImageDialog.showDisabled(activity) {}
-            return
-        }
-        showScreen("Station images") { body, _ ->
-            (catalog.all() + catalog.starred()).distinctBy { it.channelId }.forEach { station ->
-                addAction(body, station.title) {
-                    StationImageDialog.show(activity, station, scope, changed, host = host)
-                }
-            }
         }
     }
 }

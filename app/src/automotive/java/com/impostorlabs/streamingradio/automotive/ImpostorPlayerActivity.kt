@@ -143,7 +143,16 @@ class ImpostorPlayerActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(AutomotiveDesign.CANVAS)
         }
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val safe = insets.getInsets(
+                androidx.core.view.WindowInsetsCompat.Type.systemBars() or
+                    androidx.core.view.WindowInsetsCompat.Type.displayCutout()
+            )
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            insets
+        }
         setContentView(root)
+        androidx.core.view.ViewCompat.requestApplyInsets(root)
 
         createContentArea(root)
         createManagement()
@@ -198,17 +207,23 @@ class ImpostorPlayerActivity : AppCompatActivity() {
             }
         )
 
-        statusView = textLabel(14f, 0xff89939d.toInt()).apply {
+        statusView = textLabel(14f, AutomotiveDesign.STATUS_DIM).apply {
             gravity = Gravity.CENTER
             visibility = View.INVISIBLE
-            setPadding(px(12), 0, px(12), 0)
+            minimumHeight = px(28)
+            setPadding(px(12), px(4), px(12), px(4))
             compoundDrawablePadding = px(10)
+            fontFeatureSettings = "tnum"
+            androidx.core.view.ViewCompat.setAccessibilityLiveRegion(
+                this,
+                androidx.core.view.ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE
+            )
         }
         contentArea.addView(
             statusView,
             FrameLayout.LayoutParams(
                 WRAP_CONTENT,
-                px(28),
+                WRAP_CONTENT,
                 Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             )
         )
@@ -256,22 +271,35 @@ class ImpostorPlayerActivity : AppCompatActivity() {
         browseTabs = LinearLayout(this)
         stationBrowser.addView(
             browseTabs,
-            LinearLayout.LayoutParams(MATCH_PARENT, px(52))
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
         )
 
+        val listFrame = FrameLayout(this)
         stationList = ListView(this).apply {
             dividerHeight = 0
             setPadding(0, px(12), 0, px(12))
-            clipToPadding = true
+            clipToPadding = false
             isVerticalScrollBarEnabled = true
         }
+        val emptyListNotice = TextView(this).apply {
+            tag = "automotive_station_list_empty"
+            text = "No favorite stations yet.\nTap the heart on any station to add it."
+            textSize = 18f
+            setTextColor(AutomotiveDesign.MUTED)
+            gravity = Gravity.CENTER
+            setPadding(px(24), px(32), px(24), px(32))
+            visibility = View.GONE
+        }
+        stationList.emptyView = emptyListNotice
         stationAdapter = StationListAdapter()
         stationList.adapter = stationAdapter
         stationList.setRecyclerListener { view ->
             (view.tag as? StationRowViews)?.recycle()
         }
+        listFrame.addView(stationList, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        listFrame.addView(emptyListNotice, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER))
         stationBrowser.addView(
-            stationList,
+            listFrame,
             LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)
         )
     }
@@ -366,7 +394,12 @@ class ImpostorPlayerActivity : AppCompatActivity() {
         playbackButton = iconButton(R.drawable.ic_transport_play, "Play") {
             togglePlayback()
         }.apply {
-            background = rippleBackground(accentColor, 48, 0x30FFFFFF)
+            background = AutomotiveDesign.rippleSurface(
+                this@ImpostorPlayerActivity,
+                accentColor,
+                radiusDp = 48,
+                darkRipple = true
+            )
             setPadding(px(10), px(10), px(10), px(10))
         }
         transportControls.addView(
@@ -455,9 +488,23 @@ class ImpostorPlayerActivity : AppCompatActivity() {
         val theme = AppearanceTheme.current(this)
         if (appliedAccent == theme.accent) return
         appliedAccent = theme.accent
-        playbackButton.background = rippleBackground(theme.accent, 48, 0x30FFFFFF)
+        playbackButton.background = AutomotiveDesign.rippleSurface(
+            this,
+            theme.accent,
+            radiusDp = 48,
+            darkRipple = true
+        )
         playbackButton.setColorFilter(theme.onAccent)
         playModeIndicator.background = roundedBackground(theme.accent, 4)
+        if (::addPlaylistButton.isInitialized) {
+            addPlaylistButton.background = AutomotiveDesign.rippleSurface(
+                this,
+                theme.accent,
+                radiusDp = 28,
+                darkRipple = true
+            )
+            addPlaylistButton.setTextColor(theme.onAccent)
+        }
     }
 
     private fun changePlayerLayout() {
@@ -577,9 +624,11 @@ class ImpostorPlayerActivity : AppCompatActivity() {
         )
 
         artworkRefreshTarget = FrameLayout(this).apply {
-            background = rippleBackground(Color.TRANSPARENT, 36)
+            background = AutomotiveDesign.iconRipple(this@ImpostorPlayerActivity, 28)
+            isClickable = true
             isFocusable = true
             contentDescription = "Try a different artwork image"
+            AutomotiveDesign.exposeButtonRole(this)
             setOnClickListener { refreshArtwork() }
         }
         artworkLoadingView = ArtworkLoadingView(this).apply {
@@ -661,7 +710,9 @@ class ImpostorPlayerActivity : AppCompatActivity() {
         stationDetailsView = textLabel(
             if (expanded) 20f else 18f,
             AutomotiveDesign.MUTED
-        )
+        ).apply {
+            fontFeatureSettings = "tnum"
+        }
         addPlaylistButton = textButton("Add a playlist", selected = true) {
             management.addPlaylist()
         }.apply {
@@ -710,8 +761,13 @@ class ImpostorPlayerActivity : AppCompatActivity() {
         addBrowseTab("Favorites", StreamingRadioService.ROUTE_STARRED)
         browseTabs.addView(
             textButton("Playlists") { management.playlists() },
-            browseTabLayout(1f)
+            browseTabLayout(1f, isLast = true)
         )
+        (stationList.emptyView as? TextView)?.text = if (browseRoute == StreamingRadioService.ROUTE_STARRED) {
+            "No favorite stations yet.\nTap the heart on any station to add it."
+        } else {
+            "No stations in your library yet."
+        }
     }
 
     private fun addBrowseTab(caption: String, route: String, weight: Float = 1f) {
@@ -728,9 +784,9 @@ class ImpostorPlayerActivity : AppCompatActivity() {
         )
     }
 
-    private fun browseTabLayout(weight: Float) =
-        LinearLayout.LayoutParams(0, MATCH_PARENT, weight).apply {
-            marginEnd = px(5)
+    private fun browseTabLayout(weight: Float, isLast: Boolean = false) =
+        LinearLayout.LayoutParams(0, WRAP_CONTENT, weight).apply {
+            if (!isLast) marginEnd = px(8)
         }
 
     private fun restoreListPosition(firstVisible: Int, topOffset: Int) {
@@ -817,6 +873,8 @@ class ImpostorPlayerActivity : AppCompatActivity() {
                 presentation.onlineArtworkEnabled &&
                 !presentation.artworkBusy
 
+        val pendingSlide = artworkSlideDirection
+        artworkSlideDirection = 0
         BitmapArtworkLoader.into(
             artworkScope,
             presentation.trackArtwork,
@@ -824,7 +882,7 @@ class ImpostorPlayerActivity : AppCompatActivity() {
             R.drawable.station_artwork_fallback,
             artworkView,
             animate = preferences.artworkTransitionsEnabled,
-            slideDirection = artworkSlideDirection
+            slideDirection = pendingSlide
         )
     }
 
@@ -929,12 +987,17 @@ class ImpostorPlayerActivity : AppCompatActivity() {
     private fun rippleBackground(
         color: Int,
         radius: Int,
-        rippleColor: Int = 0x25FFFFFF
-    ) = RippleDrawable(
-        ColorStateList.valueOf(rippleColor),
-        roundedBackground(color, radius),
-        null
-    )
+        rippleColor: Int = AutomotiveDesign.RIPPLE_LIGHT
+    ) = if (color == Color.TRANSPARENT) {
+        AutomotiveDesign.iconRipple(this, radius)
+    } else {
+        AutomotiveDesign.rippleSurface(
+            this,
+            color,
+            radiusDp = radius,
+            darkRipple = rippleColor == AutomotiveDesign.RIPPLE_DARK
+        )
+    }
 
     private fun textLabel(size: Float, color: Int = AutomotiveDesign.TEXT) =
         TextView(this).apply {
@@ -948,17 +1011,25 @@ class ImpostorPlayerActivity : AppCompatActivity() {
         caption: String,
         selected: Boolean = false,
         action: () -> Unit
-    ) = textLabel(16f).apply {
+    ) = textLabel(
+        16f,
+        if (selected) AppearanceTheme.current(this).onAccent else AutomotiveDesign.TEXT
+    ).apply {
         text = caption
         gravity = Gravity.CENTER
         setTypeface(null, Typeface.BOLD)
-        setPadding(px(12), 0, px(12), 0)
-        background = rippleBackground(
+        setPadding(px(12), px(8), px(12), px(8))
+        background = AutomotiveDesign.rippleSurface(
+            this@ImpostorPlayerActivity,
             if (selected) accentColor else AutomotiveDesign.CONTROL,
-            28
+            radiusDp = 28,
+            darkRipple = selected
         )
         minHeight = px(52)
+        minimumHeight = px(52)
+        isClickable = true
         isFocusable = true
+        AutomotiveDesign.exposeButtonRole(this)
         setOnClickListener { action() }
     }
 
@@ -971,8 +1042,8 @@ class ImpostorPlayerActivity : AppCompatActivity() {
         contentDescription = description
         scaleType = ImageView.ScaleType.FIT_CENTER
         setPadding(px(18), px(18), px(18), px(18))
-        setColorFilter(Color.WHITE)
-        background = rippleBackground(Color.TRANSPARENT, 36)
+        setColorFilter(AutomotiveDesign.TEXT)
+        background = AutomotiveDesign.iconRipple(this@ImpostorPlayerActivity, 36)
         setOnClickListener { action() }
     }
 
@@ -1358,7 +1429,9 @@ class ImpostorPlayerActivity : AppCompatActivity() {
             layoutParams = AbsListView.LayoutParams(MATCH_PARENT, px(103))
         }
 
-        private val stationImage = artworkImage()
+        private val stationImage = artworkImage().apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
         private val imageLoading = ArtworkLoadingView(this@ImpostorPlayerActivity).apply {
             if (startedPresentationScope == null) stopForActivity()
             contentDescription = "Loading station artwork"
@@ -1424,9 +1497,12 @@ class ImpostorPlayerActivity : AppCompatActivity() {
         ) {
             stationSelected = presentation.selected
             root.isSelected = stationSelected
-            root.background = roundedBackground(
+            root.isClickable = true
+            root.isFocusable = true
+            root.background = AutomotiveDesign.rippleSurface(
+                this@ImpostorPlayerActivity,
                 if (presentation.selected) AutomotiveDesign.CONTROL else Color.TRANSPARENT,
-                16
+                radiusDp = 16
             )
             root.setOnClickListener { playStation(station) }
             stationName.text = station.title
@@ -1476,7 +1552,7 @@ class ImpostorPlayerActivity : AppCompatActivity() {
             button.contentDescription =
                 "Move ${station.title} ${if (distance < 0) "up" else "down"}"
             button.isEnabled = position + distance in visibleStations.indices
-            button.alpha = if (button.isEnabled) 1f else .2f
+            button.alpha = if (button.isEnabled) 1f else .38f
             button.setOnClickListener {
                 moveStation(station, position, distance)
             }

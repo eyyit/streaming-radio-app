@@ -30,6 +30,7 @@ import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.impostorlabs.streamingradio.R
 import com.impostorlabs.streamingradio.data.AppearanceTheme
 import com.impostorlabs.streamingradio.data.PlaylistLibrary
 import com.impostorlabs.streamingradio.data.PlaylistM3uCodec
@@ -154,8 +155,11 @@ class PhonePlaylistActivity : PhonePlaybackActivity() {
             ellipsize = TextUtils.TruncateAt.MIDDLE
         }
         playlistCount = PhoneUi.text(this@PhonePlaylistActivity, muted = true)
-        playlistStatus = PhoneUi.text(this@PhonePlaylistActivity, size = 14f).apply {
-            setTextColor(PhoneUi.WARNING)
+        playlistStatus = PhoneUi.text(this@PhonePlaylistActivity, size = 14f, muted = true).apply {
+            androidx.core.view.ViewCompat.setAccessibilityLiveRegion(
+                this,
+                androidx.core.view.ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE
+            )
         }
         addView(playlistLocation)
         addView(playlistCount)
@@ -197,6 +201,8 @@ class PhonePlaylistActivity : PhonePlaybackActivity() {
 
         playlistRows = RecyclerView(this@PhonePlaylistActivity).apply {
             layoutManager = LinearLayoutManager(context)
+            clipToPadding = false
+            setPadding(0, 0, 0, playbackStatusHeight() + dp(8))
         }
         playlistAdapter = PhoneStationAdapter(
             this@PhonePlaylistActivity,
@@ -353,8 +359,13 @@ class PhonePlaylistActivity : PhonePlaybackActivity() {
             editingOrder -> "Tap ⇄ to copy any station into one of your playlists"
             else -> ""
         }
+        val isStatusError = selectedPlaylist == null || refreshState.failed
         playlistStatus.setTextColor(
-            if (editingOrder && !refreshState.failed) theme.accent else PhoneUi.WARNING
+            when {
+                isStatusError -> PhoneUi.WARNING
+                editingOrder -> theme.accent
+                else -> PhoneUi.MUTED
+            }
         )
 
         if (selectedPlaylist != null && isLocal) {
@@ -384,9 +395,11 @@ class PhonePlaylistActivity : PhonePlaybackActivity() {
         }
         playlistReorderButton.text = if (editingOrder) "Done editing" else "Manage"
         playlistReorderButton.setTextColor(if (editingOrder) theme.onAccent else PhoneUi.TEXT)
-        playlistReorderButton.background = PhoneUi.shape(
+        playlistReorderButton.background = PhoneUi.rippleSurface(
             this,
-            if (editingOrder) theme.accent else PhoneUi.CONTROL
+            if (editingOrder) theme.accent else PhoneUi.CONTROL,
+            radius = 12,
+            darkRipple = editingOrder
         )
 
         playlistRemoveButton.visibility = if (selectedPlaylist != null) View.VISIBLE else View.GONE
@@ -605,7 +618,7 @@ class PhonePlaylistActivity : PhonePlaybackActivity() {
         container.addView(newRow, LinearLayout.LayoutParams(-1, -2))
 
         val scroll = ScrollView(this).apply { addView(container) }
-        dialog = MaterialAlertDialogBuilder(this)
+        dialog = MaterialAlertDialogBuilder(this, R.style.ThemeOverlay_StreamingRadioPhone_BufferDialog)
             .setTitle(if (canMove) "Move \"${station.title}\"" else "Copy \"${station.title}\"")
             .setView(scroll)
             .setNegativeButton(android.R.string.cancel, null)
@@ -628,7 +641,7 @@ class PhonePlaylistActivity : PhonePlaybackActivity() {
     }
 
     private fun confirmPlaylistRemoval(source: PlaylistSource) {
-        MaterialAlertDialogBuilder(this)
+        val dialog = MaterialAlertDialogBuilder(this, R.style.ThemeOverlay_StreamingRadioPhone_BufferDialog)
             .setTitle("Remove playlist?")
             .setMessage("Remove \"${source.name}\"? Stations only in this playlist will be removed from your library.")
             .setNegativeButton(android.R.string.cancel, null)
@@ -636,7 +649,9 @@ class PhonePlaylistActivity : PhonePlaybackActivity() {
                 repo.removePlaylist(source.id)
                 finish()
             }
-            .show()
+            .create()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(PhoneUi.WARNING)
     }
 
     private inner class ReorderAdapter : RecyclerView.Adapter<ReorderAdapter.Holder>() {

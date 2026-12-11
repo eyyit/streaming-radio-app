@@ -131,12 +131,21 @@ dock opens the expanded player. The dock supplies transport controls. Settings
 uses the same Cast row with Play/Pause at the bottom. The expanded player shows
 the receiver with the station details.
 
-Phone Settings uses English labels for Artwork, Most listened mode, Playback
-buffer, Manage playlists, Privacy policy, Open-source licenses, and Share
-diagnostic logs, with a themed Done action. Keep third-party license notices in
-Open-source licenses.
+Phone Settings uses English labels for Artwork, Theme, Most listened mode, Playback
+buffer, Playlists, Quick guide, Privacy policy, Open-source licenses, Share
+diagnostic logs, and Support Streaming Radio, with a themed Done action. Keep
+third-party license notices in Open-source licenses.
 Preserve the original Impostor Labs Phone play-mode vectors and their visible
 `Saved order`, `Most listened` and `Shuffle` captions when changing the dock.
+
+## UI/UX accessibility, contrast, focus & parity update - 11 December 2026
+
+Owner-approved before/after mocks applied across Phone and AAOS:
+- All accent-filled foregrounds (active browse tabs, Play/Pause glyph, Cast checkmarks) use `AppearanceTheme.onAccent` (`#07151d`) for WCAG AAA/AA contrast across all 7 themes.
+- Interactive surfaces, buttons, rows, switches, and inputs provide `RippleDrawable` tap feedback and visible keyboard/rotary focus rings (`2dp` Phone, `3dp` AAOS `#f4f5f7`), preserving `GradientDrawable` at `RippleDrawable.getDrawable(0)` on AAOS.
+- All Android touch targets meet `>= 48dp` with `>= 8dp` spacing; `PhoneDirectoryActivity` and `RadioManagement` inputs respect `WindowInsetsCompat.Type.ime()` and dismiss the IME on screen close.
+- Settings parity: Phone Settings exposes `Theme`, inline current-value summaries, trailing chevrons, and full-row switch toggling; AAOS Settings exposes `Playback buffer` at matching S8/compact scales; AAOS Browse Directory exposes all `DirectoryFilter` values, clearable search, and audio preview.
+- Neutral charcoal alert dialogs (`ThemeOverlay_StreamingRadioPhone_BufferDialog`, `automotive/themes.xml` `#20252C` / `#159FE0`) and semantic danger-red (`#d93848` / `#ff8b8b`) destructive CTAs (`Remove playlist`, PL06 `Remove from App`) separate irreversible removal from reversible `Hide from All stations` (neutral). PL06 retains elevated `#20252C` cards and header-only `Cancel`.
 
 ## Visual asset provenance
 

@@ -45,6 +45,8 @@ internal object PhoneCastUi {
             addView(title)
             addView(receiver)
             if (showTransport) {
+                background = PhoneUi.rippleSurface(activity, PhoneUi.SURFACE, 8)
+                PhoneUi.exposeButtonRole(this)
                 setOnClickListener { openPlayer() }
                 isFocusable = true
             }
@@ -60,17 +62,21 @@ internal object PhoneCastUi {
             tag = "phone_cast_summary"
             visibility = View.GONE
             minimumHeight = PhoneUi.dp(activity, 52)
-            background = PhoneUi.shape(activity, PhoneUi.SURFACE)
+            background = if (transport == null) {
+                PhoneUi.rippleSurface(activity, PhoneUi.SURFACE, 12)
+            } else {
+                PhoneUi.shape(activity, PhoneUi.SURFACE)
+            }
             setPadding(PhoneUi.dp(activity, 12), 0, PhoneUi.dp(activity, 8), 0)
             addView(details, LinearLayout.LayoutParams(0, -2, 1f))
             if (transport != null) addView(transport)
             else addView(ImageView(activity).apply {
-                setImageResource(R.drawable.ic_expand_more)
+                setImageResource(R.drawable.phone_ic_chevron_right)
                 imageTintList = ColorStateList.valueOf(PhoneUi.MUTED)
-                rotation = -90f
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, LinearLayout.LayoutParams(PhoneUi.dp(activity, 24), PhoneUi.dp(activity, 24)))
+            }, LinearLayout.LayoutParams(PhoneUi.dp(activity, 20), PhoneUi.dp(activity, 20)))
             if (transport == null) {
+                PhoneUi.exposeButtonRole(this)
                 setOnClickListener { openPlayer() }
                 isFocusable = true
             }

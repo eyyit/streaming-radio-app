@@ -127,9 +127,10 @@ internal class PhoneHelpWalkthroughOverlay(
             textSize = 12f
             includeFontPadding = false
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(accent)
+            setTextColor(PhoneUi.TEXT)
             background = GradientDrawable().apply {
-                setColor(withAlpha(accent, 0x26))
+                setColor(withAlpha(accent, 0x1c))
+                setStroke(dp(1), accent)
                 cornerRadius = dp(999).toFloat()
             }
             setPadding(dp(12), dp(5), dp(12), dp(5))
@@ -159,6 +160,10 @@ internal class PhoneHelpWalkthroughOverlay(
     }
 
     fun startEntranceAnimation() {
+        if (!android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            alpha = 1f
+            return
+        }
         alpha = 0f
         animate()
             .alpha(1f)
@@ -300,13 +305,15 @@ internal class PhoneHelpWalkthroughOverlay(
                 else R.string.phone_walkthrough_step2_title
             )
         )
-        if (animateCard) {
+        if (animateCard && android.animation.ValueAnimator.areAnimatorsEnabled()) {
             cardScroll.alpha = 0.25f
             cardScroll.animate()
                 .alpha(1f)
                 .setDuration(180L)
                 .setInterpolator(APPLE_EASE_OUT)
                 .start()
+        } else {
+            cardScroll.alpha = 1f
         }
         requestLayout()
         invalidate()

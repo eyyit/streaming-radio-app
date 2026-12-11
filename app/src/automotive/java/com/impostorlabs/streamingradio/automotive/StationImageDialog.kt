@@ -170,7 +170,7 @@ object StationImageDialog {
                 }
                 dialog.setOnDismissListener { dismiss() }
                 dialog.show()
-                dialog.window?.setLayout(views.editorWidth, availableArea.height() - pixels(32))
+                dialog.window?.setLayout(views.editorWidth, availableArea.height() - pixels(activity, 32))
             } else {
                 previousScreen.coverWith(views.content)
             }
@@ -247,14 +247,17 @@ object StationImageDialog {
             }
             views.loading.visibility = if (idle) View.GONE else View.VISIBLE
             views.genericIndicator.isChecked = selection.genericChosen
+            views.genericOption.isSelected = selection.genericChosen
             val selectedDescription = if (selection.genericChosen) "Selected. " else "Not selected. "
             views.genericOption.contentDescription =
                 "Use generic image. " + selectedDescription +
                     "Keep initials and stop automatic logo requests. Save image to apply."
-            views.genericOption.background = roundedSurface(
-                if (selection.genericChosen) 0xff333f48.toInt() else 0xff292f37.toInt(),
-                16,
-                if (selection.genericChosen) theme.accent else 0xff5c6875.toInt(),
+            views.genericOption.background = AutomotiveDesign.rippleSurface(
+                activity,
+                if (selection.genericChosen) AutomotiveDesign.CONTROL else AutomotiveDesign.FIELD,
+                radiusDp = 16,
+                strokeColor = if (selection.genericChosen) theme.accent else AutomotiveDesign.BORDER,
+                strokeWidthDp = if (selection.genericChosen) 2 else 1
             )
         }
 
@@ -460,8 +463,8 @@ object StationImageDialog {
         station: RadioStation,
         theme: AppearanceTheme.Preset,
     ) {
-        val editorWidth = minOf(pixels(900), visibleContentBounds(activity).width() - pixels(32))
-            .coerceAtLeast(pixels(280))
+        val editorWidth = minOf(pixels(activity, 900), visibleContentBounds(activity).width() - pixels(activity, 32))
+            .coerceAtLeast(pixels(activity, 280))
         val preview = ImageView(activity).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             contentDescription = "Station image preview"
@@ -478,20 +481,34 @@ object StationImageDialog {
         val query = EditText(activity).apply {
             setSingleLine(true)
             setText(station.title)
+            hint = "Search station name"
+            setHintTextColor(AutomotiveDesign.MUTED)
             setTextColor(AutomotiveDesign.TEXT)
             textSize = 21f
-            setPadding(pixels(16), 0, pixels(16), 0)
-            background = roundedSurface(AutomotiveDesign.FIELD, 14, AutomotiveDesign.BORDER)
+            minimumHeight = pixels(activity, 52)
+            setPadding(pixels(activity, 16), pixels(activity, 8), pixels(activity, 16), pixels(activity, 8))
+            background = AutomotiveDesign.fieldBackground(activity, theme.accent, 14)
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             contentDescription = "Search station names"
         }
         val status = textLabel(activity, "Choose a station logo", 20f).apply {
             gravity = Gravity.CENTER
+            androidx.core.view.ViewCompat.setAccessibilityLiveRegion(
+                this,
+                androidx.core.view.ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE
+            )
         }
-        val warning = SaveWarningView(activity).apply { visibility = View.GONE }
+        val warning = SaveWarningView(activity).apply {
+            visibility = View.GONE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
         val detail = textLabel(activity, "Search the station directory, or use initials.", 16f).apply {
             setTextColor(AutomotiveDesign.MUTED)
             gravity = Gravity.CENTER
+            androidx.core.view.ViewCompat.setAccessibilityLiveRegion(
+                this,
+                androidx.core.view.ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE
+            )
         }
         val genericIndicator = RadioButton(activity).apply {
             isClickable = false
@@ -502,11 +519,29 @@ object StationImageDialog {
         val genericOption = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(pixels(18), pixels(6), pixels(14), pixels(6))
-            background = roundedSurface(0xff292f37.toInt(), 16, 0xff5c6875.toInt())
+            minimumHeight = pixels(activity, 60)
+            setPadding(pixels(activity, 18), pixels(activity, 8), pixels(activity, 14), pixels(activity, 8))
+            background = AutomotiveDesign.rippleSurface(
+                activity,
+                AutomotiveDesign.FIELD,
+                radiusDp = 16,
+                strokeColor = AutomotiveDesign.BORDER,
+                strokeWidthDp = 1
+            )
             isClickable = true
             isFocusable = true
             contentDescription = "Use generic station image. Keep initials; stop automatic logo requests."
+            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(
+                    host: View,
+                    info: android.view.accessibility.AccessibilityNodeInfo
+                ) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = RadioButton::class.java.name
+                    info.isCheckable = true
+                    info.isChecked = genericIndicator.isChecked
+                }
+            }
         }
         val content: FrameLayout
 
@@ -520,49 +555,56 @@ object StationImageDialog {
 
             val titleColumn = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
-                addView(textLabel(activity, station.title, 25f), LinearLayout.LayoutParams(-1, pixels(30)))
-                addView(textLabel(activity, "Station image", 14f), LinearLayout.LayoutParams(-1, pixels(20)))
+                addView(textLabel(activity, station.title, 25f).apply { minimumHeight = pixels(activity, 30) }, LinearLayout.LayoutParams(-1, -2))
+                addView(textLabel(activity, "Station image", 14f).apply { minimumHeight = pixels(activity, 20) }, LinearLayout.LayoutParams(-1, -2))
             }
+            cancelButton.minWidth = pixels(activity, 102)
+            saveButton.minWidth = pixels(activity, 168)
+            searchButton.minWidth = pixels(activity, 180)
             val headerRow = LinearLayout(activity).apply {
                 gravity = Gravity.CENTER_VERTICAL
-                addView(cancelButton, LinearLayout.LayoutParams(pixels(102), pixels(52)))
-                addView(titleColumn, LinearLayout.LayoutParams(0, pixels(52), 1f).apply {
-                    leftMargin = pixels(24)
-                    rightMargin = pixels(16)
+                minimumHeight = pixels(activity, 52)
+                addView(cancelButton, LinearLayout.LayoutParams(-2, pixels(activity, 52)))
+                addView(titleColumn, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    leftMargin = pixels(activity, 24)
+                    rightMargin = pixels(activity, 16)
                 })
-                addView(saveButton, LinearLayout.LayoutParams(pixels(168), pixels(52)))
+                addView(saveButton, LinearLayout.LayoutParams(-2, pixels(activity, 52)))
             }
             val searchRow = LinearLayout(activity).apply {
                 gravity = Gravity.CENTER_VERTICAL
-                addView(query, LinearLayout.LayoutParams(0, pixels(52), 1f))
-                addView(searchButton, LinearLayout.LayoutParams(pixels(180), pixels(52)).apply {
-                    leftMargin = pixels(16)
+                addView(query, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(searchButton, LinearLayout.LayoutParams(-2, pixels(activity, 52)).apply {
+                    leftMargin = pixels(activity, 16)
                 })
             }
             val artworkFrame = FrameLayout(activity).apply {
-                background = roundedSurface(INITIALS_BACKGROUND, 20)
+                background = roundedSurface(activity, INITIALS_BACKGROUND, 20)
                 clipToOutline = true
-                addView(StationInitialsView(activity, station.title), FrameLayout.LayoutParams(-1, -1))
+                addView(StationInitialsView(activity, station.title).apply {
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, FrameLayout.LayoutParams(-1, -1))
                 addView(preview, FrameLayout.LayoutParams(-1, -1))
                 addView(
                     loading,
-                    FrameLayout.LayoutParams(pixels(19), pixels(19), Gravity.END or Gravity.BOTTOM).apply {
-                        rightMargin = pixels(10)
-                        bottomMargin = pixels(10)
+                    FrameLayout.LayoutParams(pixels(activity, 19), pixels(activity, 19), Gravity.END or Gravity.BOTTOM).apply {
+                        rightMargin = pixels(activity, 10)
+                        bottomMargin = pixels(activity, 10)
                     },
                 )
             }
             val statusRow = LinearLayout(activity).apply {
                 gravity = Gravity.CENTER
-                addView(status, LinearLayout.LayoutParams(0, -1, 1f))
-                addView(warning, LinearLayout.LayoutParams(pixels(24), pixels(24)).apply {
-                    leftMargin = pixels(8)
+                minimumHeight = pixels(activity, 28)
+                addView(status, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(warning, LinearLayout.LayoutParams(pixels(activity, 24), pixels(activity, 24)).apply {
+                    leftMargin = pixels(activity, 8)
                 })
             }
             val browseRow = LinearLayout(activity).apply {
-                addView(previousButton, LinearLayout.LayoutParams(0, pixels(52), 1f))
-                addView(nextButton, LinearLayout.LayoutParams(0, pixels(52), 1f).apply {
-                    leftMargin = pixels(12)
+                addView(previousButton, LinearLayout.LayoutParams(0, pixels(activity, 52), 1f))
+                addView(nextButton, LinearLayout.LayoutParams(0, pixels(activity, 52), 1f).apply {
+                    leftMargin = pixels(activity, 12)
                 })
             }
             val genericCaption = LinearLayout(activity).apply {
@@ -576,23 +618,23 @@ object StationImageDialog {
                 )
             }
             genericOption.addView(genericCaption, LinearLayout.LayoutParams(0, -2, 1f))
-            genericOption.addView(genericIndicator, LinearLayout.LayoutParams(pixels(32), pixels(48)))
+            genericOption.addView(genericIndicator, LinearLayout.LayoutParams(pixels(activity, 32), pixels(activity, 48)))
 
-            val previewSize = minOf(pixels(340), editorWidth - pixels(56))
+            val previewSize = minOf(pixels(activity, 340), editorWidth - pixels(activity, 56))
             val scrollingBody = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(0, pixels(30), 0, 0)
+                setPadding(0, pixels(activity, 30), 0, 0)
                 addView(artworkFrame, LinearLayout.LayoutParams(previewSize, previewSize))
-                addView(statusRow, LinearLayout.LayoutParams(-1, pixels(28)).apply {
-                    topMargin = pixels(10)
+                addView(statusRow, LinearLayout.LayoutParams(-1, -2).apply {
+                    topMargin = pixels(activity, 10)
                 })
-                addView(detail, LinearLayout.LayoutParams(-1, pixels(26)))
-                addView(browseRow, LinearLayout.LayoutParams(previewSize, pixels(52)).apply {
-                    topMargin = pixels(10)
+                addView(detail.apply { minimumHeight = pixels(activity, 26) }, LinearLayout.LayoutParams(-1, -2))
+                addView(browseRow, LinearLayout.LayoutParams(previewSize, pixels(activity, 52)).apply {
+                    topMargin = pixels(activity, 10)
                 })
-                addView(genericOption, LinearLayout.LayoutParams(-1, pixels(60)).apply {
-                    topMargin = pixels(14)
+                addView(genericOption, LinearLayout.LayoutParams(-1, -2).apply {
+                    topMargin = pixels(activity, 14)
                 })
             }
             val bodyScroll = ScrollView(activity).apply {
@@ -601,18 +643,18 @@ object StationImageDialog {
             }
             val editorPanel = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(pixels(28), pixels(16), pixels(28), pixels(14))
-                background = roundedSurface(AutomotiveDesign.SURFACE, 28)
+                setPadding(pixels(activity, 28), pixels(activity, 16), pixels(activity, 28), pixels(activity, 14))
+                background = roundedSurface(activity, AutomotiveDesign.SURFACE, 28)
                 clipToOutline = true
-                addView(headerRow, LinearLayout.LayoutParams(-1, pixels(52)))
-                addView(searchRow, LinearLayout.LayoutParams(-1, pixels(52)).apply {
-                    topMargin = pixels(24)
+                addView(headerRow, LinearLayout.LayoutParams(-1, -2))
+                addView(searchRow, LinearLayout.LayoutParams(-1, -2).apply {
+                    topMargin = pixels(activity, 24)
                 })
                 // The header and query stay available while the preview body scrolls.
                 addView(bodyScroll, LinearLayout.LayoutParams(-1, 0, 1f))
             }
             content = FrameLayout(activity).apply {
-                setPadding(pixels(20), pixels(16), pixels(20), pixels(16))
+                setPadding(pixels(activity, 20), pixels(activity, 16), pixels(activity, 20), pixels(activity, 16))
                 setBackgroundColor(AutomotiveDesign.CANVAS)
                 isClickable = true
                 isFocusableInTouchMode = true
@@ -627,13 +669,15 @@ object StationImageDialog {
             requestWindowFeature(Window.FEATURE_NO_TITLE)
         }
         val heading = textLabel(activity, "Station images are turned off", 24f, bold = true).apply {
-            maxWidth = minOf(pixels(676), visibleContentBounds(activity).width() - pixels(32)) - pixels(96)
+            maxWidth = minOf(pixels(activity, 676), visibleContentBounds(activity).width() - pixels(activity, 32)) - pixels(activity, 96)
         }
         val headingRow = LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(heading, LinearLayout.LayoutParams(-2, -2))
-            addView(SaveWarningView(activity), LinearLayout.LayoutParams(pixels(24), pixels(24)).apply {
-                leftMargin = pixels(12)
+            addView(SaveWarningView(activity).apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(pixels(activity, 24), pixels(activity, 24)).apply {
+                leftMargin = pixels(activity, 12)
             })
         }
         val explanation = textLabel(
@@ -641,9 +685,10 @@ object StationImageDialog {
             "Enable online artwork in Settings to change station images.\nYour saved image is unchanged.",
             17f,
         ).apply {
-            setLineSpacing(pixels(8).toFloat(), 1f)
+            setLineSpacing(pixels(activity, 8).toFloat(), 1f)
             minLines = 2
-            maxLines = 2
+            maxLines = 4
+            ellipsize = null
         }
         val dismissButton = actionButton(activity, "OK").apply {
             setOnClickListener { notice.dismiss() }
@@ -655,34 +700,34 @@ object StationImageDialog {
             }
         }
         val actionRow = LinearLayout(activity).apply {
-            addView(dismissButton, LinearLayout.LayoutParams(0, pixels(44), 1f))
-            addView(settingsButton, LinearLayout.LayoutParams(0, pixels(44), 1f).apply {
-                leftMargin = pixels(16)
+            addView(dismissButton, LinearLayout.LayoutParams(0, pixels(activity, 52), 1f))
+            addView(settingsButton, LinearLayout.LayoutParams(0, pixels(activity, 52), 1f).apply {
+                leftMargin = pixels(activity, 16)
             })
         }
         val panel = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pixels(30), pixels(20), pixels(30), pixels(38))
+            setPadding(pixels(activity, 30), pixels(activity, 20), pixels(activity, 30), pixels(activity, 32))
             addView(headingRow)
-            addView(explanation, LinearLayout.LayoutParams(-1, pixels(48)).apply {
-                topMargin = pixels(16)
+            addView(explanation, LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = pixels(activity, 16)
             })
-            addView(actionRow, LinearLayout.LayoutParams(-1, pixels(44)).apply {
-                topMargin = pixels(58)
+            addView(actionRow, LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = pixels(activity, 40)
             })
         }
         prepareNoticeWindow(
             activity,
             notice,
             panel,
-            minOf(pixels(676), visibleContentBounds(activity).width() - pixels(32)),
+            minOf(pixels(activity, 676), visibleContentBounds(activity).width() - pixels(activity, 32)),
         )
         notice.show()
     }
 
     private fun prepareNoticeWindow(activity: Activity, dialog: Dialog, content: View, width: Int) {
         val contentBounds = stableContentBounds(activity)
-        val heightLimit = (contentBounds.height() - pixels(32)).coerceAtLeast(pixels(120))
+        val heightLimit = (contentBounds.height() - pixels(activity, 32)).coerceAtLeast(pixels(activity, 120))
         val scroll = object : ScrollView(activity) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val boundedHeight = View.MeasureSpec.makeMeasureSpec(heightLimit, View.MeasureSpec.AT_MOST)
@@ -690,7 +735,7 @@ object StationImageDialog {
             }
         }.apply {
             isFillViewport = false
-            background = roundedSurface(AutomotiveDesign.SURFACE, 28, AutomotiveDesign.BORDER)
+            background = roundedSurface(activity, AutomotiveDesign.SURFACE, 28, AutomotiveDesign.BORDER)
             clipToOutline = true
             addView(content, FrameLayout.LayoutParams(-1, -2))
         }
@@ -759,27 +804,41 @@ object StationImageDialog {
         foreground: Int = AutomotiveDesign.TEXT,
     ): Button = Button(activity).apply {
         text = value
-        textSize = 16f
+        textSize = AutomotiveDesign.BUTTON_TEXT_SP
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         isAllCaps = false
         setTextColor(foreground)
         minWidth = 0
         minimumWidth = 0
-        minHeight = 0
-        minimumHeight = 0
-        setPadding(pixels(8), 0, pixels(8), 0)
-        val outline = if (color == AutomotiveDesign.CONTROL) 0xff66717e.toInt() else null
-        background = roundedSurface(color, 22, outline)
+        minHeight = pixels(activity, 48)
+        minimumHeight = pixels(activity, 48)
+        setPadding(pixels(activity, 12), pixels(activity, 4), pixels(activity, 12), pixels(activity, 4))
+        val isAccent = color != AutomotiveDesign.CONTROL
+        val outline = if (color == AutomotiveDesign.CONTROL) AutomotiveDesign.BORDER else null
+        background = AutomotiveDesign.rippleSurface(
+            activity,
+            color,
+            radiusDp = 22,
+            strokeColor = outline,
+            strokeWidthDp = 1,
+            darkRipple = isAccent
+        )
     }
 
-    /** Both editor surfaces and their drawables use the same density and truncation. */
-    private fun pixels(valueDp: Int): Int =
-        (valueDp * Resources.getSystem().displayMetrics.density).toInt()
+    /** Both editor surfaces and their drawables use the activity's display density. */
+    private fun pixels(activity: Activity, valueDp: Int): Int =
+        AutomotiveDesign.dp(activity, valueDp)
 
-    private fun roundedSurface(color: Int, radiusDp: Int, border: Int? = null): GradientDrawable =
+    private fun roundedSurface(
+        activity: Activity,
+        color: Int,
+        radiusDp: Int,
+        border: Int? = null
+    ): GradientDrawable =
         GradientDrawable().apply {
             setColor(color)
-            cornerRadius = pixels(radiusDp).toFloat()
-            if (border != null) setStroke(pixels(1).coerceAtLeast(1), border)
+            cornerRadius = pixels(activity, radiusDp).toFloat()
+            if (border != null) setStroke(pixels(activity, 1).coerceAtLeast(1), border)
         }
 
     private class StationInitialsView(activity: Activity, stationName: String) : View(activity) {

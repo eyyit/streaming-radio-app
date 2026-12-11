@@ -5,6 +5,13 @@
     <string name="phone_settings_artwork">Artwork</string>
     <string name="phone_settings_artwork_online">Online track and station artwork</string>
     <string name="phone_settings_artwork_local">Local artwork only</string>
+    <string name="phone_settings_theme">Theme</string>
+    <string name="phone_settings_theme_title">Choose accent color</string>
+    <string name="phone_settings_playlists_empty">No playlists yet</string>
+    <plurals name="phone_settings_playlists_count">
+        <item quantity="one">%d playlist</item>
+        <item quantity="other">%d playlists</item>
+    </plurals>
     <string name="phone_settings_station_order">Play mode</string>
     <string name="phone_settings_station_order_saved">Saved order</string>
     <string name="phone_settings_station_order_listening_time">Most listened</string>
@@ -39,11 +46,15 @@
     <string name="phone_empty_manage_settings">Manage in Settings → Playlists</string>
     <string name="phone_directory_title">Browse directory</string>
     <string name="phone_directory_search_hint">Search stations, genre, or country</string>
+    <string name="phone_directory_clear_search">Clear search</string>
     <string name="phone_directory_add">+ Add</string>
-    <string name="phone_directory_added">Added ✓</string>
+    <string name="phone_directory_added">Added</string>
+    <string name="phone_directory_add_desc">Add %1$s</string>
+    <string name="phone_directory_remove_desc">Remove %1$s</string>
     <string name="phone_directory_preview">Preview station</string>
     <string name="phone_directory_preview_desc">Preview %1$s</string>
     <string name="phone_directory_stop_preview_desc">Stop preview of %1$s</string>
+    <string name="phone_directory_preview_failed">Could not play preview for %1$s</string>
     <string name="phone_directory_default_subtitle">Internet radio</string>
     <string name="phone_directory_empty">No matching stations found. Try another search or filter.</string>
     <string name="phone_directory_error">Could not reach the radio directory right now.</string>

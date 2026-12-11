@@ -183,6 +183,7 @@ class PhonePlayerActivity : PhonePlaybackActivity() {
         playerCollectionText = PhoneUi.text(this@PhonePlayerActivity, size = 16f, muted = true).apply {
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
+            PhoneUi.applyTabularNumbers(this)
         }
         playerDetailViews().forEach { label ->
             label.setOnClickListener { revealStationList(centerActive = true) }
@@ -239,8 +240,13 @@ class PhonePlayerActivity : PhonePlaybackActivity() {
             addView(ytMusicChip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
             addView(spotifyChip, LinearLayout.LayoutParams(-2, -2))
         }
+        val chipsScroll = android.widget.HorizontalScrollView(this@PhonePlayerActivity).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = true
+            addView(trackActionChipsRow, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_HORIZONTAL))
+        }
         playerContent.addView(
-            trackActionChipsRow,
+            chipsScroll,
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
         )
         playerArtwork.attachDetails(
@@ -354,20 +360,18 @@ class PhonePlayerActivity : PhonePlaybackActivity() {
         iconDrawable: Drawable,
         onClick: () -> Unit
     ): View {
-        val pillShape = GradientDrawable().apply {
-            setColor(PhoneUi.SURFACE)
-            cornerRadius = dp(999).toFloat()
-            setStroke(dp(1), 0x80778390.toInt())
-        }
-        val pillBg = RippleDrawable(
-            ColorStateList.valueOf(0x33ffffff),
-            pillShape,
-            pillShape
+        val pillBg = PhoneUi.rippleSurface(
+            this,
+            PhoneUi.SURFACE,
+            radius = 999,
+            strokeColor = PhoneUi.BORDER,
+            strokeWidthDp = 1
         )
         val pill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = pillBg
+            isDuplicateParentStateEnabled = true
             setPadding(dp(11), dp(7), dp(12), dp(7))
             minimumHeight = dp(36)
             val icon = ImageView(this@PhonePlayerActivity).apply {

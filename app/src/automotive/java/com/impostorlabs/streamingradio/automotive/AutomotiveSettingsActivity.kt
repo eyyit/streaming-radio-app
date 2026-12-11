@@ -6,6 +6,8 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.media3.common.util.UnstableApi
 import com.impostorlabs.streamingradio.playback.StreamingRadioService
 import kotlinx.coroutines.CoroutineScope
@@ -25,6 +27,13 @@ class AutomotiveSettingsActivity : ComponentActivity() {
         val host = FrameLayout(this).apply {
             setBackgroundColor(AutomotiveDesign.CANVAS)
         }
+        ViewCompat.setOnApplyWindowInsetsListener(host) { view, insets ->
+            val safe = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            insets
+        }
         setContentView(
             host,
             ViewGroup.LayoutParams(
@@ -32,6 +41,7 @@ class AutomotiveSettingsActivity : ComponentActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
+        ViewCompat.requestApplyInsets(host)
         management = RadioManagement(this, scope, null, {}, host)
         val finishOnUserDismiss = {
             // Teardown also dismisses hosted screens; only user dismissal finishes.

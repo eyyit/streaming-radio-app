@@ -38,7 +38,7 @@
         <activity
             android:name=".automotive.AutomotiveSettingsActivity"
             android:exported="true"
-            android:label="Radio settings">
+            android:label="@string/automotive_settings_screen_title">
             <intent-filter>
                 <action android:name="android.intent.action.APPLICATION_PREFERENCES" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -48,6 +48,6 @@
         <activity
             android:name=".automotive.ImpostorPlayerActivity"
             android:exported="true"
-            android:label="Streaming Radio" />
+            android:label="@string/automotive_application_label" />
     </application>
 </manifest>

@@ -158,12 +158,13 @@ object ThemePicker {
             pickerSurface.addView(
                 TextView(activity).apply {
                     setText(R.string.automotive_theme_picker_instruction)
-                    textSize = 16f
+                    textSize = if (host != null && host.id != View.NO_ID || host != null) 20f else 16f
                     setTextColor(AutomotiveDesign.MUTED)
+                    minimumHeight = units.layout(28)
                 },
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    units.layout(28)
+                    ViewGroup.LayoutParams.WRAP_CONTENT
                 )
             )
 
@@ -206,32 +207,38 @@ object ThemePicker {
         }
 
         private fun buildHeader(): LinearLayout {
+            val largeScale = host != null
             val headingRow = LinearLayout(activity).apply {
                 gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = units.layout(if (largeScale) AutomotiveDesign.LARGE_MANAGEMENT_HEADER_HEIGHT_DP else 52)
             }
             headingRow.addView(
                 TextView(activity).apply {
                     setText(R.string.automotive_theme_picker_title)
-                    textSize = 27f
+                    textSize = if (largeScale) AutomotiveDesign.LARGE_MANAGEMENT_LABEL_SP else 27f
                     setTextColor(AutomotiveDesign.TEXT)
                     setTypeface(null, Typeface.BOLD)
+                    androidx.core.view.ViewCompat.setAccessibilityHeading(this, true)
                 },
-                LinearLayout.LayoutParams(0, units.layout(52), 1f)
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             )
             doneButton = TextView(activity).apply {
                 setText(R.string.automotive_theme_picker_done)
-                textSize = AutomotiveDesign.BUTTON_TEXT_SP
+                textSize = if (largeScale) AutomotiveDesign.LARGE_MANAGEMENT_ACTION_SP else AutomotiveDesign.BUTTON_TEXT_SP
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 gravity = Gravity.CENTER
+                isClickable = true
                 isFocusable = true
-                setPadding(units.layout(20), 0, units.layout(20), 0)
+                minimumHeight = units.layout(if (largeScale) AutomotiveDesign.LARGE_MANAGEMENT_ACTION_HEIGHT_DP else 48)
+                setPadding(units.layout(24), units.layout(8), units.layout(24), units.layout(8))
+                AutomotiveDesign.exposeButtonRole(this)
                 setOnClickListener { dismiss(notifyClosed = true) }
             }
             headingRow.addView(
                 doneButton,
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                    units.layout(48)
+                    ViewGroup.LayoutParams.WRAP_CONTENT
                 )
             )
             return headingRow
@@ -247,10 +254,11 @@ object ThemePicker {
         private fun refreshSelection() {
             val selectedPreset = AppearanceTheme.current(activity)
             doneButton.setTextColor(selectedPreset.onAccent)
-            doneButton.background = RippleDrawable(
-                ColorStateList.valueOf(0x30ffffff),
-                roundedSurface(selectedPreset.accent, 22),
-                null
+            doneButton.background = AutomotiveDesign.rippleSurface(
+                activity,
+                selectedPreset.accent,
+                radiusDp = 22,
+                darkRipple = true
             )
             presetChoices.forEach { choice ->
                 choice.bindSelection(choice.preset.id == selectedPreset.id)
@@ -308,6 +316,16 @@ object ThemePicker {
             previewInk.color = color
         }
 
+        override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: android.graphics.Rect?) {
+            super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+            invalidate()
+        }
+
+        override fun dispatchSetPressed(pressed: Boolean) {
+            super.dispatchSetPressed(pressed)
+            invalidate()
+        }
+
         private fun drawChoiceSurface(canvas: Canvas) {
             fillWith(
                 if (isSelected) AutomotiveDesign.FIELD else AutomotiveDesign.CONTROL
@@ -317,13 +335,30 @@ object ThemePicker {
                 0f, 0f, width.toFloat(), height.toFloat(),
                 corner, corner, previewInk
             )
+            if (isPressed) {
+                fillWith(AutomotiveDesign.RIPPLE_LIGHT)
+                canvas.drawRoundRect(
+                    0f, 0f, width.toFloat(), height.toFloat(),
+                    corner, corner, previewInk
+                )
+            }
 
             previewInk.style = Paint.Style.STROKE
-            previewInk.strokeWidth = units.pixels(if (isSelected) 2f else 1f)
+            previewInk.strokeWidth = units.pixels(
+                when {
+                    isFocused -> 3f
+                    isSelected -> 2f
+                    else -> 1f
+                }
+            )
             previewInk.strokeCap = Paint.Cap.BUTT
             previewInk.strokeJoin = Paint.Join.MITER
-            previewInk.color = if (isSelected) preset.accent else AutomotiveDesign.CONTROL
-            val inset = units.pixels(1f)
+            previewInk.color = when {
+                isFocused -> AutomotiveDesign.TEXT
+                isSelected -> preset.accent
+                else -> AutomotiveDesign.BORDER
+            }
+            val inset = previewInk.strokeWidth / 2f
             canvas.drawRoundRect(
                 inset, inset, width - inset, height - inset,
                 corner, corner, previewInk

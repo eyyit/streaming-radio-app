@@ -719,6 +719,7 @@ internal class UnifiedCastSheetController(
             imageTintList = ColorStateList.valueOf(PhoneUi.MUTED)
             scaleType = ImageView.ScaleType.FIT_CENTER
             background = rippleSurface(PhoneUi.shape(context, CLOSE_CIRCLE_BG, 999))
+            isDuplicateParentStateEnabled = true
             setPadding(dp(9), dp(9), dp(9), dp(9))
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
@@ -841,7 +842,7 @@ internal class UnifiedCastSheetController(
         transportBtn = playPause
         nowTop.addView(artThumb, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(12) })
         nowTop.addView(nowTextCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
-        nowTop.addView(playPause, LinearLayout.LayoutParams(dp(42), dp(42)))
+        nowTop.addView(playPause, LinearLayout.LayoutParams(dp(48), dp(48)))
         nowCard.addView(nowTop)
 
         // Hidden semantic label preserved for tests & accessibility
@@ -879,6 +880,7 @@ internal class UnifiedCastSheetController(
             tag = "cast_receiver_volume_pct"
             gravity = Gravity.END
             minWidth = dp(38)
+            PhoneUi.applyTabularNumbers(this)
         }
         slider = volSeek
         volumePct = pctTv
@@ -933,7 +935,7 @@ internal class UnifiedCastSheetController(
         val addAllBtnWrap = FrameLayout(context).apply {
             tag = "cast_add_all_btn"
             minimumWidth = dp(48)
-            minimumHeight = dp(36)
+            minimumHeight = dp(48)
             isClickable = true
             isFocusable = true
             background = rippleSurface(PhoneUi.shape(context, Color.TRANSPARENT, 999))
@@ -1185,7 +1187,7 @@ internal class UnifiedCastSheetController(
     }
 
     private fun sectionHeader(text: String): TextView =
-        PhoneUi.text(context, text, 11.5f, muted = true).apply {
+        PhoneUi.text(context, text, 12f, muted = true).apply {
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(SECTION_MUTED)
             letterSpacing = 0.08f
@@ -1210,8 +1212,8 @@ internal class UnifiedCastSheetController(
             thumb = ColorDrawable(Color.TRANSPARENT)
             thumbOffset = 0
             splitTrack = false
-            setPadding(dp(2), dp(10), dp(2), dp(10))
-            minimumHeight = dp(32)
+            setPadding(dp(2), dp(14), dp(2), dp(14))
+            minimumHeight = dp(48)
         }
 
     private fun createMasterVolumeListener(): SeekBar.OnSeekBarChangeListener =
@@ -3933,7 +3935,7 @@ internal class UnifiedCastSheetController(
         }
         private val checkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            color = Color.WHITE
+            color = AppearanceTheme.current(context).onAccent
             strokeWidth = context.resources.displayMetrics.density * 2.1f
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
@@ -4102,7 +4104,7 @@ internal class UnifiedCastSheetController(
                         val dismissDistance = PhoneUi.dp(context, 72).toFloat()
                         val dismissVelocity = PhoneUi.dp(context, 500).toFloat()
                         if (translationY >= dismissDistance || lastVelocityPxPerSec >= dismissVelocity) {
-                            if (height <= 0) {
+                            if (height <= 0 || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
                                 translationY = 0f
                                 onSwipeDismiss()
                             } else {
@@ -4115,8 +4117,10 @@ internal class UnifiedCastSheetController(
                                     }
                                     .start()
                             }
-                        } else {
+                        } else if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
                             animate().translationY(0f).setDuration(180L).start()
+                        } else {
+                            translationY = 0f
                         }
                         return true
                     }
@@ -4126,7 +4130,11 @@ internal class UnifiedCastSheetController(
                     trackingSwipe = false
                     draggingSheet = false
                     if (wasDragging) {
-                        animate().translationY(0f).setDuration(180L).start()
+                        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                            animate().translationY(0f).setDuration(180L).start()
+                        } else {
+                            translationY = 0f
+                        }
                         return true
                     }
                 }
@@ -4412,7 +4420,7 @@ internal class UnifiedCastSheetController(
         const val GRABBER_COLOR = 0xFF4B5360.toInt()
         const val INSET_DIVIDER = 0xFF323945.toInt()
         const val SECTION_MUTED = 0xFF8E97A6.toInt()
-        const val CIRCLE_OUTLINE_COLOR = 0xFF606978.toInt()
+        const val CIRCLE_OUTLINE_COLOR = 0xFF778390.toInt()
         const val CHEVRON_MUTED = 0xFF778090.toInt()
         const val SOFT_CORAL = 0xFFFF6B6B.toInt()
         const val RIPPLE_COLOR = 0x26FFFFFF

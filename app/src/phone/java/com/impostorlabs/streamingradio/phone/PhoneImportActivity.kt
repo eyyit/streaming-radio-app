@@ -69,6 +69,8 @@ import kotlinx.coroutines.withContext
 /** Previews local playlists and saves local or hosted sources to the phone library. */
 @androidx.annotation.OptIn(UnstableApi::class)
 class PhoneImportActivity : PhonePlaybackActivity() {
+    override val showMiniPlayer = false
+    override val hideDockWhenKeyboardOpen = true
     private lateinit var headerTitle: TextView
     private lateinit var urlGroup: LinearLayout
     private lateinit var localGroup: LinearLayout
@@ -171,7 +173,7 @@ class PhoneImportActivity : PhonePlaybackActivity() {
             addView(createHostedForm())
             addView(createLocalForm())
         }
-        message = label("", 14f, MUTED).apply {
+        message = label("", 14f, PhoneUi.WARNING).apply {
             setPadding(0, dp(12), 0, dp(16))
             visibility = View.GONE
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -186,7 +188,7 @@ class PhoneImportActivity : PhonePlaybackActivity() {
         content.addView(message)
         scrollView = ScrollView(this).apply {
             isFillViewport = true
-            addView(content)
+            addView(content, PhoneUi.centeredContentParams(this@PhoneImportActivity))
         }
         screen.addView(scrollView, LinearLayout.LayoutParams(-1, 0, 1f))
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
@@ -214,6 +216,7 @@ class PhoneImportActivity : PhonePlaybackActivity() {
             gravity = Gravity.CENTER
             minimumWidth = dp(56)
             minimumHeight = dp(48)
+            background = PhoneUi.rippleSurface(this@PhoneImportActivity, CANVAS, 12)
             isClickable = true
             isFocusable = true
             setOnClickListener { cancelAndFinish() }
@@ -301,6 +304,11 @@ class PhoneImportActivity : PhonePlaybackActivity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             imeOptions = EditorInfo.IME_ACTION_NEXT
             setText(restoredUrl)
+            doAfterTextChanged {
+                if (::scrollView.isInitialized && this@PhoneImportActivity.message.text.isNotEmpty()) {
+                    this@PhoneImportActivity.message.text = ""
+                }
+            }
         }
         urlCaption.labelFor = urlField.id
         hostedCard.addView(urlField, fieldParams())
@@ -311,6 +319,12 @@ class PhoneImportActivity : PhonePlaybackActivity() {
         urlNameField = field("", "Hosted playlist name", CatalogLimits.MAX_NAME).apply {
             imeOptions = EditorInfo.IME_ACTION_DONE
             setText(restoredUrlName)
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_DONE) {
+                    saveUrlPlaylist()
+                    true
+                } else false
+            }
         }
         nameCaption.labelFor = urlNameField.id
         hostedCard.addView(urlNameField, fieldParams())
@@ -365,6 +379,12 @@ class PhoneImportActivity : PhonePlaybackActivity() {
         localNameField = field("", "Local playlist name", CatalogLimits.MAX_NAME).apply {
             imeOptions = EditorInfo.IME_ACTION_DONE
             setText(restoredLocalName)
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_DONE) {
+                    saveLocalPlaylist()
+                    true
+                } else false
+            }
         }
         nameCaption.labelFor = localNameField.id
         localGroup.addView(localNameField, fieldParams())
@@ -718,9 +738,15 @@ class PhoneImportActivity : PhonePlaybackActivity() {
         listOf(
             addUrlButton, chooseInitialFileButton, chooseFileButton,
             urlField, urlNameField, localNameField
-        ).forEach { it.isEnabled = !value }
+        ).forEach {
+            it.isEnabled = !value
+            it.alpha = if (value) 0.5f else 1f
+        }
         cancelButton.isEnabled = !committingLocalPlaylist
-        importFileButton.isEnabled = !value && importState.preview != null
+        cancelButton.alpha = if (committingLocalPlaylist) 0.5f else 1f
+        val canImport = !value && importState.preview != null
+        importFileButton.isEnabled = canImport
+        importFileButton.alpha = if (canImport) 1f else 0.5f
     }
 
     private fun field(hintText: String, description: String, maximum: Int) = EditText(this).apply {
@@ -732,11 +758,12 @@ class PhoneImportActivity : PhonePlaybackActivity() {
         setHintTextColor(MUTED)
         setSingleLine(true)
         filters = arrayOf(InputFilter.LengthFilter(maximum))
-        setPadding(dp(14), 0, dp(14), 0)
-        background = rounded(FIELD, BORDER, 12)
+        minimumHeight = dp(48)
+        setPadding(dp(14), dp(8), dp(14), dp(8))
+        background = PhoneUi.fieldBackground(this@PhoneImportActivity, AppearanceTheme.current(this@PhoneImportActivity).accent, 12)
     }
 
-    private fun fieldParams() = LinearLayout.LayoutParams(-1, dp(48)).apply {
+    private fun fieldParams() = LinearLayout.LayoutParams(-1, -2).apply {
         topMargin = dp(6)
     }
 
@@ -761,19 +788,19 @@ class PhoneImportActivity : PhonePlaybackActivity() {
         isAllCaps = false
         setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
         minimumHeight = dp(48)
-        setPadding(dp(12), 0, dp(12), 0)
+        setPadding(dp(12), dp(8), dp(12), dp(8))
         setOnClickListener { click() }
         val theme = AppearanceTheme.current(this@PhoneImportActivity)
         backgroundTintList = null
         background = when {
-            primary -> rounded(theme.accent, theme.accent, 24)
-            outlined -> rounded(FIELD, BORDER, 24)
-            else -> rounded(CONTROL, BORDER, 24)
+            primary -> PhoneUi.rippleSurface(this@PhoneImportActivity, theme.accent, radius = 24, darkRipple = true)
+            outlined -> PhoneUi.rippleSurface(this@PhoneImportActivity, FIELD, radius = 24, strokeColor = BORDER)
+            else -> PhoneUi.rippleSurface(this@PhoneImportActivity, CONTROL, radius = 24, strokeColor = BORDER)
         }
         setTextColor(if (primary) theme.onAccent else TEXT)
     }
 
-    private fun actionParams(top: Int) = LinearLayout.LayoutParams(-1, dp(48)).apply {
+    private fun actionParams(top: Int) = LinearLayout.LayoutParams(-1, -2).apply {
         topMargin = dp(top)
     }
 

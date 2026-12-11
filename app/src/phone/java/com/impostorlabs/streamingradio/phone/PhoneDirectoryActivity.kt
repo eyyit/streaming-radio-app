@@ -273,9 +273,22 @@ class PhoneDirectoryActivity : AppCompatActivity() {
         content.addView(PhoneUi.gap(this, 10))
 
         val searchRow = PhoneUi.row(this)
+        val clearSearchBtn = PhoneUi.icon(
+            this,
+            R.drawable.phone_ic_close,
+            getString(R.string.phone_directory_clear_search),
+            size = 48
+        ).apply {
+            visibility = if (restoredQuery.isEmpty()) View.GONE else View.VISIBLE
+            setOnClickListener {
+                searchInput.setText("")
+                runSearch(immediate = true)
+            }
+        }
         searchInput = EditText(this).apply {
             tag = "phone_directory_search"
             hint = getString(R.string.phone_directory_search_hint)
+            contentDescription = getString(R.string.phone_directory_search_hint)
             setTextColor(PhoneUi.TEXT)
             setHintTextColor(PhoneUi.MUTED)
             textSize = 15f
@@ -283,12 +296,8 @@ class PhoneDirectoryActivity : AppCompatActivity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_FILTER
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             minHeight = dp(48)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            background = GradientDrawable().apply {
-                setColor(PhoneUi.FIELD)
-                cornerRadius = dp(12).toFloat()
-                setStroke(dp(1), 0xFF778390.toInt())
-            }
+            setPadding(dp(14), dp(10), dp(4), dp(10))
+            background = null
             setOnEditorActionListener { _, actionId, event ->
                 val isSearchOrEnter = actionId == EditorInfo.IME_ACTION_SEARCH ||
                     actionId == EditorInfo.IME_ACTION_DONE ||
@@ -309,12 +318,19 @@ class PhoneDirectoryActivity : AppCompatActivity() {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
                 override fun afterTextChanged(s: Editable?) {
+                    clearSearchBtn.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
                     runSearch(immediate = false)
                 }
             })
         }
+        val searchBox = PhoneUi.row(this).apply {
+            minimumHeight = dp(48)
+            background = PhoneUi.fieldBackground(this@PhoneDirectoryActivity, theme.accent, 12)
+            addView(searchInput, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(clearSearchBtn)
+        }
         searchRow.addView(
-            searchInput,
+            searchBox,
             LinearLayout.LayoutParams(0, -2, 1f).apply {
                 marginEnd = dp(8)
             }
@@ -350,8 +366,8 @@ class PhoneDirectoryActivity : AppCompatActivity() {
             textSize = 12.5f
             isAllCaps = false
             includeFontPadding = false
-            minHeight = dp(36)
-            minimumHeight = dp(36)
+            minHeight = dp(48)
+            minimumHeight = dp(48)
             setPadding(dp(12), dp(6), dp(12), dp(6))
             backgroundTintList = null
             visibility = View.GONE
@@ -400,6 +416,7 @@ class PhoneDirectoryActivity : AppCompatActivity() {
         }
         statusText = PhoneUi.text(this, "", 15f, muted = true).apply {
             gravity = Gravity.CENTER
+            ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
         }
         statusContainer.addView(statusText)
         statusContainer.addView(PhoneUi.gap(this, 12))
@@ -424,12 +441,24 @@ class PhoneDirectoryActivity : AppCompatActivity() {
         }
         content.addView(footer)
 
-        root.addView(content, LinearLayout.LayoutParams(-1, -1))
+        val screenWidthDp = resources.configuration.screenWidthDp
+        val contentWidth = if (screenWidthDp > PhoneUi.MAX_CONTENT_WIDTH_DP) {
+            dp(PhoneUi.MAX_CONTENT_WIDTH_DP)
+        } else {
+            LinearLayout.LayoutParams.MATCH_PARENT
+        }
+        root.addView(
+            content,
+            LinearLayout.LayoutParams(contentWidth, -1).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+        )
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val safeArea = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
-            view.setPadding(safeArea.left, safeArea.top, safeArea.right, safeArea.bottom)
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            view.setPadding(safeArea.left, safeArea.top, safeArea.right, maxOf(safeArea.bottom, ime.bottom))
             insets
         }
         setContentView(root)
@@ -655,7 +684,7 @@ class PhoneDirectoryActivity : AppCompatActivity() {
         container.addView(newNameRow, LinearLayout.LayoutParams(-1, -2))
 
         val scroll = ScrollView(this).apply { addView(container) }
-        dialog = MaterialAlertDialogBuilder(this)
+        dialog = MaterialAlertDialogBuilder(this, R.style.ThemeOverlay_StreamingRadioPhone_BufferDialog)
             .setTitle("Add to playlist")
             .setView(scroll)
             .setNegativeButton(android.R.string.cancel, null)
@@ -777,7 +806,7 @@ class PhoneDirectoryActivity : AppCompatActivity() {
         refreshSelections()
 
         val scroll = ScrollView(this).apply { addView(container) }
-        MaterialAlertDialogBuilder(this)
+        MaterialAlertDialogBuilder(this, R.style.ThemeOverlay_StreamingRadioPhone_BufferDialog)
             .setTitle("Filter & sort")
             .setView(scroll)
             .setNeutralButton("Reset") { _, _ ->
@@ -813,13 +842,15 @@ class PhoneDirectoryActivity : AppCompatActivity() {
                 minimumHeight = dp(48)
                 minWidth = dp(48)
                 minimumWidth = dp(48)
+                isSelected = selected
                 setPadding(dp(14), dp(8), dp(14), dp(8))
                 setTextColor(if (selected) theme.onAccent else PhoneUi.TEXT)
                 backgroundTintList = null
-                background = PhoneUi.shape(
+                background = PhoneUi.rippleSurface(
                     this@PhoneDirectoryActivity,
                     if (selected) theme.accent else PhoneUi.SURFACE,
-                    24
+                    radius = 24,
+                    darkRipple = selected
                 )
                 setOnClickListener {
                     hideKeyboard()
@@ -1183,7 +1214,7 @@ class PhoneDirectoryActivity : AppCompatActivity() {
 
         val scroll = ScrollView(this).apply { addView(container) }
         var probeJob: Job? = null
-        val dialog = MaterialAlertDialogBuilder(this)
+        val dialog = MaterialAlertDialogBuilder(this, R.style.ThemeOverlay_StreamingRadioPhone_BufferDialog)
             .setTitle(station.name)
             .setView(scroll)
             .setNeutralButton(if (previewing) "Stop preview" else "Preview") { _, _ ->
@@ -1474,7 +1505,7 @@ class PhoneDirectoryActivity : AppCompatActivity() {
 
         private val BADGE_PALETTE = intArrayOf(
             0xFF3E667A.toInt(),
-            0xFF9E683B.toInt(),
+            0xFF8A5830.toInt(),
             0xFF4F6F6E.toInt(),
             0xFF3E694C.toInt(),
             0xFF6B5374.toInt(),

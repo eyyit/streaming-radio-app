@@ -110,6 +110,8 @@ internal class PhoneCastIntroTip(
             minWidth = tipPixels(64)
             isFocusable = true
             isClickable = true
+            background = PhoneUi.rippleSurface(activity, tipTheme.accent, radius = 12, darkRipple = true)
+            PhoneUi.exposeButtonRole(this)
             contentDescription = "Dismiss Cast introduction"
             setPadding(tipPixels(12), tipPixels(8), tipPixels(12), tipPixels(8))
             setOnClickListener { this@PhoneCastIntroTip.acknowledge() }

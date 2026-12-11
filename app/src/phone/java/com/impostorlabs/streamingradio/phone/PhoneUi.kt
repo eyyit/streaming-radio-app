@@ -2,10 +2,15 @@ package com.impostorlabs.streamingradio.phone
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.graphics.drawable.StateListDrawable
 import android.view.Gravity
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.ImageButton
 import android.widget.LinearLayout
@@ -20,7 +25,12 @@ internal object PhoneUi {
     private val phoneFieldColor = 0xff15191e.toInt()
     private val phoneTextColor = 0xfff4f5f7.toInt()
     private val phoneMutedTextColor = 0xffbdc6d0.toInt()
+    private val phoneBorderColor = 0xff778390.toInt()
     private val phoneWarningColor = 0xffff8b8b.toInt()
+    private val phoneDangerSurfaceColor = 0xffd93848.toInt()
+    private val phoneRippleLightColor = 0x33ffffff
+    private val phoneRippleDarkColor = 0x3307151d
+    const val MAX_CONTENT_WIDTH_DP = 640
 
     val CANVAS = phoneCanvasColor
     val SURFACE = phoneSurfaceColor
@@ -28,7 +38,9 @@ internal object PhoneUi {
     val FIELD = phoneFieldColor
     val TEXT = phoneTextColor
     val MUTED = phoneMutedTextColor
+    val BORDER = phoneBorderColor
     val WARNING = phoneWarningColor
+    val DANGER = phoneDangerSurfaceColor
 
     private fun phoneDensityPixels(c: Context, value: Int): Int {
         val phoneDensity = c.resources.displayMetrics.density
@@ -40,6 +52,101 @@ internal object PhoneUi {
     fun shape(c: Context, color: Int, radius: Int = 12) = GradientDrawable().apply {
         setColor(color)
         cornerRadius = phoneDensityPixels(c, radius).toFloat()
+    }
+
+    fun rippleSurface(
+        c: Context,
+        color: Int,
+        radius: Int = 12,
+        strokeColor: Int? = null,
+        strokeWidthDp: Int = 1,
+        darkRipple: Boolean = false
+    ): Drawable {
+        val radiusPx = phoneDensityPixels(c, radius).toFloat()
+        val normal = GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = radiusPx
+            if (strokeColor != null) setStroke(phoneDensityPixels(c, strokeWidthDp), strokeColor)
+        }
+        val focused = GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = radiusPx
+            setStroke(phoneDensityPixels(c, 2), phoneTextColor)
+        }
+        val disabled = GradientDrawable().apply {
+            setColor(color)
+            alpha = 110
+            cornerRadius = radiusPx
+            if (strokeColor != null) setStroke(phoneDensityPixels(c, strokeWidthDp), strokeColor)
+        }
+        val states = StateListDrawable().apply {
+            addState(intArrayOf(-android.R.attr.state_enabled), disabled)
+            addState(intArrayOf(android.R.attr.state_focused), focused)
+            addState(intArrayOf(), normal)
+        }
+        val mask = GradientDrawable().apply {
+            setColor(Color.WHITE)
+            cornerRadius = radiusPx
+        }
+        val rippleColor = if (darkRipple) phoneRippleDarkColor else phoneRippleLightColor
+        return RippleDrawable(ColorStateList.valueOf(rippleColor), states, mask)
+    }
+
+    fun iconRipple(c: Context, radius: Int = 24): Drawable {
+        val radiusPx = phoneDensityPixels(c, radius).toFloat()
+        val focused = GradientDrawable().apply {
+            setColor(Color.TRANSPARENT)
+            cornerRadius = radiusPx
+            setStroke(phoneDensityPixels(c, 2), phoneTextColor)
+        }
+        val states = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), focused)
+            addState(intArrayOf(), GradientDrawable().apply { setColor(Color.TRANSPARENT) })
+        }
+        val mask = GradientDrawable().apply {
+            setColor(Color.WHITE)
+            cornerRadius = radiusPx
+        }
+        return RippleDrawable(ColorStateList.valueOf(phoneRippleLightColor), states, mask)
+    }
+
+    fun fieldBackground(c: Context, accentColor: Int = AppearanceTheme.current(c).accent, radius: Int = 12): Drawable {
+        val radiusPx = phoneDensityPixels(c, radius).toFloat()
+        val focused = GradientDrawable().apply {
+            setColor(phoneFieldColor)
+            cornerRadius = radiusPx
+            setStroke(phoneDensityPixels(c, 2), accentColor)
+        }
+        val normal = GradientDrawable().apply {
+            setColor(phoneFieldColor)
+            cornerRadius = radiusPx
+            setStroke(phoneDensityPixels(c, 1), phoneBorderColor)
+        }
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), focused)
+            addState(intArrayOf(), normal)
+        }
+    }
+
+    fun exposeButtonRole(view: View) {
+        view.accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.className = Button::class.java.name
+            }
+        }
+    }
+
+    fun applyTabularNumbers(view: TextView) {
+        view.fontFeatureSettings = "tnum"
+    }
+
+    fun centeredContentParams(c: Context): LinearLayout.LayoutParams {
+        val screenWidthDp = c.resources.configuration.screenWidthDp
+        val width = if (screenWidthDp > MAX_CONTENT_WIDTH_DP) dp(c, MAX_CONTENT_WIDTH_DP) else LinearLayout.LayoutParams.MATCH_PARENT
+        return LinearLayout.LayoutParams(width, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
     }
 
     fun column(c: Context) = LinearLayout(c).apply {
@@ -87,10 +194,22 @@ internal object PhoneUi {
         minimumHeight = controlHeight
 
         val phoneTheme = AppearanceTheme.current(c)
-        setTextColor(if (primary) phoneTheme.onAccent else phoneTextColor)
+        val enabledText = if (primary) phoneTheme.onAccent else phoneTextColor
+        val disabledText = (enabledText and 0x00ffffff) or 0x73000000
+        setTextColor(
+            ColorStateList(
+                arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+                intArrayOf(disabledText, enabledText)
+            )
+        )
         includeFontPadding = false
         backgroundTintList = null
-        background = shape(c, if (primary) phoneTheme.accent else phoneControlColor)
+        background = rippleSurface(
+            c,
+            if (primary) phoneTheme.accent else phoneControlColor,
+            radius = 12,
+            darkRipple = primary
+        )
 
         val horizontalInset = phoneDensityPixels(c, 12)
         val verticalInset = phoneDensityPixels(c, 8)
@@ -108,7 +227,7 @@ internal object PhoneUi {
         layoutParams = LinearLayout.LayoutParams(targetEdge, targetEdge)
         setImageResource(drawable)
         imageTintList = ColorStateList.valueOf(phoneTextColor)
-        background = null
+        background = iconRipple(c, radius = size / 2)
         contentDescription = name
 
         val glyphInset = phoneDensityPixels(c, 12)

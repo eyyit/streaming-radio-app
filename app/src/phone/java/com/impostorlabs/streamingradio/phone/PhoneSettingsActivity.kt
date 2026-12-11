@@ -53,7 +53,7 @@ class PhoneSettingsActivity : AppCompatActivity() {
         }
         val scroll = ScrollView(this).apply {
             isFillViewport = false
-            addView(content)
+            addView(content, PhoneUi.centeredContentParams(this@PhoneSettingsActivity))
         }
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         buildContent(content)
@@ -77,35 +77,84 @@ class PhoneSettingsActivity : AppCompatActivity() {
         ViewCompat.requestApplyInsets(root)
     }
 
+    private var settingsContent: LinearLayout? = null
+    private var artworkSummaryView: TextView? = null
+    private var themeSummaryView: TextView? = null
+    private var themeSwatchView: View? = null
+    private var bufferSummaryView: TextView? = null
+    private var playlistsSummaryView: TextView? = null
+    private var doneButton: Button? = null
+    private var mostListenedSwitch: Switch? = null
+
+    override fun onResume() {
+        super.onResume()
+        refreshPreferenceSummaries()
+    }
+
+    private fun refreshPreferenceSummaries() {
+        artworkSummaryView?.text = if (prefs.onlineArtworkEnabled) "On" else "Local only"
+        val currentTheme = AppearanceTheme.current(this)
+        themeSummaryView?.text = currentTheme.name
+        themeSwatchView?.background = PhoneUi.shape(this, currentTheme.accent, 999)
+        val tier = StreamBufferTier.TIERS[prefs.bufferTierIndex.coerceIn(StreamBufferTier.TIERS.indices)]
+        bufferSummaryView?.text = tier.title
+        val count = com.impostorlabs.streamingradio.data.StationCatalog.get(this).playlists().size
+        playlistsSummaryView?.text = if (count == 0) {
+            getString(R.string.phone_settings_playlists_empty)
+        } else {
+            resources.getQuantityString(R.plurals.phone_settings_playlists_count, count, count)
+        }
+        doneButton?.let { btn ->
+            btn.setTextColor(currentTheme.onAccent)
+            btn.background = PhoneUi.rippleSurface(this, currentTheme.accent, radius = 12, darkRipple = true)
+        }
+        mostListenedSwitch?.let { sw ->
+            sw.thumbTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(currentTheme.accent, PhoneUi.MUTED)
+            )
+            sw.trackTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf((currentTheme.accent and 0x00ffffff) or 0x66000000, PhoneUi.CONTROL)
+            )
+        }
+    }
+
     private fun buildContent(content: LinearLayout) {
+        settingsContent = content
         val header = PhoneUi.row(this)
         val title = PhoneUi.heading(this, getString(R.string.phone_settings_title))
         header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
         val done = PhoneUi.button(this, getString(R.string.phone_settings_done), primary = true) {
             finish()
         }.apply {
+            minWidth = dp(72)
+            minimumWidth = dp(72)
             minHeight = dp(48)
             minimumHeight = dp(48)
-            layoutParams = LinearLayout.LayoutParams(dp(72), dp(48))
-            textSize = 14f
+            layoutParams = LinearLayout.LayoutParams(-2, -2)
+            textSize = 16f
             setTextColor(AppearanceTheme.current(this@PhoneSettingsActivity).onAccent)
             setTypeface(typeface, Typeface.BOLD)
         }
+        doneButton = done
         header.addView(done)
         content.addView(header)
 
         content.addView(PhoneUi.gap(this, 16))
-        addPreferenceRow(content, R.string.phone_settings_artwork) {
+        artworkSummaryView = addPreferenceRowWithValue(content, R.string.phone_settings_artwork) {
             showArtworkChoices()
         }
         content.addView(PhoneUi.divider(this))
+        addThemeRow(content)
+        content.addView(PhoneUi.divider(this))
         addMostListenedToggleRow(content)
         content.addView(PhoneUi.divider(this))
-        addPreferenceRow(content, R.string.phone_settings_buffer) {
+        bufferSummaryView = addPreferenceRowWithValue(content, R.string.phone_settings_buffer) {
             showBufferChoices()
         }
         content.addView(PhoneUi.divider(this))
-        addPreferenceRow(content, R.string.phone_settings_playlists) {
+        playlistsSummaryView = addPreferenceRowWithValue(content, R.string.phone_settings_playlists) {
             startActivity(android.content.Intent(this, PhonePlaylistCatalogActivity::class.java))
         }
         content.addView(PhoneUi.divider(this))
@@ -148,6 +197,7 @@ class PhoneSettingsActivity : AppCompatActivity() {
             showTipJarDialog()
         }
         content.addView(PhoneUi.divider(this))
+        refreshPreferenceSummaries()
     }
 
     override fun onDestroy() {
@@ -174,9 +224,20 @@ class PhoneSettingsActivity : AppCompatActivity() {
         }.invokeOnCompletion { PhoneDiagnosticLog.finishExport() }
     }
 
+    private fun createChevron(): android.widget.ImageView = android.widget.ImageView(this).apply {
+        setImageResource(R.drawable.phone_ic_chevron_right)
+        imageTintList = ColorStateList.valueOf(PhoneUi.MUTED)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+            marginStart = dp(8)
+        }
+    }
+
     private fun addPreferenceRow(parent: LinearLayout, label: Int, action: () -> Unit) {
         val row = PhoneUi.row(this).apply {
-            minimumHeight = dp(48)
+            minimumHeight = dp(52)
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+            background = PhoneUi.rippleSurface(this@PhoneSettingsActivity, PhoneUi.CANVAS, 8)
             isClickable = true
             isFocusable = true
             setOnClickListener { action() }
@@ -190,8 +251,151 @@ class PhoneSettingsActivity : AppCompatActivity() {
                 }
             })
         }
-        row.addView(PhoneUi.text(this, getString(label), 16f))
+        row.addView(PhoneUi.text(this, getString(label), 16f), LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(createChevron())
         parent.addView(row)
+    }
+
+    private fun addPreferenceRowWithValue(
+        parent: LinearLayout,
+        label: Int,
+        action: () -> Unit
+    ): TextView {
+        val row = PhoneUi.row(this).apply {
+            minimumHeight = dp(56)
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+            background = PhoneUi.rippleSurface(this@PhoneSettingsActivity, PhoneUi.CANVAS, 8)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { action() }
+            ViewCompat.setAccessibilityDelegate(this, object : AccessibilityDelegateCompat() {
+                override fun onInitializeAccessibilityNodeInfo(
+                    host: View,
+                    info: AccessibilityNodeInfoCompat
+                ) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = Button::class.java.name
+                }
+            })
+        }
+        val summaryView = PhoneUi.text(this, "", 13f, muted = true)
+        val labels = PhoneUi.column(this).apply {
+            isClickable = true
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            setOnClickListener { row.performClick() }
+            addView(PhoneUi.text(this@PhoneSettingsActivity, getString(label), 16f))
+            addView(summaryView)
+        }
+        row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(createChevron())
+        parent.addView(row)
+        return summaryView
+    }
+
+    private fun addThemeRow(parent: LinearLayout) {
+        val row = PhoneUi.row(this).apply {
+            tag = "phone_settings_theme_row"
+            minimumHeight = dp(56)
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+            background = PhoneUi.rippleSurface(this@PhoneSettingsActivity, PhoneUi.CANVAS, 8)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showThemeChoices() }
+            ViewCompat.setAccessibilityDelegate(this, object : AccessibilityDelegateCompat() {
+                override fun onInitializeAccessibilityNodeInfo(
+                    host: View,
+                    info: AccessibilityNodeInfoCompat
+                ) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = Button::class.java.name
+                }
+            })
+        }
+        val summaryView = PhoneUi.text(this, "", 13f, muted = true)
+        themeSummaryView = summaryView
+        val labels = PhoneUi.column(this).apply {
+            isClickable = true
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            setOnClickListener { row.performClick() }
+            addView(PhoneUi.text(this@PhoneSettingsActivity, getString(R.string.phone_settings_theme), 16f))
+            addView(summaryView)
+        }
+        val swatch = View(this).apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply {
+                marginStart = dp(8)
+            }
+        }
+        themeSwatchView = swatch
+        row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(swatch)
+        row.addView(createChevron())
+        parent.addView(row)
+    }
+
+    private fun showThemeChoices() {
+        val presets = AppearanceTheme.presets
+        val current = AppearanceTheme.current(this)
+        val container = PhoneUi.column(this).apply {
+            setPadding(dp(20), dp(12), dp(20), dp(8))
+        }
+        val dialog = MaterialAlertDialogBuilder(this, R.style.ThemeOverlay_StreamingRadioPhone_BufferDialog)
+            .setTitle(R.string.phone_settings_theme_title)
+            .setView(ScrollView(this).apply { addView(container) })
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        presets.forEach { preset ->
+            val selected = preset.id == current.id
+            val choiceRow = PhoneUi.row(this).apply {
+                tag = "phone_theme_choice_${preset.id}"
+                minimumHeight = dp(52)
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                isClickable = true
+                isFocusable = true
+                isSelected = selected
+                background = PhoneUi.rippleSurface(
+                    this@PhoneSettingsActivity,
+                    if (selected) PhoneUi.CONTROL else PhoneUi.SURFACE,
+                    radius = 12,
+                    strokeColor = if (selected) preset.accent else null,
+                    strokeWidthDp = 2
+                )
+                setOnClickListener {
+                    AppearanceTheme.select(this@PhoneSettingsActivity, preset.id)
+                    refreshPreferenceSummaries()
+                    dialog.dismiss()
+                }
+            }
+            val dot = View(this).apply {
+                background = PhoneUi.shape(this@PhoneSettingsActivity, preset.accent, 999)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                    marginEnd = dp(14)
+                }
+            }
+            choiceRow.addView(dot)
+            choiceRow.addView(
+                PhoneUi.text(this, preset.name, 16f).apply {
+                    if (selected) setTypeface(typeface, Typeface.BOLD)
+                },
+                LinearLayout.LayoutParams(0, -2, 1f)
+            )
+            if (selected) {
+                choiceRow.addView(android.widget.ImageView(this).apply {
+                    setImageResource(R.drawable.ic_check)
+                    imageTintList = ColorStateList.valueOf(preset.accent)
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+                })
+            }
+            container.addView(
+                choiceRow,
+                LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
+            )
+        }
+        dialog.show()
     }
 
     private fun addPreferenceRowWithSummary(
@@ -204,7 +408,8 @@ class PhoneSettingsActivity : AppCompatActivity() {
         val row = PhoneUi.row(this).apply {
             tag = rowTag
             minimumHeight = dp(56)
-            setPadding(0, dp(8), 0, dp(8))
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+            background = PhoneUi.rippleSurface(this@PhoneSettingsActivity, PhoneUi.CANVAS, 8)
             isClickable = true
             isFocusable = true
             setOnClickListener { action() }
@@ -219,10 +424,15 @@ class PhoneSettingsActivity : AppCompatActivity() {
             })
         }
         val labels = PhoneUi.column(this).apply {
+            isClickable = true
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            setOnClickListener { row.performClick() }
             addView(PhoneUi.text(this@PhoneSettingsActivity, getString(label), 16f))
-            addView(PhoneUi.text(this@PhoneSettingsActivity, getString(summary), 12f, muted = true))
+            addView(PhoneUi.text(this@PhoneSettingsActivity, getString(summary), 13f, muted = true))
         }
         row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(createChevron())
         parent.addView(row)
     }
 
@@ -252,6 +462,7 @@ class PhoneSettingsActivity : AppCompatActivity() {
             .setTitle(R.string.phone_settings_artwork)
             .setSingleChoiceItems(adapter, selected) { dialog, which ->
                 prefs.onlineArtworkEnabled = which == 0
+                refreshPreferenceSummaries()
                 dialog.dismiss()
             }
             .setNegativeButton(android.R.string.cancel, null)
@@ -261,15 +472,20 @@ class PhoneSettingsActivity : AppCompatActivity() {
     private fun addMostListenedToggleRow(parent: LinearLayout) {
         val row = PhoneUi.row(this).apply {
             minimumHeight = dp(56)
-            setPadding(0, dp(8), 0, dp(8))
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+            background = PhoneUi.rippleSurface(this@PhoneSettingsActivity, PhoneUi.CANVAS, 8)
+            isClickable = true
+            isFocusable = true
         }
         val labels = PhoneUi.column(this).apply {
             addView(PhoneUi.text(this@PhoneSettingsActivity, getString(R.string.phone_settings_enable_most_listened), 16f))
-            addView(PhoneUi.text(this@PhoneSettingsActivity, getString(R.string.phone_settings_enable_most_listened_summary), 12f, muted = true))
+            addView(PhoneUi.text(this@PhoneSettingsActivity, getString(R.string.phone_settings_enable_most_listened_summary), 13f, muted = true))
         }
         row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
         val accent = AppearanceTheme.current(this).accent
         val toggle = Switch(this).apply {
+            minHeight = dp(48)
+            minimumHeight = dp(48)
             contentDescription = getString(R.string.phone_settings_enable_most_listened)
             thumbTintList = ColorStateList(
                 arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
@@ -285,6 +501,8 @@ class PhoneSettingsActivity : AppCompatActivity() {
                 prefs.mostListenedModeEnabled = enabled
             }
         }
+        mostListenedSwitch = toggle
+        row.setOnClickListener { toggle.toggle() }
         row.addView(toggle)
         parent.addView(row)
     }
@@ -323,6 +541,7 @@ class PhoneSettingsActivity : AppCompatActivity() {
             .setTitle(R.string.phone_settings_buffer)
             .setSingleChoiceItems(adapter, selected) { dialog, which ->
                 prefs.bufferTierIndex = which
+                refreshPreferenceSummaries()
                 dialog.dismiss()
             }
             .setNegativeButton(android.R.string.cancel, null)
@@ -374,7 +593,7 @@ class PhoneSettingsActivity : AppCompatActivity() {
             val row = PhoneUi.row(this).apply {
                 tag = "tip_jar_tier_${tier.productId}"
                 minimumHeight = dp(52)
-                background = PhoneUi.shape(this@PhoneSettingsActivity, PhoneUi.CONTROL, radius = 12)
+                background = PhoneUi.rippleSurface(this@PhoneSettingsActivity, PhoneUi.CONTROL, radius = 12)
                 setPadding(dp(16), dp(10), dp(16), dp(10))
                 isClickable = true
                 isFocusable = true
@@ -426,13 +645,15 @@ class PhoneSettingsActivity : AppCompatActivity() {
 
         val status = PhoneUi.text(this, getString(R.string.phone_tip_jar_loading), 12f, muted = true).apply {
             tag = "tip_jar_status"
+            ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
         }
         container.addView(PhoneUi.gap(this, 4))
         container.addView(status)
 
+        val dialogScroll = ScrollView(this).apply { addView(container) }
         val dialog = MaterialAlertDialogBuilder(this, R.style.ThemeOverlay_StreamingRadioPhone_BufferDialog)
             .setTitle(R.string.phone_settings_tip_jar)
-            .setView(container)
+            .setView(dialogScroll)
             .setNegativeButton(android.R.string.cancel, null)
             .create()
 

@@ -270,10 +270,17 @@ internal class PhoneStationAdapter(
         val wrapper = PhoneUi.column(c).apply {
             if (compact) layoutParams = RecyclerView.LayoutParams(-1, -2)
         }
-        val row = PhoneUi.row(c).apply { minimumHeight = PhoneUi.dp(c, if (compact) 48 else 56) }
+        val row = PhoneUi.row(c).apply {
+            minimumHeight = PhoneUi.dp(c, if (compact) 48 else 56)
+            background = PhoneUi.rippleSurface(c, PhoneUi.CANVAS, 8)
+        }
         val selected = View(c)
         row.addView(selected, LinearLayout.LayoutParams(PhoneUi.dp(c, 3), PhoneUi.dp(c, 48)))
-        val art = FrameLayout(c).apply { background = PhoneUi.shape(c, PhoneUi.SURFACE, 8); clipToOutline = true }
+        val art = FrameLayout(c).apply {
+            background = PhoneUi.shape(c, PhoneUi.SURFACE, 8)
+            clipToOutline = true
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
         val initials = PhoneUi.text(c, size = 18f).apply { gravity = Gravity.CENTER }
         val logo = ImageView(c).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
         art.addView(initials, FrameLayout.LayoutParams(-1, -1)); art.addView(logo, FrameLayout.LayoutParams(-1, -1))

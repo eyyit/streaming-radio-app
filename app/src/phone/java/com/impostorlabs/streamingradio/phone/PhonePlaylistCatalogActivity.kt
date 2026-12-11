@@ -86,7 +86,9 @@ class PhonePlaylistCatalogActivity : AppCompatActivity() {
         val catalogContent = PhoneUi.column(this).apply {
             setPadding(catalogDp(20), catalogDp(12), catalogDp(20), catalogDp(16))
         }
-        val catalogScroll = ScrollView(this).apply { addView(catalogContent) }
+        val catalogScroll = ScrollView(this).apply {
+            addView(catalogContent, PhoneUi.centeredContentParams(this@PhonePlaylistCatalogActivity))
+        }
         catalogRoot.addView(catalogScroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
         val catalogHeader = PhoneUi.row(this)
@@ -191,6 +193,8 @@ class PhonePlaylistCatalogActivity : AppCompatActivity() {
         val playlistSummary = PhoneUi.column(this).apply {
             isFocusable = true
             isClickable = true
+            background = PhoneUi.rippleSurface(this@PhonePlaylistCatalogActivity, PhoneUi.CANVAS, 8)
+            PhoneUi.exposeButtonRole(this)
             setOnClickListener {
                 startActivity(
                     Intent(this@PhonePlaylistCatalogActivity, PhonePlaylistActivity::class.java)
@@ -250,10 +254,10 @@ class PhonePlaylistCatalogActivity : AppCompatActivity() {
                     this,
                     R.drawable.phone_ic_artwork_refresh,
                     "Refresh ${source.name}",
-                    size = 44
+                    size = 48
                 ).apply {
                     tag = "phone_playlist_refresh_${source.id}"
-                    setPadding(catalogDp(11), catalogDp(11), catalogDp(11), catalogDp(11))
+                    setPadding(catalogDp(12), catalogDp(12), catalogDp(12), catalogDp(12))
                     setOnClickListener { catalogRefreshModel.refresh(catalogStore, source) }
                 }
                 catalogRefreshSlot.addView(
@@ -263,7 +267,7 @@ class PhonePlaylistCatalogActivity : AppCompatActivity() {
             }
             catalogRow.addView(
                 catalogRefreshSlot,
-                LinearLayout.LayoutParams(catalogDp(44), catalogDp(44)).apply {
+                LinearLayout.LayoutParams(catalogDp(48), catalogDp(48)).apply {
                     marginStart = catalogDp(12)
                 }
             )
@@ -280,11 +284,11 @@ class PhonePlaylistCatalogActivity : AppCompatActivity() {
             this,
             R.drawable.phone_ic_delete,
             "Remove ${source.name}",
-            size = 44
+            size = 48
         ).apply {
             tag = "phone_playlist_remove_${source.id}"
             imageTintList = ColorStateList.valueOf(PhoneUi.WARNING)
-            setPadding(catalogDp(11), catalogDp(11), catalogDp(11), catalogDp(11))
+            setPadding(catalogDp(12), catalogDp(12), catalogDp(12), catalogDp(12))
             setOnClickListener { confirmCatalogRemoval(source) }
         }
         catalogRemovalSlot.addView(
@@ -293,7 +297,7 @@ class PhonePlaylistCatalogActivity : AppCompatActivity() {
         )
         catalogRow.addView(
             catalogRemovalSlot,
-            LinearLayout.LayoutParams(catalogDp(44), catalogDp(44)).apply {
+            LinearLayout.LayoutParams(catalogDp(48), catalogDp(48)).apply {
                 marginStart = catalogDp(if (source.isLocal) 12 else 8)
             }
         )
@@ -302,7 +306,7 @@ class PhonePlaylistCatalogActivity : AppCompatActivity() {
     }
 
     private fun confirmCatalogRemoval(source: PlaylistSource) {
-        MaterialAlertDialogBuilder(this)
+        val dialog = MaterialAlertDialogBuilder(this, R.style.ThemeOverlay_StreamingRadioPhone_BufferDialog)
             .setTitle("Remove playlist?")
             .setMessage("Remove \"${source.name}\"? Stations only in this playlist will be removed from your library.")
             .setNegativeButton(android.R.string.cancel, null)
@@ -311,7 +315,9 @@ class PhonePlaylistCatalogActivity : AppCompatActivity() {
                 catalogStore.removePlaylist(source.id)
                 refreshCatalogScreen()
             }
-            .show()
+            .create()
+        dialog.show()
+        dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE)?.setTextColor(PhoneUi.WARNING)
     }
 
     private fun catalogDp(value: Int) = PhoneUi.dp(this, value)

@@ -61,11 +61,12 @@ internal class PhonePlayerGestureGuide(
     }
 
     private fun LinearLayout.instruction(symbol: String, message: String) {
+        val guideAccent = AppearanceTheme.current(context).accent
         val instructionRow = PhoneUi.row(context).apply {
             addView(
                 PhoneUi.text(context, symbol, 16f).apply {
                     gravity = Gravity.CENTER
-                    setTextColor(0xff7adaff.toInt())
+                    setTextColor(guideAccent)
                     background = PhoneUi.shape(context, PhoneUi.CONTROL, 8)
                     setPadding(dp(4), dp(5), dp(4), dp(5))
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -140,11 +141,12 @@ internal class PhonePlayerGestureGuide(
             canvas.translate(guideArtworkBounds.centerX(), guideArtworkBounds.centerY())
             canvas.scale(guideDiagramScale, guideDiagramScale)
 
-            guidePaint.color = 0xff101d2d.toInt()
+            val guideAccent = AppearanceTheme.current(context).accent
+            guidePaint.color = PhoneUi.SURFACE
             canvas.drawRoundRect(-87f, -93f, 87f, 93f, 23f, 23f, guidePaint)
 
-            drawArrow(canvas, -1f, 0f, 0xff7adaff.toInt())
-            drawArrow(canvas, 1f, 0f, 0xff7adaff.toInt())
+            drawArrow(canvas, -1f, 0f, guideAccent)
+            drawArrow(canvas, 1f, 0f, guideAccent)
             drawArrow(canvas, 0f, -1f, PhoneUi.TEXT)
             drawArrow(canvas, 0f, 1f, PhoneUi.TEXT)
 
@@ -153,7 +155,7 @@ internal class PhonePlayerGestureGuide(
             canvas.drawCircle(0f, 0f, 8f, guidePaint)
             guidePaint.style = Paint.Style.FILL
             guidePaint.textAlign = Paint.Align.CENTER
-            guidePaint.textSize = 12f
+            guidePaint.textSize = (12f * resources.configuration.fontScale).coerceIn(12f, 18f)
             canvas.drawText("Start on the cover art", 0f, 78f, guidePaint)
         } finally {
             canvas.restoreToCount(guideCanvasCheckpoint)
@@ -186,7 +188,7 @@ internal class PhonePlayerGestureGuide(
 
         guidePaint.style = Paint.Style.STROKE
         guidePaint.strokeWidth = dp(2).toFloat()
-        guidePaint.color = 0xff7adaff.toInt()
+        guidePaint.color = AppearanceTheme.current(context).accent
         canvas.drawRoundRect(
             guideArtworkBounds,
             guideCornerRadius,

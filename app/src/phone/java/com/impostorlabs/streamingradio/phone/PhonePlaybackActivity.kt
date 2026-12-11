@@ -71,6 +71,7 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
     protected var controller: MediaController? = null
         private set
     protected open val showMiniPlayer = true
+    protected open val hideDockWhenKeyboardOpen = false
     protected var splitTransportHost: LinearLayout? = null
     protected abstract fun buildBody(): View
     protected open fun renderContent() {}
@@ -156,6 +157,7 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
             setPadding(dp(12), 0, dp(12), 0)
             background = PhoneUi.shape(context, PhoneUi.SURFACE, 12)
             visibility = View.INVISIBLE
+            ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
         }
         val screen = object : FrameLayout(this) {
             private val dockBounds = android.graphics.Rect()
@@ -178,6 +180,10 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            if (hideDockWhenKeyboardOpen) {
+                val imeVisible = ime.bottom > bars.bottom
+                dock.visibility = if (imeVisible) View.GONE else View.VISIBLE
+            }
             v.setPadding(dp(16) + bars.left, bars.top, dp(16) + bars.right, dp(8) + maxOf(bars.bottom, ime.bottom))
             insets
         }
@@ -252,7 +258,8 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
         mini?.let { row ->
             row.animate().cancel()
             if (moving) row.alpha = 0f
-            else row.animate().alpha(1f).setDuration(100).start()
+            else if (android.animation.ValueAnimator.areAnimatorsEnabled()) row.animate().alpha(1f).setDuration(100).start()
+            else row.alpha = 1f
         }
     }
 
@@ -729,7 +736,9 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
         val row = PhoneUi.row(this)
         val restore = PhoneUi.row(this).apply {
             minimumHeight = dp(48); isClickable = true; isFocusable = true
+            background = PhoneUi.rippleSurface(this@PhonePlaybackActivity, PhoneUi.CANVAS, 12)
             contentDescription = if (expanded) "Restore station library" else "Expand player"
+            PhoneUi.exposeButtonRole(this)
             fun navigate() {
                 if (restoreLibrary != null) restoreLibrary() else openExpandedPlayer()
             }
@@ -740,7 +749,9 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO; isFocusable = false
                 setOnClickListener { navigate() }
             })
-            addView(PhoneUi.text(this@PhonePlaybackActivity, if (expanded) "Library" else "Player"))
+            addView(PhoneUi.text(this@PhonePlaybackActivity, if (expanded) "Library" else "Player").apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            })
         }
         val artworkActions = if (split) {
             row.addView(PhoneUi.text(this, "Streaming Radio", 20f).apply {
@@ -751,10 +762,11 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
             row.addView(buildSecondaryActions(compact = true))
             PhoneUi.row(this).apply {
                 gravity = Gravity.END or Gravity.CENTER_VERTICAL
-                row.addView(this, LinearLayout.LayoutParams(0, dp(48), 1f))
+                minimumHeight = dp(48)
+                row.addView(this, LinearLayout.LayoutParams(0, -2, 1f))
             }
         } else {
-            row.addView(restore, LinearLayout.LayoutParams(0, dp(48), 1f))
+            row.addView(restore, LinearLayout.LayoutParams(0, -2, 1f))
             headerRestoreView = restore
             val brand = PhoneUi.text(this, getString(R.string.app_name), 20f).apply {
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -950,6 +962,8 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
         val row = PhoneUi.row(this).apply {
             tag = "phone_mini_player"; minimumHeight = dp(88)
             setPadding(0, dp(8), 0, dp(8)); isClickable = true; isFocusable = true
+            background = PhoneUi.rippleSurface(this@PhonePlaybackActivity, PhoneUi.CANVAS, 12)
+            PhoneUi.exposeButtonRole(this)
             contentDescription = "Expand player"
             setOnClickListener { openExpandedPlayer() }
         }
@@ -1130,8 +1144,8 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
 
     private fun renderTransport(playback: MediaController?, station: RadioStation?) {
         val theme = AppearanceTheme.current(this)
-        play.background = PhoneUi.shape(this, theme.accent, 80)
-        play.imageTintList = ColorStateList.valueOf(PhoneUi.TEXT)
+        play.background = PhoneUi.rippleSurface(this, theme.accent, 80, darkRipple = true)
+        play.imageTintList = ColorStateList.valueOf(theme.onAccent)
         val playing = if (castController.isCasting()) {
             castController.isRemotePlaying()
         } else {

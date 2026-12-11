@@ -1194,7 +1194,7 @@ object BitmapArtworkLoader {
         target.clearAnimation()
         target.alpha = 1f
         CrossfadeArtworkDrawable.transition(target, image, TRANSITION_DURATION_MS)
-        if (slideDirection != 0) {
+        if (slideDirection != 0 && android.animation.ValueAnimator.areAnimatorsEnabled()) {
             val offset = maxOf(
                 target.width * 0.08f,
                 target.resources.displayMetrics.density * 24f

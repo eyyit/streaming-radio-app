@@ -197,7 +197,7 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
 
         val collectionSelector = PhoneUi.row(this@PhoneLibraryActivity).apply {
             minimumHeight = dp(48)
-            background = PhoneUi.shape(context, PhoneUi.CONTROL)
+            background = PhoneUi.rippleSurface(context, PhoneUi.CONTROL, 12)
             setPadding(dp(12), 0, dp(8), 0)
             isClickable = true
             isFocusable = true
@@ -282,6 +282,8 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
         libraryStationList = RecyclerView(this@PhoneLibraryActivity).apply {
             layoutManager = LinearLayoutManager(context)
             (itemAnimator as? androidx.recyclerview.widget.SimpleItemAnimator)?.supportsChangeAnimations = false
+            clipToPadding = false
+            setPadding(0, 0, 0, playbackStatusHeight() + dp(8))
             visibility = View.VISIBLE
         }
         libraryStationAdapter = PhoneStationAdapter(
@@ -505,7 +507,12 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
         )
         helpWalkthroughOverlay = overlay
         helpWalkthroughBack.isEnabled = true
+        host.getChildAt(0)?.let { behind ->
+            behind.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            (behind as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        }
         host.addView(overlay, ViewGroup.LayoutParams(-1, -1))
+        overlay.requestFocus()
         overlay.startEntranceAnimation()
     }
 
@@ -514,14 +521,21 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
         val overlay = helpWalkthroughOverlay ?: return
         helpWalkthroughOverlay = null
         helpWalkthroughBack.isEnabled = false
-        (overlay.parent as? ViewGroup)?.removeView(overlay)
+        val host = overlay.parent as? ViewGroup
+        host?.removeView(overlay)
+        host?.getChildAt(0)?.let { behind ->
+            behind.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            (behind as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        }
         if (persist) PhoneHelpWalkthrough.markCompleted(this)
     }
 
     private fun buildPortraitSummary(): View {
         val librarySummary = PhoneUi.row(this@PhoneLibraryActivity).apply {
             minimumHeight = dp(120)
+            isClickable = true
             isFocusable = true
+            background = PhoneUi.rippleSurface(context, PhoneUi.CANVAS, 12)
             setOnClickListener { openLibrarySummary() }
         }
         libraryArtwork = PhoneCarouselArtwork(this@PhoneLibraryActivity).apply {
@@ -619,7 +633,10 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
         }
         libraryTrackArtist = label(16f)
         libraryStationTitle = label(14f, muted = true)
-        val qualityLabel = label(12f, muted = true).also { libraryQualityLabel = it }
+        val qualityLabel = label(12f, muted = true).also {
+            PhoneUi.applyTabularNumbers(it)
+            libraryQualityLabel = it
+        }
         val playerLabels = listOf(
             libraryTrackTitle,
             libraryTrackArtist,
@@ -777,17 +794,18 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
                 val verticalInset = dp(if (libraryUsesSplit) 4 else 8)
                 backgroundTintList = null
                 background = android.graphics.drawable.InsetDrawable(
-                    PhoneUi.shape(
+                    PhoneUi.rippleSurface(
                         this@PhoneLibraryActivity,
                         if (activeTab) libraryTheme.accent else PhoneUi.CANVAS,
-                        24
+                        radius = 24,
+                        darkRipple = activeTab
                     ),
                     0,
                     verticalInset,
                     0,
                     verticalInset
                 )
-                setTextColor(PhoneUi.TEXT)
+                setTextColor(if (activeTab) libraryTheme.onAccent else PhoneUi.TEXT)
                 isSelected = activeTab
             }
         }
@@ -973,6 +991,9 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
                 minimumHeight = dp(72)
                 isClickable = true
                 isFocusable = true
+                isSelected = collectionSelected
+                background = PhoneUi.rippleSurface(this@PhoneLibraryActivity, PhoneUi.CANVAS, 8)
+                PhoneUi.exposeButtonRole(this)
                 contentDescription =
                     "${collectionLabel(parent)}, $detail${if (collectionSelected) ", selected" else ""}"
                 setOnClickListener {
@@ -1006,6 +1027,9 @@ class PhoneLibraryActivity : PhonePlaybackActivity() {
                 minimumHeight = dp(64)
                 isClickable = true
                 isFocusable = true
+                isSelected = modeSelected
+                background = PhoneUi.rippleSurface(this@PhoneLibraryActivity, PhoneUi.CANVAS, 8)
+                PhoneUi.exposeButtonRole(this)
                 contentDescription =
                     "Play mode: ${mode.label}${if (modeSelected) ", selected" else ""}"
                 setOnClickListener {

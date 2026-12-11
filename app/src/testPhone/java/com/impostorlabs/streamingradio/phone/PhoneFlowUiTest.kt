@@ -1102,6 +1102,32 @@ class PhoneFlowUiTest {
         }
     }
 
+    @Test fun uiAuditContrastRipplesAndThemeSettingsParityWork() {
+        runBlocking {
+            repo.saveLocalPlaylist("Test list", "#EXTM3U\n#EXTINF:-1,Harbor FM\nhttps://radio.example/h\n")
+        }
+        val theme = com.impostorlabs.streamingradio.data.AppearanceTheme.current(context)
+        withActivity(PhoneLibraryActivity::class.java) { _, root ->
+            val activeTab = descendants(root).filterIsInstance<Button>().single { it.text == "All stations" }
+            assertEquals("Active browse tab must use theme.onAccent for WCAG contrast", theme.onAccent, activeTab.currentTextColor)
+            val playBtn = descendants(root).filterIsInstance<android.widget.ImageButton>().single { it.contentDescription == "Play" }
+            assertEquals("Play/Pause icon must use theme.onAccent for WCAG contrast", theme.onAccent, playBtn.imageTintList?.defaultColor)
+            assertTrue("Play/Pause button must expose RippleDrawable feedback", playBtn.background is android.graphics.drawable.RippleDrawable)
+        }
+        withActivity(PhoneSettingsActivity::class.java) { _, root ->
+            val themeRow = root.findViewWithTag<View>("phone_settings_theme_row")
+            assertNotNull("Phone Settings must expose Theme parity row", themeRow)
+            assertTrue(themeRow.performClick())
+            val dialog = ShadowDialog.getLatestDialog()
+            assertNotNull(dialog)
+            val greenChoice = dialog.findViewById<View>(android.R.id.content).findViewWithTag<View>("phone_theme_choice_green")
+            assertNotNull(greenChoice)
+            assertTrue(greenChoice.performClick())
+            assertEquals("green", com.impostorlabs.streamingradio.data.AppearanceTheme.current(context).id)
+            com.impostorlabs.streamingradio.data.AppearanceTheme.select(context, com.impostorlabs.streamingradio.data.AppearanceTheme.DEFAULT_ID)
+        }
+    }
+
     private fun measureCompact(root: View) {
         val density = context.resources.displayMetrics.density
         root.measure(View.MeasureSpec.makeMeasureSpec((320*density).toInt(), View.MeasureSpec.EXACTLY),
