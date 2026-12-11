@@ -374,7 +374,7 @@ class NowPlayingMetadataTest {
             val metadata = compose(meta = recording(year = year))
             assertNull(metadata.releaseYear)
             assertEquals(
-                if (BuildConfig.IS_AUTOMOTIVE) "Catalog Artist" else "Catalog Artist · Catalog Title",
+                "Catalog Artist",
                 metadata.subtitle.toString()
             )
         }
