@@ -147,6 +147,39 @@ class PhoneTipJarTest {
         }
     }
 
+    @Test
+    fun selectTipOfferPrefersPurchaseOptionsListWithOfferTokenAndFallsBackToLegacy() {
+        val preferred = selectTipOffer(
+            offersFromList = listOf(
+                ResolvedTipOffer(formattedPrice = "$1.00", offerToken = "  "),
+                ResolvedTipOffer(formattedPrice = "$1.00", offerToken = "offer-token-custom-1")
+            ),
+            legacyOffer = ResolvedTipOffer(formattedPrice = "$1.00", offerToken = null)
+        )
+        assertEquals(
+            ResolvedTipOffer(formattedPrice = "$1.00", offerToken = "offer-token-custom-1"),
+            preferred
+        )
+
+        val fallback = selectTipOffer(
+            offersFromList = emptyList(),
+            legacyOffer = ResolvedTipOffer(formattedPrice = "$4.99", offerToken = "legacy-token")
+        )
+        assertEquals(
+            ResolvedTipOffer(formattedPrice = "$4.99", offerToken = "legacy-token"),
+            fallback
+        )
+
+        val tokenless = selectTipOffer(
+            offersFromList = listOf(ResolvedTipOffer(formattedPrice = "$1.99", offerToken = null)),
+            legacyOffer = null
+        )
+        assertEquals(
+            ResolvedTipOffer(formattedPrice = "$1.99", offerToken = null),
+            tokenless
+        )
+    }
+
     private fun descendants(root: View): List<View> {
         val result = mutableListOf(root)
         if (root is ViewGroup) {

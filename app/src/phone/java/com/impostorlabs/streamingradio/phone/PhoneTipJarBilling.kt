@@ -57,11 +57,41 @@ internal object PhoneTipJarFactory {
         overrideGateway?.invoke(context) ?: PlayTipJarGateway(context.applicationContext)
 }
 
+internal data class ResolvedTipOffer(
+    val formattedPrice: String,
+    val offerToken: String?
+)
+
+internal fun selectTipOffer(
+    offersFromList: List<ResolvedTipOffer>,
+    legacyOffer: ResolvedTipOffer?
+): ResolvedTipOffer? {
+    val normalizedList = offersFromList.mapNotNull { offer ->
+        val price = offer.formattedPrice.trim()
+        if (price.isEmpty()) {
+            null
+        } else {
+            val token = offer.offerToken?.trim()?.takeIf { it.isNotEmpty() }
+            ResolvedTipOffer(formattedPrice = price, offerToken = token)
+        }
+    }
+    val preferred = normalizedList.firstOrNull { it.offerToken != null }
+        ?: normalizedList.firstOrNull()
+    if (preferred != null) return preferred
+    val legacy = legacyOffer ?: return null
+    val legacyPrice = legacy.formattedPrice.trim()
+    if (legacyPrice.isEmpty()) return null
+    return ResolvedTipOffer(
+        formattedPrice = legacyPrice,
+        offerToken = legacy.offerToken?.trim()?.takeIf { it.isNotEmpty() }
+    )
+}
+
 internal class PlayTipJarGateway(
     context: Context
 ) : TipJarGateway, PurchasesUpdatedListener {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val productDetailsByTier = mutableMapOf<TipJarTier, ProductDetails>()
+    private val productDetailsByTier = mutableMapOf<TipJarTier, Pair<ProductDetails, String?>>()
     private var pendingOutcome: ((TipJarPurchaseOutcome) -> Unit)? = null
     private var closed = false
 
@@ -125,9 +155,23 @@ internal class PlayTipJarGateway(
             for (details in detailsList) {
                 val tier = TipJarTier.entries.firstOrNull { it.productId == details.productId }
                     ?: continue
-                val formatted = details.oneTimePurchaseOfferDetails?.formattedPrice ?: continue
-                productDetailsByTier[tier] = details
-                prices[tier] = formatted
+                val offerList = details.oneTimePurchaseOfferDetailsList.orEmpty().map { offer ->
+                    val token: String? = offer.offerToken
+                    ResolvedTipOffer(
+                        formattedPrice = offer.formattedPrice,
+                        offerToken = token
+                    )
+                }
+                val legacyOffer = details.oneTimePurchaseOfferDetails?.let { offer ->
+                    val token: String? = offer.offerToken
+                    ResolvedTipOffer(
+                        formattedPrice = offer.formattedPrice,
+                        offerToken = token
+                    )
+                }
+                val resolved = selectTipOffer(offerList, legacyOffer) ?: continue
+                productDetailsByTier[tier] = details to resolved.offerToken
+                prices[tier] = resolved.formattedPrice
             }
             postMain {
                 if (prices.isEmpty()) {
@@ -145,15 +189,19 @@ internal class PlayTipJarGateway(
         onOutcome: (TipJarPurchaseOutcome) -> Unit
     ) {
         if (closed) return
-        val details = productDetailsByTier[tier]
-        if (details == null || !billingClient.isReady) {
+        val entry = productDetailsByTier[tier]
+        if (entry == null || !billingClient.isReady) {
             postMain { onOutcome(TipJarPurchaseOutcome.ERROR) }
             return
         }
+        val (details, offerToken) = entry
         pendingOutcome = onOutcome
-        val productParams = BillingFlowParams.ProductDetailsParams.newBuilder()
+        val productParamsBuilder = BillingFlowParams.ProductDetailsParams.newBuilder()
             .setProductDetails(details)
-            .build()
+        if (!offerToken.isNullOrBlank()) {
+            productParamsBuilder.setOfferToken(offerToken)
+        }
+        val productParams = productParamsBuilder.build()
         val flowParams = BillingFlowParams.newBuilder()
             .setProductDetailsParamsList(listOf(productParams))
             .build()
