@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "project": "Streaming Radio independent source candidate",
-  "gitHead": "7f2a3771e90b4ddce049a206a5ca4cc29932449c",
+  "gitHead": "f3327e58a08ec38a8a2ba58593be8c861dbff96c",
   "workingTree": "clean",
   "hashAlgorithm": "SHA-256",
   "selfHashExcluded": true,
@@ -1197,8 +1197,8 @@
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/NowPlayingMetadataTest.kt",
-      "size": 18832,
-      "sha256": "d9394bcbff917b1a4ba8ce6c58d4fb3b83bc258224624be6274d5a37facf0416"
+      "size": 18762,
+      "sha256": "e9bec65fd003205b4dc7a7235668b7e3978ff7b116cba3563837b99d9bba4157"
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/PackedMp3Id3ExtractorTest.kt",
