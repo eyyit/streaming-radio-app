@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "project": "Streaming Radio independent source candidate",
-  "gitHead": "485dff2c785f532f42991b47c05984b6eae8cd9d",
+  "gitHead": "93cd950e83f74aed3491f572e987631c99c12d45",
   "workingTree": "clean",
   "hashAlgorithm": "SHA-256",
   "selfHashExcluded": true,
@@ -872,8 +872,8 @@
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneTipJarBilling.kt",
-      "size": 9404,
-      "sha256": "f54c22f56fa781a2a4e616144d969a16c18e1389f5b3e0801d724d0127bcb912"
+      "size": 11321,
+      "sha256": "3023109904691887c313f37c5c0572b22768d69c8d4607b7a7dddc79099807e7"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneUi.kt",
@@ -1452,8 +1452,8 @@
     },
     {
       "path": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneTipJarTest.kt",
-      "size": 6038,
-      "sha256": "5f9465b2bdef917f51cb4a1aea12c1b470df71f2235939c0b820199a3d067718"
+      "size": 7293,
+      "sha256": "93e86f3b10d114376cbb950670ed4a2b2d3cb3a9dbc9bb68b3ae91a700af13b0"
     },
     {
       "path": "build.gradle.kts",
@@ -1538,7 +1538,7 @@
     {
       "path": "gradle.properties",
       "size": 286,
-      "sha256": "7da276575c1a00dd0dd897b4f7b908f881faeea9d354c490d5c857bbabcdc25f"
+      "sha256": "3de9bec129d73baed11f29675cc8cdd59af3ed1b21efbedefb37e3db1969f8ca"
     },
     {
       "path": "gradle/wrapper/gradle-wrapper.jar",
@@ -1577,8 +1577,8 @@
     },
     {
       "path": "SECURITY.md",
-      "size": 3924,
-      "sha256": "e6c3ba2f2bfaba8bb3fc8d126a74b9915db4fa501be852a78eb0110449c4ed71"
+      "size": 2440,
+      "sha256": "e04e5485f1c34360bde331b2ce2c8a4f5f3386bc3cd0b45a93f3ae308b137c3d"
     },
     {
       "path": "settings.gradle.kts",
