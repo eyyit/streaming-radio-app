@@ -251,17 +251,19 @@ class BluetoothSessionMetadataTest {
             val aospBt = callback.onConnect(session, legacyController("com.android.bluetooth", 1002))
             assertTrue(aospBt.isAccepted)
             assertTrue(aospBt.availablePlayerCommands.contains(Player.COMMAND_PLAY_PAUSE))
+            assertTrue(aospBt.availablePlayerCommands.contains(Player.COMMAND_SET_MEDIA_ITEM))
 
             val googleBt = callback.onConnect(session, legacyController("com.google.android.bluetooth", 1002))
             assertTrue(googleBt.isAccepted)
             assertTrue(googleBt.availablePlayerCommands.contains(Player.COMMAND_PLAY_PAUSE))
+            assertTrue(googleBt.availablePlayerCommands.contains(Player.COMMAND_SET_MEDIA_ITEM))
 
             for (untrusted in listOf(
                 legacyController("com.android.bluetooth", 22001),
                 legacyController("com.evil.spoof", 1002)
             )) {
                 val result = callback.onConnect(session, untrusted)
-                assertFalse(result.availablePlayerCommands.contains(Player.COMMAND_PLAY_PAUSE))
+                assertFalse(result.availablePlayerCommands.contains(Player.COMMAND_SET_MEDIA_ITEM))
                 if (!BuildConfig.IS_AUTOMOTIVE) {
                     assertFalse(result.isAccepted)
                 }
