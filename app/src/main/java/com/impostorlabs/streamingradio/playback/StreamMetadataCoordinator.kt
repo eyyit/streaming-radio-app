@@ -197,7 +197,7 @@ internal class StreamMetadataCoordinator(
         } else {
             baseMetadata
         }
-        val mediaId = artworkMediaId(station, artwork)
+        val mediaId = sessionMediaId(station, announcement, metadata, artwork)
         if (!force && item.mediaId == mediaId && item.mediaMetadata == metadata) return
 
         // Preserve the playing source while replacing its presentation.
@@ -650,11 +650,22 @@ internal class StreamMetadataCoordinator(
         }
     }
 
-    private fun artworkMediaId(station: RadioStation, artwork: Uri?): String {
-        if (!BuildConfig.IS_AUTOMOTIVE || artwork == null) return station.sessionItemId
+    private fun sessionMediaId(
+        station: RadioStation,
+        announcement: ProgramAnnouncement?,
+        metadata: androidx.media3.common.MediaMetadata,
+        artwork: Uri?
+    ): String {
+        val fingerprintSource = if (BuildConfig.IS_AUTOMOTIVE) {
+            artwork?.toString() ?: return station.sessionItemId
+        } else {
+            if (announcement == null && artwork == null) return station.sessionItemId
+            "${metadata.title ?: ""}\u0000${metadata.artist ?: ""}\u0000" +
+                "${metadata.albumTitle ?: ""}\u0000${artwork?.toString().orEmpty()}"
+        }
 
         val digest = MessageDigest.getInstance("SHA-256")
-            .digest(artwork.toString().toByteArray(Charsets.UTF_8))
+            .digest(fingerprintSource.toByteArray(Charsets.UTF_8))
             .joinToString("") { byte ->
                 (byte.toInt() and 0xff).toString(16).padStart(2, '0')
             }

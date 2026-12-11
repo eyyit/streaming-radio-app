@@ -12,6 +12,12 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Allow verifying Bluetooth AVRCP media controller packages on API 30+. -->
+    <queries>
+        <package android:name="com.android.bluetooth" />
+        <package android:name="com.google.android.bluetooth" />
+    </queries>
+
     <!-- app_name remains the shared label entry point for both application flavors. -->
     <application
         android:name=".StreamingRadioApp"

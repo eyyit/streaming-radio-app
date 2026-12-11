@@ -321,7 +321,7 @@ class NowPlayingMetadataTest {
         assertEquals("Catalog Artist", metadata.artist.toString())
         assertEquals(
             if (BuildConfig.IS_AUTOMOTIVE) "Catalog Artist · 1987"
-            else "Catalog Artist · 1987 · Catalog Title",
+            else "Catalog Artist",
             metadata.subtitle.toString()
         )
         assertEquals("Night Signals", metadata.albumTitle.toString())
@@ -329,7 +329,7 @@ class NowPlayingMetadataTest {
         assertEquals(1987, metadata.releaseYear)
         assertEquals(
             if (BuildConfig.IS_AUTOMOTIVE) "Harbor Radio · Evening Mix"
-            else "AAC-LC · 96 kbps · Evening Mix",
+            else "Night Signals",
             metadata.description.toString()
         )
         assertEquals(
@@ -359,7 +359,7 @@ class NowPlayingMetadataTest {
 
         assertNull(metadata.releaseYear)
         assertEquals(
-            if (BuildConfig.IS_AUTOMOTIVE) "Catalog Artist" else "Catalog Artist · Catalog Title",
+            "Catalog Artist",
             metadata.subtitle.toString()
         )
         assertEquals("Catalog Title", metadata.title.toString())
@@ -404,7 +404,7 @@ class NowPlayingMetadataTest {
         val expectedDescription = if (BuildConfig.IS_AUTOMOTIVE) {
             "Harbor Radio · Evening Mix"
         } else {
-            "Evening Mix · AAC (AAC-LC) · 96 kbps · 48 kHz · Stereo"
+            "Night Signals"
         }
 
         assertEquals(expectedDescription, metadata.description.toString())
@@ -455,7 +455,7 @@ class NowPlayingMetadataTest {
             assertEquals("Harbor Radio", metadata.artist.toString())
             assertEquals("Harbor Radio", metadata.albumTitle.toString())
             assertEquals(
-                "",
+                if (BuildConfig.IS_AUTOMOTIVE) "" else "Harbor Radio",
                 metadata.description.toString()
             )
             assertNull(metadata.releaseYear)

@@ -1691,6 +1691,9 @@ class StreamingRadioService : MediaLibraryService() {
         val isSystemUid =
             controller.uid == android.os.Process.SYSTEM_UID ||
                 controller.uid % 100_000 == android.os.Process.SYSTEM_UID
+        val isBluetoothUid =
+            controller.uid == BLUETOOTH_UID ||
+                controller.uid % 100_000 == BLUETOOTH_UID
 
         return try {
             val packages = packageManager.getPackagesForUid(controller.uid)
@@ -1702,6 +1705,13 @@ class StreamingRadioService : MediaLibraryService() {
                     controller.packageName == "android" ||
                     controller.packageName == "com.android.car" ||
                     crossUserHidden)
+            ) {
+                return true
+            }
+            if (
+                isBluetoothUid &&
+                (controller.packageName == "com.android.bluetooth" ||
+                    controller.packageName == "com.google.android.bluetooth")
             ) {
                 return true
             }
@@ -2432,6 +2442,7 @@ class StreamingRadioService : MediaLibraryService() {
         internal const val COLLECTION_PREFIX: String = "/collection"
         private const val LEGACY_CONTROLLER_PACKAGE: String =
             "android.media.session.MediaController"
+        private const val BLUETOOTH_UID: Int = 1002
 
         const val CMD_ID_STAR_TOGGLE: String =
             "com.impostorlabs.streamingradio.action.STAR_TOGGLE"

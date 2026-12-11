@@ -223,6 +223,13 @@ class SessionMetadataComposer(
     ): MediaMetadata {
         val category = normalizeText(station.category)
         val collection = normalizeText(collectionName)
+        val album = collection.ifBlank { station.title }
+        val subtitle = if (BuildConfig.IS_AUTOMOTIVE) category else station.title
+        val description = if (BuildConfig.IS_AUTOMOTIVE) {
+            joinDescription(category, collection)
+        } else {
+            album
+        }
 
         return radioStationBuilder(
             artworkUri = stationArtworkUri(station),
@@ -232,10 +239,10 @@ class SessionMetadataComposer(
             .setDisplayTitle(station.title)
             .setArtist(station.title)
             .setStation(station.title)
-            .setSubtitle(category)
-            .setAlbumTitle(collection.takeIf { it.isNotEmpty() })
+            .setSubtitle(subtitle)
+            .setAlbumTitle(if (BuildConfig.IS_AUTOMOTIVE) collection.takeIf { it.isNotEmpty() } else album)
             .setGenre(category)
-            .setDescription(joinDescription(category, collection))
+            .setDescription(description)
             .setReleaseYear(null)
             .build()
     }
@@ -292,15 +299,13 @@ class SessionMetadataComposer(
             compactAutomotiveLayout = BuildConfig.IS_AUTOMOTIVE
         )
 
+        // On Phone, keep QueueItem description (title/subtitle/description) aligned with
+        // MediaMetadata (title/artist/album) so AOSP Bluetooth AVRCP MediaPlayerWrapper
+        // passes isMetadataSynced() and immediately dispatches track updates.
+        val subtitle = if (BuildConfig.IS_AUTOMOTIVE) hostLines.subtitle else artist
         val description = when {
+            !BuildConfig.IS_AUTOMOTIVE -> album
             artworkLoading -> hostLines.description
-
-            diagnosticMode && !BuildConfig.IS_AUTOMOTIVE -> {
-                val technicalDetail = normalizeText(audioSpecs?.technicalDetail())
-                    .ifBlank { compactQuality }
-                joinDescription(collection, technicalDetail)
-            }
-
             else -> hostLines.description
         }
 
@@ -332,7 +337,7 @@ class SessionMetadataComposer(
             .setDisplayTitle(hostLines.title)
             .setArtist(artist)
             .setStation(station.title)
-            .setSubtitle(hostLines.subtitle)
+            .setSubtitle(subtitle)
             .setAlbumTitle(album)
             .setGenre(normalizeText(station.category))
             .setDescription(description)

@@ -1083,7 +1083,15 @@ class StartupResumptionServiceTest {
                 val itemCount = player.mediaItemCount
                 val configuration = player.currentMediaItem!!.localConfiguration
 
-                assertEquals(station.sessionItemId, logoMediaId)
+                if (BuildConfig.IS_AUTOMOTIVE) {
+                    assertEquals(station.sessionItemId, logoMediaId)
+                } else {
+                    assertTrue(
+                        logoMediaId.startsWith(
+                            "${station.sessionItemId}#${RadioStation.ART_FRAGMENT_KEY}="
+                        )
+                    )
+                }
                 LivePlaybackHub.dispatch(PlaybackSignal.ArtworkUpdated(trackArt))
                 coordinator.render(force = true)
 
@@ -1100,18 +1108,18 @@ class StartupResumptionServiceTest {
                 assertEquals(itemCount, player.mediaItemCount)
                 assertEquals(configuration, coverItem.localConfiguration)
 
-                if (BuildConfig.IS_AUTOMOTIVE) {
-                    assertNotEquals(logoMediaId, coverItem.mediaId)
-                    assertTrue(coverItem.mediaId.startsWith(
-                        "${station.sessionItemId}#${RadioStation.ART_FRAGMENT_KEY}="
-                    ))
-                } else {
-                    assertEquals(station.sessionItemId, coverItem.mediaId)
-                }
+                assertNotEquals(logoMediaId, coverItem.mediaId)
+                assertTrue(coverItem.mediaId.startsWith(
+                    "${station.sessionItemId}#${RadioStation.ART_FRAGMENT_KEY}="
+                ))
 
                 LivePlaybackHub.dispatch(PlaybackSignal.ArtworkUpdated(null))
                 coordinator.render(force = true)
-                assertEquals(station.sessionItemId, player.currentMediaItem!!.mediaId)
+                if (BuildConfig.IS_AUTOMOTIVE) {
+                    assertEquals(station.sessionItemId, player.currentMediaItem!!.mediaId)
+                } else {
+                    assertEquals(logoMediaId, player.currentMediaItem!!.mediaId)
+                }
                 assertNotEquals(
                     trackArt,
                     player.currentMediaItem!!.mediaMetadata.artworkUri?.toString()
