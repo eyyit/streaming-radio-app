@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "project": "Streaming Radio independent source candidate",
-  "gitHead": "88bcd4388cecd73c95eb00ba676d1f06b266cd37",
+  "gitHead": "18b51a4763c18888a2cf7a3462afe7614b200c1c",
   "workingTree": "clean",
   "hashAlgorithm": "SHA-256",
   "selfHashExcluded": true,
@@ -1122,8 +1122,8 @@
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/BluetoothSessionMetadataTest.kt",
-      "size": 10458,
-      "sha256": "d2ba18fdfa95c5c9114d9a1032bcee46b7c548e7717d77ab7dac3a29bdb81639"
+      "size": 11434,
+      "sha256": "393dc1e25c9b8d9f4ca9031519c095bf1fe7caa9f065501e12b19057c80038fd"
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/BrowsePageTest.kt",
