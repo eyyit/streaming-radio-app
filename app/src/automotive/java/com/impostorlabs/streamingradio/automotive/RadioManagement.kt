@@ -894,7 +894,10 @@ class RadioManagement(
         renderOverview()
     }
 
-    fun browseDirectory(onChanged: () -> Unit) {
+    fun browseDirectory(
+        onClose: () -> Unit = {},
+        onChanged: () -> Unit
+    ) {
         val quickFilters = listOf(
             DirectoryFilter.POPULAR,
             DirectoryFilter.JAZZ,
@@ -908,7 +911,7 @@ class RadioManagement(
         var activeQuery = ""
         var activeSearchJob: Job? = null
 
-        showScreen("Browse directory") { body, dialog ->
+        showScreen("Browse directory", onClose = onClose) { body, dialog ->
             val chipRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL

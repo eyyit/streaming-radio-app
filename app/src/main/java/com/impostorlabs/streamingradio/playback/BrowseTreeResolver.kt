@@ -18,6 +18,7 @@ import com.impostorlabs.streamingradio.playback.StreamingRadioService.Companion.
 import com.impostorlabs.streamingradio.playback.StreamingRadioService.Companion.ROUTE_CATEGORIES
 import com.impostorlabs.streamingradio.playback.StreamingRadioService.Companion.ROUTE_CATEGORY_PREFIX
 import com.impostorlabs.streamingradio.playback.StreamingRadioService.Companion.ROUTE_CURRENT
+import com.impostorlabs.streamingradio.playback.StreamingRadioService.Companion.ROUTE_DISCOVER
 import com.impostorlabs.streamingradio.playback.StreamingRadioService.Companion.ROUTE_HISTORY
 import com.impostorlabs.streamingradio.playback.StreamingRadioService.Companion.ROUTE_HOME
 import com.impostorlabs.streamingradio.playback.StreamingRadioService.Companion.ROUTE_LISTS
@@ -29,7 +30,8 @@ internal class BrowseTreeResolver(
     private val catalog: StationCatalog,
     private val settings: AppPreferences,
     private val composer: SessionMetadataComposer,
-    private val isAutomotive: Boolean
+    private val isAutomotive: Boolean,
+    private val discoverStations: () -> List<RadioStation> = { emptyList() }
 ) {
     private class CollectionDescriptor(
         val title: () -> String,
@@ -53,6 +55,10 @@ internal class BrowseTreeResolver(
         ROUTE_HISTORY to CollectionDescriptor(
             title = { "History" },
             stations = catalog::history
+        ),
+        ROUTE_DISCOVER to CollectionDescriptor(
+            title = { "Discover" },
+            stations = discoverStations
         )
     )
 
@@ -88,7 +94,9 @@ internal class BrowseTreeResolver(
 
     fun activeParent(): String {
         val selectedAddress = canonicalParent(settings.activeBrowseParent)
-        if (selectedAddress == ROUTE_CURRENT) return ROUTE_CATALOG
+        if (selectedAddress == ROUTE_CURRENT || selectedAddress == ROUTE_DISCOVER) {
+            return ROUTE_CATALOG
+        }
         return selectedAddress.takeIf { address ->
             collectionAt(address)?.available() == true
         } ?: ROUTE_CATALOG
@@ -164,7 +172,10 @@ internal class BrowseTreeResolver(
         val address = canonicalParent(mediaId)
         if (knownNode(address)) return node(address)
 
-        val station = catalog.findByMediaId(address) ?: return null
+        val channelId = RadioStation.parseChannelId(address)
+        val station = catalog.findByMediaId(address)
+            ?: discoverStations().firstOrNull { it.channelId == channelId }
+            ?: return null
         val scope = collectionScope(RadioStation.extractScopeParent(address))
         return stationItem(station, scope)
     }
@@ -215,7 +226,11 @@ internal class BrowseTreeResolver(
     }
 
     private fun childAddresses(address: String): List<String>? = when (address) {
-        ROUTE_HOME -> if (isAutomotive) AUTOMOTIVE_ROOT else PHONE_ROOT
+        ROUTE_HOME -> if (isAutomotive) {
+            if (catalog.all().isEmpty()) AUTOMOTIVE_EMPTY_ROOT else AUTOMOTIVE_ROOT
+        } else {
+            PHONE_ROOT
+        }
         ROUTE_LISTS -> {
             val base = if (isAutomotive) AUTOMOTIVE_COLLECTION_FOLDERS else COLLECTION_FOLDERS
             base + catalog.playlists().map {
@@ -338,10 +353,12 @@ internal class BrowseTreeResolver(
             ROUTE_HOME to "Streaming Radio",
             ROUTE_LISTS to "Playlists",
             ROUTE_CATEGORIES to "Categories",
+            ROUTE_DISCOVER to "Discover",
             ROUTE_RECENT_ROOT to "Recent"
         )
 
-        val AUTOMOTIVE_ROOT = listOf(ROUTE_CURRENT, ROUTE_LISTS)
+        val AUTOMOTIVE_EMPTY_ROOT = listOf(ROUTE_DISCOVER)
+        val AUTOMOTIVE_ROOT = listOf(ROUTE_CURRENT, ROUTE_LISTS, ROUTE_DISCOVER)
         val PHONE_ROOT = listOf(
             ROUTE_STARRED,
             ROUTE_CATALOG,

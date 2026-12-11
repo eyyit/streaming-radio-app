@@ -265,7 +265,7 @@ test('cold media-button integration exposes the media service and checks control
   const callbackFileSource = readRepositorySource(
     'app/src/main/java/com/impostorlabs/streamingradio/playback/StreamingRadioLibraryCallback.kt'
   );
-  assert.match(playbackSource, /\baccess\s*\([^)]*\bverifiedLegacyMediaTrust\s*\(/);
+  assert.match(playbackSource, /\baccess\s*\([^)]*\bverifiedSystemMediaTrust\s*\(/);
   assert.match(playbackSource, /\bStreamingRadioLibraryCallback\s*\(/);
   assert.match(callbackFileSource, /\boverride\s+fun\s+onPlaybackResumption\s*\(/);
   for (const callbackName of ['onMediaButtonEvent', 'onConnect', 'onCustomCommand']) {

@@ -7,6 +7,7 @@ import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
 import androidx.media3.common.util.UnstableApi
+import com.impostorlabs.streamingradio.playback.StreamingRadioService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -32,9 +33,17 @@ class AutomotiveSettingsActivity : ComponentActivity() {
             )
         )
         management = RadioManagement(this, scope, null, {}, host)
-        management.nativeSettings {
+        val finishOnUserDismiss = {
             // Teardown also dismisses hosted screens; only user dismissal finishes.
             if (!closingManagement && !isFinishing && !isDestroyed) finish()
+        }
+        if (
+            intent?.getStringExtra(StreamingRadioService.EXTRA_INITIAL_SCREEN) ==
+            StreamingRadioService.SCREEN_BROWSE_DIRECTORY
+        ) {
+            management.browseDirectory(onChanged = {}, onClose = finishOnUserDismiss)
+        } else {
+            management.nativeSettings(finishOnUserDismiss)
         }
         onBackPressedDispatcher.addCallback(this) {
             if (management.handleBack()) return@addCallback

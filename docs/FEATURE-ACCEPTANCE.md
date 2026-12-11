@@ -100,6 +100,21 @@ release. Failed or unverified checks hold the affected release.
   shows `$codec/$bitrate` on Line 3).
 - Firebase QR phone-to-car playlist transfer and ZXing Core were removed; AAOS
   adds stations via the built-in Radio Browser directory or playlist URL entry.
+- AAOS Media Center first-launch & Discover contract (approved 11 December 2026):
+  1. `Discover` (`ROUTE_DISCOVER`, backed live by `DirectoryLookupClient` / radio-browser.info
+     with 15-minute in-memory caching) is exposed as a top-level AAOS browse tab:
+     shown as the **sole root tab** (`[Discover]`) when the saved library is empty so clean
+     installs immediately present playable stations with zero empty/broken tabs, and
+     automatically expanding to `[All stations, Playlists, Discover]` once 1+ station is saved.
+  2. Playing a `Discover` station builds a scrollable `Discover` queue for Next/Previous
+     without overwriting `activeBrowseParent` to `ROUTE_DISCOVER`. Favoriting a `Discover`
+     station persists it to `StationCatalog` (`Radio Directory`) and `starredIds`.
+  3. When offline with an empty saved library, `StreamingRadioService` publishes a session-level
+     actionable `"Browse directory"` error resolution (`PlaybackException` with
+     `EXTRAS_KEY_ERROR_RESOLUTION_ACTION_*_COMPAT`) that launches `AutomotiveSettingsActivity`
+     directly in `Browse directory` mode, clearing automatically once stations load or are added.
+  4. `verifiedSystemMediaTrust` trusts verified system `MEDIA_CONTENT_CONTROL` / `SYSTEM_UID`
+     controllers for both legacy and Media3 controllers while keeping third-party apps denied.
 
 ## Shared and distribution
 

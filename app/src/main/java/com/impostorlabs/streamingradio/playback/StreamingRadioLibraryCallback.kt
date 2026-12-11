@@ -70,6 +70,14 @@ internal class StreamingRadioLibraryCallback(
         fun dispatchCustomAction(action: String, args: Bundle): SessionResult
         fun resolver(): BrowseTreeResolver
         fun stationForMediaId(mediaId: String?): RadioStation?
+        fun searchStations(query: String): List<RadioStation>
+        fun ensureDiscoverLoaded()
+        fun loadDiscoverChildren(
+            browser: MediaSession.ControllerInfo,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>>
         fun navigateStationOrder(delta: Int): Boolean
         fun handleRemoteMediaButton(event: KeyEvent): Boolean
         fun rememberArtworkPage(
@@ -205,7 +213,7 @@ internal class StreamingRadioLibraryCallback(
         if (host.isStopped || !host.controllerAccess(browser).controlPlayback) {
             return libraryError(SessionError.ERROR_PERMISSION_DENIED)
         }
-        val matches = host.catalog?.search(query).orEmpty()
+        val matches = host.searchStations(query)
         session.notifySearchResultChanged(browser, query, matches.size, params)
         return Futures.immediateFuture(LibraryResult.ofVoid())
     }
@@ -225,9 +233,14 @@ internal class StreamingRadioLibraryCallback(
             return libraryError(SessionError.ERROR_BAD_VALUE)
         }
         val tree = host.resolver()
-        val matches = host.catalog?.search(query).orEmpty()
+        val matches = host.searchStations(query)
         val items = BrowsePage.map(matches, page, pageSize) { station ->
-            tree.stationItem(station, StreamingRadioService.ROUTE_CATALOG)
+            val scope = if (host.catalog?.findById(station.channelId) != null) {
+                StreamingRadioService.ROUTE_CATALOG
+            } else {
+                StreamingRadioService.ROUTE_DISCOVER
+            }
+            tree.stationItem(station, scope)
         }
         return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(items), params))
     }
@@ -259,7 +272,12 @@ internal class StreamingRadioLibraryCallback(
         if (page < 0 || pageSize <= 0) {
             return libraryError(SessionError.ERROR_BAD_VALUE)
         }
-        val items = host.resolver().children(parentId, page, pageSize)
+        val tree = host.resolver()
+        val canonicalParent = tree.canonicalParent(parentId)
+        if (canonicalParent == StreamingRadioService.ROUTE_DISCOVER) {
+            return host.loadDiscoverChildren(browser, page, pageSize, params)
+        }
+        val items = tree.children(parentId, page, pageSize)
             ?: return libraryError(SessionError.ERROR_BAD_VALUE)
         host.rememberArtworkPage(browser, parentId, items)
         return Futures.immediateFuture(LibraryResult.ofItemList(items, params))
@@ -274,10 +292,15 @@ internal class StreamingRadioLibraryCallback(
         if (host.isStopped || !host.controllerAccess(browser).controlPlayback) {
             return libraryError(SessionError.ERROR_PERMISSION_DENIED)
         }
-        val items = host.resolver().children(parentId, 0, Int.MAX_VALUE)
+        val tree = host.resolver()
+        val canonicalParent = tree.canonicalParent(parentId)
+        val items = tree.children(parentId, 0, Int.MAX_VALUE)
             ?: return libraryError(SessionError.ERROR_BAD_VALUE)
         host.subscriptions.getOrPut(browser) { LinkedHashSet() }.add(parentId)
         session.notifyChildrenChanged(browser, parentId, items.size, params)
+        if (canonicalParent == StreamingRadioService.ROUTE_DISCOVER) {
+            host.ensureDiscoverLoaded()
+        }
         return Futures.immediateFuture(LibraryResult.ofVoid())
     }
 

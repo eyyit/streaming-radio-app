@@ -65,11 +65,13 @@ import androidx.media3.session.SessionResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
 import com.impostorlabs.streamingradio.BuildConfig
 import com.impostorlabs.streamingradio.R
 import com.impostorlabs.streamingradio.StreamingRadioApp
 import com.impostorlabs.streamingradio.data.AppPreferences
 import com.impostorlabs.streamingradio.data.CatalogLimits
+import com.impostorlabs.streamingradio.data.DirectoryLookupClient
 import com.impostorlabs.streamingradio.data.PlaybackDurationTracker
 import com.impostorlabs.streamingradio.data.QueuePlayMode
 import com.impostorlabs.streamingradio.data.RadioStation
@@ -77,10 +79,12 @@ import com.impostorlabs.streamingradio.data.StationCatalog
 import com.impostorlabs.streamingradio.data.StreamBufferTier
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.android.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
@@ -129,6 +133,18 @@ class StreamingRadioService : MediaLibraryService() {
     private var sessionStateObservationJob: Job? = null
     private var checkpointJob: Job? = null
     private var connectingGraceJob: Job? = null
+    private var discoverFetchDeferred: Deferred<List<RadioStation>>? = null
+    @Volatile
+    private var discoverEntries: List<DirectoryLookupClient.DirectoryStation> = emptyList()
+    @Volatile
+    private var discoverStations: List<RadioStation> = emptyList()
+    @Volatile
+    private var discoverLoadedAtMs: Long = 0L
+    @Volatile
+    private var discoverLoadFailed: Boolean = false
+    @VisibleForTesting
+    internal var discoverLoaderForTest: (suspend () -> DirectoryLookupClient.StationSearchOutcome)? = null
+    private var emptyLibraryErrorActive: Boolean = false
     private var pausedAtElapsedMs: Long? = null
     private var lastTransportPhase: ConnectionPhase = ConnectionPhase.IDLE
 
@@ -168,7 +184,7 @@ class StreamingRadioService : MediaLibraryService() {
             stationForMediaId = ::stationForMediaId,
             activeCollectionMembers = {
                 val tree = resolver()
-                tree.members(tree.activeParent())
+                tree.members(activeQueueParent(tree))
             },
             playerLooperProvider = { engine?.applicationLooper },
             onStationArtworkReady = {
@@ -220,6 +236,10 @@ class StreamingRadioService : MediaLibraryService() {
         startPreferenceObservation()
         startCatalogObservation()
         restartPlaylistSynchronization()
+        if (BuildConfig.IS_AUTOMOTIVE && catalog?.all().isNullOrEmpty()) {
+            ensureDiscoverLoaded()
+        }
+        syncEmptyLibraryErrorState()
         requestStationArtwork()
     }
 
@@ -256,6 +276,8 @@ class StreamingRadioService : MediaLibraryService() {
         playlistSyncJob = null
         catalogObservationJob?.cancel()
         catalogObservationJob = null
+        discoverFetchDeferred?.cancel()
+        discoverFetchDeferred = null
         cancelQueuedRefresh()
 
         preferenceListener?.let { listener ->
@@ -295,6 +317,11 @@ class StreamingRadioService : MediaLibraryService() {
         traversal.restore(emptyTraversal())
         editingNeighbors = false
         rejoiningPhoneStream = false
+        discoverEntries = emptyList()
+        discoverStations = emptyList()
+        discoverLoadedAtMs = 0L
+        discoverLoadFailed = false
+        emptyLibraryErrorActive = false
 
         LivePlaybackHub.dispatch(PlaybackSignal.ClearAll)
         super.onDestroy()
@@ -493,8 +520,17 @@ class StreamingRadioService : MediaLibraryService() {
             checkNotNull(catalog) { "Station catalog is not bound" },
             checkNotNull(settings) { "Preferences are not bound" },
             checkNotNull(composer) { "Metadata composer is not bound" },
-            BuildConfig.IS_AUTOMOTIVE
+            BuildConfig.IS_AUTOMOTIVE,
+            discoverStations = { discoverStations }
         )
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun activeQueueParent(tree: BrowseTreeResolver = resolver()): String {
+        if (traversalParent == ROUTE_DISCOVER && discoverStations.isNotEmpty()) {
+            return ROUTE_DISCOVER
+        }
+        return tree.activeParent()
+    }
 
     @androidx.annotation.OptIn(UnstableApi::class)
     private fun coordinator(): StreamMetadataCoordinator {
@@ -514,7 +550,7 @@ class StreamingRadioService : MediaLibraryService() {
             composer = { checkNotNull(composer) { "Metadata composer is not bound" } },
             collectionLabel = {
                 val tree = resolver()
-                tree.label(tree.activeParent())
+                tree.label(activeQueueParent(tree))
             },
             hideTrackArtwork = { false },
             readArtworkUri = { artworkUri },
@@ -537,7 +573,226 @@ class StreamingRadioService : MediaLibraryService() {
 
     private fun stationForMediaId(mediaId: String?): RadioStation? {
         if (mediaId == null) return null
-        return validStation(catalog?.findByMediaId(mediaId))
+        val saved = validStation(catalog?.findByMediaId(mediaId))
+        if (saved != null) return saved
+        val channelId = RadioStation.parseChannelId(mediaId) ?: return null
+        return validStation(discoverStations.firstOrNull { it.channelId == channelId })
+    }
+
+    private fun discoverEntryForStation(
+        station: RadioStation
+    ): DirectoryLookupClient.DirectoryStation? =
+        discoverEntries.firstOrNull {
+            val mapped = it.toRadioStation()
+            mapped.channelId == station.channelId || mapped.streamUri == station.streamUri
+        }
+
+    private fun searchStations(query: String): List<RadioStation> {
+        val saved = catalog?.search(query).orEmpty()
+        val trimmed = query.trim()
+        val discover = if (trimmed.isEmpty()) {
+            discoverStations
+        } else {
+            discoverStations.filter { station ->
+                station.title.contains(trimmed, ignoreCase = true) ||
+                    station.category.contains(trimmed, ignoreCase = true)
+            }
+        }
+        if (discover.isEmpty()) return saved
+        val seen = HashSet<String>(saved.size + discover.size)
+        val combined = ArrayList<RadioStation>(saved.size + discover.size)
+        for (station in saved) {
+            if (seen.add(station.channelId)) combined += station
+        }
+        for (station in discover) {
+            if (seen.add(station.channelId)) combined += station
+        }
+        return combined
+    }
+
+    private fun discoverCacheFresh(): Boolean =
+        discoverStations.isNotEmpty() &&
+            SystemClock.elapsedRealtime() - discoverLoadedAtMs < DISCOVER_CACHE_TTL_MS
+
+    private fun startDiscoverFetch(): Deferred<List<RadioStation>> {
+        val existing = discoverFetchDeferred
+        if (existing != null && existing.isActive) return existing
+        val deferred = serviceScope.async {
+            val outcome = try {
+                discoverLoaderForTest?.invoke() ?: DirectoryLookupClient.searchStations(
+                    filter = DirectoryLookupClient.DirectoryFilter.POPULAR,
+                    limit = DISCOVER_STATION_LIMIT,
+                    timeoutMs = DISCOVER_FETCH_TIMEOUT_MS
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                DirectoryLookupClient.StationSearchOutcome.Failure
+            }
+
+            when (outcome) {
+                is DirectoryLookupClient.StationSearchOutcome.Success -> {
+                    val seen = HashSet<String>()
+                    val entries = ArrayList<DirectoryLookupClient.DirectoryStation>()
+                    val stations = ArrayList<RadioStation>()
+                    val savedByUri = catalog?.all().orEmpty().associateBy { it.streamUri }
+                    for (entry in outcome.stations) {
+                        val base = validStation(entry.toRadioStation()) ?: continue
+                        val candidate = savedByUri[base.streamUri] ?: base
+                        if (seen.add(candidate.channelId)) {
+                            entries += entry
+                            stations += candidate
+                        }
+                    }
+                    discoverEntries = entries
+                    discoverStations = stations
+                    discoverLoadedAtMs = SystemClock.elapsedRealtime()
+                    discoverLoadFailed = stations.isEmpty()
+                    if (!stopped) {
+                        syncEmptyLibraryErrorState()
+                        publishBrowseChanges()
+                    }
+                    stations
+                }
+
+                DirectoryLookupClient.StationSearchOutcome.Failure -> {
+                    discoverLoadFailed = discoverStations.isEmpty()
+                    if (!stopped) {
+                        syncEmptyLibraryErrorState()
+                        publishBrowseChanges()
+                    }
+                    discoverStations
+                }
+            }
+        }
+        discoverFetchDeferred = deferred
+        deferred.invokeOnCompletion {
+            if (discoverFetchDeferred === deferred) {
+                discoverFetchDeferred = null
+            }
+        }
+        return deferred
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun ensureDiscoverLoaded() {
+        if (stopped || discoverCacheFresh()) return
+        startDiscoverFetch()
+    }
+
+    private fun browseDirectoryResolutionExtras(): Bundle {
+        val extras = Bundle().apply {
+            putString(
+                MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_LABEL_COMPAT,
+                BROWSE_DIRECTORY_ACTION_LABEL
+            )
+        }
+        val prefsIntent = Intent(Intent.ACTION_APPLICATION_PREFERENCES).setPackage(packageName)
+        val activityInfo = packageManager.queryIntentActivities(prefsIntent, 0)
+            .firstOrNull()
+            ?.activityInfo
+        if (activityInfo != null) {
+            val explicitIntent = Intent(prefsIntent)
+                .setComponent(ComponentName(activityInfo.packageName, activityInfo.name))
+                .putExtra(EXTRA_INITIAL_SCREEN, SCREEN_BROWSE_DIRECTORY)
+                .addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP
+                )
+            val pendingIntent = PendingIntent.getActivity(
+                this,
+                REQUEST_CODE_BROWSE_DIRECTORY,
+                explicitIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            extras.putParcelable(
+                MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_INTENT_COMPAT,
+                pendingIntent
+            )
+        }
+        return extras
+    }
+
+    @VisibleForTesting
+    @androidx.annotation.OptIn(UnstableApi::class)
+    internal fun emptyLibraryPlaybackExceptionForTest(): PlaybackException? =
+        if (emptyLibraryErrorActive) {
+            PlaybackException(
+                EMPTY_LIBRARY_MESSAGE,
+                null,
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                browseDirectoryResolutionExtras()
+            )
+        } else {
+            null
+        }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun syncEmptyLibraryErrorState() {
+        val shouldShowError = BuildConfig.IS_AUTOMOTIVE &&
+            catalog?.all().isNullOrEmpty() &&
+            discoverStations.isEmpty() &&
+            discoverLoadFailed &&
+            engine?.currentMediaItem == null
+        val session = librarySession
+        if (shouldShowError) {
+            val extras = browseDirectoryResolutionExtras()
+            session?.setPlaybackException(
+                PlaybackException(
+                    EMPTY_LIBRARY_MESSAGE,
+                    null,
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                    extras
+                )
+            )
+            emptyLibraryErrorActive = true
+        } else if (emptyLibraryErrorActive) {
+            session?.setPlaybackException(null)
+            emptyLibraryErrorActive = false
+        }
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun loadDiscoverChildren(
+        browser: MediaSession.ControllerInfo,
+        page: Int,
+        pageSize: Int,
+        params: LibraryParams?
+    ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+        if (discoverCacheFresh()) {
+            val items = resolver().children(ROUTE_DISCOVER, page, pageSize)
+                ?: ImmutableList.of()
+            rememberArtworkPage(browser, ROUTE_DISCOVER, items)
+            return Futures.immediateFuture(LibraryResult.ofItemList(items, params))
+        }
+
+        val future = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
+        val deferred = startDiscoverFetch()
+        serviceScope.launch {
+            try {
+                val stations = deferred.await()
+                if (stopped || !libraryDependenciesAvailable()) {
+                    future.set(LibraryResult.ofError(SessionError.ERROR_INVALID_STATE))
+                    return@launch
+                }
+                if (stations.isEmpty()) {
+                    syncEmptyLibraryErrorState()
+                    future.set(LibraryResult.ofItemList(ImmutableList.of(), params))
+                    return@launch
+                }
+                val items = resolver().children(ROUTE_DISCOVER, page, pageSize)
+                    ?: ImmutableList.of()
+                rememberArtworkPage(browser, ROUTE_DISCOVER, items)
+                future.set(LibraryResult.ofItemList(items, params))
+            } catch (_: CancellationException) {
+                future.set(LibraryResult.ofError(SessionError.ERROR_SESSION_SKIP_LIMIT_REACHED))
+            } catch (_: Exception) {
+                discoverLoadFailed = discoverStations.isEmpty()
+                syncEmptyLibraryErrorState()
+                future.set(LibraryResult.ofItemList(ImmutableList.of(), params))
+            }
+        }
+        return future
     }
 
     @androidx.annotation.OptIn(UnstableApi::class)
@@ -552,7 +807,7 @@ class StreamingRadioService : MediaLibraryService() {
     private fun navigationMembers(): List<RadioStation> {
         if (!libraryDependenciesAvailable()) return emptyList()
         val tree = resolver()
-        val members = tree.members(tree.activeParent())
+        val members = tree.members(activeQueueParent(tree))
         val selected = currentStation() ?: return members
         return CollectionQueue.withSelected(members, selected) { it.channelId }
     }
@@ -623,7 +878,7 @@ class StreamingRadioService : MediaLibraryService() {
         if (!libraryDependenciesAvailable()) return false
 
         val tree = resolver()
-        val parent = tree.activeParent()
+        val parent = activeQueueParent(tree)
         alignTraversal(parent)
         val members = navigationMembers()
         if (members.isEmpty()) return false
@@ -705,7 +960,7 @@ class StreamingRadioService : MediaLibraryService() {
             }
 
             val tree = resolver()
-            val parent = tree.activeParent()
+            val parent = activeQueueParent(tree)
             alignTraversal(parent)
             val members = CollectionQueue.withSelected(
                 tree.members(parent),
@@ -878,7 +1133,7 @@ class StreamingRadioService : MediaLibraryService() {
     @androidx.annotation.OptIn(UnstableApi::class)
     internal fun saveStationTraversal() {
         if (!libraryDependenciesAvailable()) return
-        val parent = resolver().activeParent()
+        val parent = activeQueueParent(resolver())
         alignTraversal(parent)
         val snapshot = traversal.snapshot()
         val encoded = JSONObject()
@@ -1038,11 +1293,12 @@ class StreamingRadioService : MediaLibraryService() {
         requestStationArtwork()
 
         if (station != null && libraryDependenciesAvailable()) {
-            alignTraversal(resolver().activeParent())
+            alignTraversal(activeQueueParent(resolver()))
             traversal.observe(station.channelId)
             settings?.recordVisit(station.channelId)
             saveStationTraversal()
         }
+        syncEmptyLibraryErrorState()
         scheduleQueueRefresh()
         refreshSessionCommands()
     }
@@ -1235,6 +1491,7 @@ class StreamingRadioService : MediaLibraryService() {
         catalogObservationJob = serviceScope.launch {
             stationCatalog.revisions.collect {
                 if (!stopped) {
+                    syncEmptyLibraryErrorState()
                     scheduleQueueRefresh()
                     requestStationArtwork()
                 }
@@ -1411,20 +1668,16 @@ class StreamingRadioService : MediaLibraryService() {
             packageName = controller.packageName,
             appUid = applicationInfo.uid,
             appPackageName = packageName,
-            trusted = controller.isTrusted || verifiedLegacyMediaTrust(controller)
+            trusted = controller.isTrusted || verifiedSystemMediaTrust(controller)
         )
 
     @androidx.annotation.OptIn(UnstableApi::class)
-    private fun verifiedLegacyMediaTrust(
+    private fun verifiedSystemMediaTrust(
         controller: MediaSession.ControllerInfo
     ): Boolean {
-        if (
-            controller.controllerVersion !=
-            MediaSession.ControllerInfo.LEGACY_CONTROLLER_VERSION
-        ) {
-            return false
-        }
-
+        val isLegacy =
+            controller.controllerVersion ==
+                MediaSession.ControllerInfo.LEGACY_CONTROLLER_VERSION
         val isSystemMediaSentinel =
             controller.packageName == LEGACY_CONTROLLER_PACKAGE ||
                 controller.packageName == Intent.ACTION_MEDIA_BUTTON
@@ -1432,7 +1685,7 @@ class StreamingRadioService : MediaLibraryService() {
         if (controller.uid < 0) {
             // Media3's MediaSessionService / MediaButtonReceiver and AAOS CarInputService
             // can construct a legacy media-button controller with UNKNOWN_UID (-1).
-            return BuildConfig.IS_AUTOMOTIVE && isSystemMediaSentinel
+            return BuildConfig.IS_AUTOMOTIVE && isLegacy && isSystemMediaSentinel
         }
 
         val isSystemUid =
@@ -1742,18 +1995,43 @@ class StreamingRadioService : MediaLibraryService() {
             else -> currentStation()
         } ?: return SessionResult(SessionError.ERROR_BAD_VALUE)
 
+        val willAddFavorite = when (action) {
+            CMD_ID_STAR_ADD -> true
+            CMD_ID_STAR_TOGGLE -> station.channelId !in preferences.starredIds
+            else -> false
+        }
+        var targetStation = station
+        if (willAddFavorite && stationCatalog.findById(station.channelId) == null) {
+            discoverEntryForStation(station)?.let { entry ->
+                stationCatalog.addDirectoryStation(entry)
+                val persisted = stationCatalog.all()
+                    .firstOrNull { it.streamUri == station.streamUri }
+                if (persisted != null) {
+                    targetStation = persisted
+                    discoverStations = discoverStations.map { existing ->
+                        if (existing.streamUri == persisted.streamUri) persisted else existing
+                    }
+                }
+                if (BuildConfig.IS_AUTOMOTIVE) {
+                    showFeedbackToast("Saved ${targetStation.title} to Favorites")
+                }
+            }
+        }
+
         when (action) {
-            CMD_ID_STAR_TOGGLE -> preferences.toggleStar(station.channelId)
+            CMD_ID_STAR_TOGGLE -> preferences.toggleStar(targetStation.channelId)
             CMD_ID_STAR_ADD -> {
-                preferences.starredIds = preferences.starredIds + station.channelId
+                preferences.starredIds = preferences.starredIds + targetStation.channelId
                 val currentOrder = preferences.presetOrder
-                if (currentOrder.isNotEmpty() && station.channelId !in currentOrder) {
-                    preferences.presetOrder = currentOrder + station.channelId
+                if (currentOrder.isNotEmpty() && targetStation.channelId !in currentOrder) {
+                    preferences.presetOrder = currentOrder + targetStation.channelId
                 }
             }
             CMD_ID_STAR_REMOVE ->
-                preferences.starredIds = preferences.starredIds - station.channelId
+                preferences.starredIds = preferences.starredIds - targetStation.channelId
         }
+        syncEmptyLibraryErrorState()
+        publishBrowseChanges()
         scheduleQueueRefresh()
         refreshSessionCommands()
         return SessionResult(SessionResult.RESULT_SUCCESS)
@@ -1777,6 +2055,7 @@ class StreamingRadioService : MediaLibraryService() {
             add(ROUTE_STARRED)
             add(ROUTE_CATALOG)
             add(ROUTE_LISTS)
+            add(ROUTE_DISCOVER)
             add(ROUTE_HISTORY)
             add(ROUTE_CATEGORIES)
             add(tree.activeParent())
@@ -1848,6 +2127,20 @@ class StreamingRadioService : MediaLibraryService() {
                 override fun stationForMediaId(mediaId: String?): RadioStation? =
                     this@StreamingRadioService.stationForMediaId(mediaId)
 
+                override fun searchStations(query: String): List<RadioStation> =
+                    this@StreamingRadioService.searchStations(query)
+
+                override fun ensureDiscoverLoaded() =
+                    this@StreamingRadioService.ensureDiscoverLoaded()
+
+                override fun loadDiscoverChildren(
+                    browser: MediaSession.ControllerInfo,
+                    page: Int,
+                    pageSize: Int,
+                    params: LibraryParams?
+                ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> =
+                    this@StreamingRadioService.loadDiscoverChildren(browser, page, pageSize, params)
+
                 override fun navigateStationOrder(delta: Int): Boolean =
                     this@StreamingRadioService.navigateStationOrder(delta)
 
@@ -1885,7 +2178,7 @@ class StreamingRadioService : MediaLibraryService() {
         if (stopped || player.mediaItemCount > 0 || !libraryDependenciesAvailable()) return
         val station = validStation(catalog?.preferredResumeStation()) ?: return
         val tree = resolver()
-        val parent = tree.activeParent()
+        val parent = activeQueueParent(tree)
         alignTraversal(parent)
         val resumption = selectionQueue(station, parent, C.TIME_UNSET)
         if (
@@ -1973,16 +2266,23 @@ class StreamingRadioService : MediaLibraryService() {
                     }
                     throw IllegalArgumentException("The collection is empty")
                 }
-            val activeParent = activateCollection(parent)
+            val activeParent = if (parent == ROUTE_DISCOVER) {
+                alignTraversal(ROUTE_DISCOVER)
+                requestStationArtwork()
+                ROUTE_DISCOVER
+            } else {
+                activateCollection(parent)
+            }
             return selectionQueue(selected, activeParent, C.TIME_UNSET)
         }
 
         val selected = stationForMediaId(canonicalId)
             ?: request.requestMetadata.searchQuery?.takeIf { it.isNotBlank() }?.let { query ->
-                catalog?.search(query)?.firstOrNull()?.let(::validStation)
+                searchStations(query).firstOrNull()?.let(::validStation)
             }
             ?: if (canonicalId.isBlank() && request.requestMetadata.searchQuery.isNullOrBlank()) {
                 validStation(catalog?.preferredResumeStation())
+                    ?: validStation(discoverStations.firstOrNull())
             } else {
                 null
             }
@@ -1990,6 +2290,14 @@ class StreamingRadioService : MediaLibraryService() {
         val clickedParent = RadioStation.extractScopeParent(request.mediaId)
             ?.let { tree.canonicalParent(it) }
             ?.takeIf { tree.isCollection(it) }
+        val isDiscoverStation = clickedParent == ROUTE_DISCOVER ||
+            (catalog?.findById(selected.channelId) == null &&
+                discoverStations.any { it.channelId == selected.channelId })
+        if (isDiscoverStation) {
+            alignTraversal(ROUTE_DISCOVER)
+            requestStationArtwork()
+            return selectionQueue(selected, ROUTE_DISCOVER, requestedPositionMs)
+        }
         val explicitSelection = request.mediaId.startsWith("$PHONE_SELECTION_PREFIX/") ||
             request.mediaId.startsWith("${PHONE_SELECTION_PREFIX}ch:")
         val activePreference = checkNotNull(settings).activeBrowseParent
@@ -2061,6 +2369,8 @@ class StreamingRadioService : MediaLibraryService() {
         playlistSyncJob = null
         catalogObservationJob?.cancel()
         catalogObservationJob = null
+        discoverFetchDeferred?.cancel()
+        discoverFetchDeferred = null
         artworkPageCoordinator.stop()
 
         if (!serviceScope.isActive) {
@@ -2077,6 +2387,12 @@ class StreamingRadioService : MediaLibraryService() {
         stopped = false
         editingNeighbors = false
         rejoiningPhoneStream = false
+        discoverEntries = emptyList()
+        discoverStations = emptyList()
+        discoverLoadedAtMs = 0L
+        discoverLoadFailed = false
+        discoverLoaderForTest = null
+        emptyLibraryErrorActive = false
         player.shuffleModeEnabled = false
         navigationProxy = createNavigationProxy(player)
         restoreStationTraversal()
@@ -2103,9 +2419,14 @@ class StreamingRadioService : MediaLibraryService() {
         const val ROUTE_STARRED: String = "browse/starred"
         const val ROUTE_CATALOG: String = "browse/library"
         const val ROUTE_LISTS: String = "browse/lists"
+        const val ROUTE_DISCOVER: String = "browse/discover"
         const val ROUTE_HISTORY: String = "browse/history"
         const val ROUTE_CATEGORIES: String = "browse/categories"
         const val ROUTE_CATEGORY_PREFIX: String = "browse/category/"
+
+        const val EXTRA_INITIAL_SCREEN: String =
+            "com.impostorlabs.streamingradio.automotive.INITIAL_SCREEN"
+        const val SCREEN_BROWSE_DIRECTORY: String = "browse_directory"
 
         internal const val PHONE_SELECTION_PREFIX: String = "/phone-select"
         internal const val COLLECTION_PREFIX: String = "/collection"
@@ -2139,6 +2460,13 @@ class StreamingRadioService : MediaLibraryService() {
         private const val NAVIGATION_STATE: String = "state"
         private const val KEY_CUSTOM_BROWSER_ACTION_MEDIA_ITEM_ID: String =
             "androidx.media.utils.extras.KEY_CUSTOM_BROWSER_ACTION_MEDIA_ITEM_ID"
+        private const val DISCOVER_STATION_LIMIT: Int = 30
+        private const val DISCOVER_FETCH_TIMEOUT_MS: Int = 5_000
+        private const val DISCOVER_CACHE_TTL_MS: Long = 15 * 60_000L
+        private const val REQUEST_CODE_BROWSE_DIRECTORY: Int = 401
+        private const val BROWSE_DIRECTORY_ACTION_LABEL: String = "Browse directory"
+        private const val EMPTY_LIBRARY_MESSAGE: String =
+            "No stations added yet. Browse the public radio directory or add a playlist URL."
         private const val LOG_TAG: String = "StreamingRadioService"
     }
 }

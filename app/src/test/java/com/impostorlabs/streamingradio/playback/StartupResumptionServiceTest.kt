@@ -22,6 +22,7 @@ import androidx.media3.exoplayer.NoSampleRenderer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.SilenceMediaSource
+import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
@@ -30,6 +31,7 @@ import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.impostorlabs.streamingradio.BuildConfig
 import com.impostorlabs.streamingradio.data.AppPreferences
+import com.impostorlabs.streamingradio.data.DirectoryLookupClient
 import com.impostorlabs.streamingradio.data.PlaylistLibrary
 import com.impostorlabs.streamingradio.data.PlaylistM3uCodec
 import com.impostorlabs.streamingradio.data.QueuePlayMode
@@ -281,7 +283,8 @@ class StartupResumptionServiceTest {
                 assertEquals(
                     listOf(
                         StreamingRadioService.ROUTE_CURRENT,
-                        StreamingRadioService.ROUTE_LISTS
+                        StreamingRadioService.ROUTE_LISTS,
+                        StreamingRadioService.ROUTE_DISCOVER
                     ),
                     folders.map { it.mediaId }
                 )
@@ -1848,6 +1851,162 @@ class StartupResumptionServiceTest {
                 recovery.stop()
                 field.set(service, null)
             }
+        }
+    }
+
+    @Test
+    fun emptyAutomotiveCatalogPutsDiscoverFirstAndProvidesBrowseDirectoryFallback() {
+        context.getSharedPreferences("playlist_library", Context.MODE_PRIVATE)
+            .edit().clear().putString("sources", "[]").commit()
+        StationCatalog.resetForTest()
+        catalog = newCatalog()
+        assertTrue(catalog.all().isEmpty())
+
+        val harbor = DirectoryLookupClient.DirectoryStation(
+            stationUuid = "uuid-harbor",
+            name = "Harbor Jazz FM",
+            streamUrl = "https://radio.example/harbor-jazz",
+            country = "United States",
+            tags = "jazz,smooth",
+            codec = "AAC",
+            bitrateKbps = 128,
+            faviconUrl = null,
+            votes = 500
+        )
+        val pacific = DirectoryLookupClient.DirectoryStation(
+            stationUuid = "uuid-pacific",
+            name = "Pacific Indie Radio",
+            streamUrl = "https://radio.example/pacific-indie",
+            country = "United States",
+            tags = "indie,rock",
+            codec = "MP3",
+            bitrateKbps = 192,
+            faviconUrl = null,
+            votes = 400
+        )
+
+        withService { service, _, callback, session ->
+            service.discoverLoaderForTest = {
+                DirectoryLookupClient.StationSearchOutcome.Success(listOf(harbor, pacific))
+            }
+
+            if (BuildConfig.IS_AUTOMOTIVE) {
+                val root = callback.onGetLibraryRoot(session, localAppController, null).get().value!!
+                val folders = callback.onGetChildren(
+                    session, localAppController, root.mediaId, 0, 100, null
+                ).get().value!!
+                assertEquals(
+                    listOf(StreamingRadioService.ROUTE_DISCOVER),
+                    folders.map { it.mediaId }
+                )
+                assertEquals("Discover", folders.first().mediaMetadata.title?.toString())
+            }
+
+            val discoverFuture = callback.onGetChildren(
+                session, localAppController, StreamingRadioService.ROUTE_DISCOVER, 0, 100, null
+            )
+            pumpUntil { discoverFuture.isDone }
+            val discoverItems = discoverFuture.get().value!!
+            assertEquals(listOf("Harbor Jazz FM", "Pacific Indie Radio"), discoverItems.map { it.mediaMetadata.title?.toString() })
+
+            val selected = callback.onSetMediaItems(
+                session, localAppController, listOf(discoverItems.first()), 0, 0
+            ).get()
+            assertEquals(2, selected.mediaItems.size)
+            assertEquals(0, selected.startIndex)
+            assertEquals(harbor.toRadioStation().channelId, RadioStation.parseChannelId(selected.mediaItems[0].mediaId))
+            assertNotEquals(StreamingRadioService.ROUTE_DISCOVER, AppPreferences(context).activeBrowseParent)
+
+            val searchHits = callback.onGetSearchResult(
+                session, localAppController, "pacific", 0, 20, null
+            ).get().value!!
+            assertEquals(listOf("Pacific Indie Radio"), searchHits.map { it.mediaMetadata.title?.toString() })
+
+            val starResult = callback.onCustomCommand(
+                session,
+                localAppController,
+                SessionCommand(StreamingRadioService.CMD_ID_STAR_ADD, Bundle.EMPTY),
+                Bundle().apply { putString("mediaId", discoverItems.first().mediaId) }
+            ).get()
+            assertEquals(SessionResult.RESULT_SUCCESS, starResult.resultCode)
+            val savedHarbor = catalog.all().single { it.streamUri == harbor.streamUrl }
+            assertTrue(savedHarbor.channelId in AppPreferences(context).starredIds)
+            assertEquals(listOf(savedHarbor.channelId), catalog.starred().map { it.channelId })
+
+            if (BuildConfig.IS_AUTOMOTIVE) {
+                val populatedFolders = callback.onGetChildren(
+                    session, localAppController, StreamingRadioService.ROUTE_HOME, 0, 100, null
+                ).get().value!!
+                assertEquals(
+                    listOf(
+                        StreamingRadioService.ROUTE_CURRENT,
+                        StreamingRadioService.ROUTE_LISTS,
+                        StreamingRadioService.ROUTE_DISCOVER
+                    ),
+                    populatedFolders.map { it.mediaId }
+                )
+            }
+        }
+    }
+
+    @Test
+    fun offlineEmptyAutomotiveDiscoverReturnsBrowseDirectoryResolutionError() {
+        if (!BuildConfig.IS_AUTOMOTIVE) return
+        context.getSharedPreferences("playlist_library", Context.MODE_PRIVATE)
+            .edit().clear().putString("sources", "[]").commit()
+        StationCatalog.resetForTest()
+        catalog = newCatalog()
+        assertTrue(catalog.all().isEmpty())
+
+        withService { service, _, callback, session ->
+            service.discoverLoaderForTest = { DirectoryLookupClient.StationSearchOutcome.Failure }
+            val future = callback.onGetChildren(
+                session, localAppController, StreamingRadioService.ROUTE_DISCOVER, 0, 100, null
+            )
+            pumpUntil { future.isDone }
+            val result = future.get()
+            assertEquals(androidx.media3.session.LibraryResult.RESULT_SUCCESS, result.resultCode)
+            assertTrue(result.value!!.isEmpty())
+            val playbackError = service.emptyLibraryPlaybackExceptionForTest()
+            assertNotNull(playbackError)
+            assertEquals(
+                "Browse directory",
+                playbackError!!.extras.getString(
+                    MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_LABEL_COMPAT
+                )
+            )
+        }
+    }
+
+    @Test
+    fun media3SystemControllerIsTrustedOnAutomotiveWhileThirdPartyRemainsDenied() {
+        if (!BuildConfig.IS_AUTOMOTIVE) return
+        withService { _, _, callback, session ->
+            val systemMedia3 = MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+                "com.android.car",
+                1001,
+                android.os.Process.SYSTEM_UID,
+                1,
+                0,
+                false,
+                Bundle.EMPTY,
+                false
+            )
+            val rootResult = callback.onGetLibraryRoot(session, systemMedia3, null).get()
+            assertEquals(androidx.media3.session.LibraryResult.RESULT_SUCCESS, rootResult.resultCode)
+
+            val untrustedThirdParty = MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+                "com.example.untrusted",
+                2002,
+                10_999,
+                1,
+                0,
+                false,
+                Bundle.EMPTY,
+                false
+            )
+            val deniedResult = callback.onGetLibraryRoot(session, untrustedThirdParty, null).get()
+            assertEquals(SessionError.ERROR_PERMISSION_DENIED, deniedResult.resultCode)
         }
     }
 
