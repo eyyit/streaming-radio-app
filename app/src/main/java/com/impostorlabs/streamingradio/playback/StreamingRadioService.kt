@@ -1011,7 +1011,9 @@ class StreamingRadioService : MediaLibraryService() {
 
         val leadingUnchanged = currentIndex == leading.size &&
             leading.indices.all { i ->
-                RadioStation.parseChannelId(player.getMediaItemAt(i).mediaId) == leading[i].channelId
+                val item = player.getMediaItemAt(i)
+                RadioStation.parseChannelId(item.mediaId) == leading[i].channelId &&
+                    item.localConfiguration?.uri?.toString() == leading[i].streamUri
             }
         if (!leadingUnchanged) {
             if (currentIndex > 0) {
@@ -1028,8 +1030,9 @@ class StreamingRadioService : MediaLibraryService() {
         val followingCount = player.mediaItemCount - firstFollowing
         val trailingUnchanged = followingCount == trailing.size &&
             trailing.indices.all { i ->
-                RadioStation.parseChannelId(player.getMediaItemAt(firstFollowing + i).mediaId) ==
-                    trailing[i].channelId
+                val item = player.getMediaItemAt(firstFollowing + i)
+                RadioStation.parseChannelId(item.mediaId) == trailing[i].channelId &&
+                    item.localConfiguration?.uri?.toString() == trailing[i].streamUri
             }
         if (!trailingUnchanged) {
             if (followingCount > 0) {
@@ -1054,9 +1057,10 @@ class StreamingRadioService : MediaLibraryService() {
         val unchanged = if (previous == null) {
             index == 0
         } else {
+            val item = player.getMediaItemAt(0)
             index == 1 &&
-                RadioStation.parseChannelId(player.getMediaItemAt(0).mediaId) ==
-                previous.channelId
+                RadioStation.parseChannelId(item.mediaId) == previous.channelId &&
+                item.localConfiguration?.uri?.toString() == previous.streamUri
         }
         if (unchanged) return
 
@@ -1081,9 +1085,10 @@ class StreamingRadioService : MediaLibraryService() {
         val unchanged = if (next == null) {
             followingCount == 0
         } else {
+            val item = player.getMediaItemAt(firstFollowing)
             followingCount == 1 &&
-                RadioStation.parseChannelId(player.getMediaItemAt(firstFollowing).mediaId) ==
-                next.channelId
+                RadioStation.parseChannelId(item.mediaId) == next.channelId &&
+                item.localConfiguration?.uri?.toString() == next.streamUri
         }
         if (unchanged) return
 

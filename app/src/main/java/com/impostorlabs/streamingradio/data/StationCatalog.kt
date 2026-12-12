@@ -56,18 +56,8 @@ import org.json.JSONObject
 
 class StationCatalog internal constructor(
     context: Context,
-    private val fetcher: suspend (String) -> String
+    private val customFetcher: (suspend (String) -> String)? = null
 ) : AutoCloseable {
-    internal constructor(context: Context) : this(
-        context = context,
-        fetcher = { address ->
-            SafeHttp.getText(
-                url = address,
-                maxBytes = CatalogLimits.MAX_BYTES,
-                userAgent = HTTP_AGENT
-            )
-        }
-    )
 
     private data class CatalogState(
         val sources: List<PlaylistSource> = emptyList(),
@@ -107,6 +97,7 @@ class StationCatalog internal constructor(
 
     private val applicationContext = context.applicationContext
     private val preferences = AppPreferences(applicationContext)
+    private val cookieStore = PlaylistCookieStore(applicationContext)
     private val libraryPreferences = applicationContext.getSharedPreferences(
         "playlist_library",
         Context.MODE_PRIVATE
@@ -1070,7 +1061,11 @@ class StationCatalog internal constructor(
                         contents.values.toList() + listOf(parsed)
                     )
                     val proposedIdentities = LinkedHashMap(identities)
-                    admitted = bindIdentities(parsed, proposedIdentities)
+                    admitted = bindIdentities(
+                        parsed,
+                        proposedIdentities,
+                        previous.contents[source.url].orEmpty()
+                    )
                     identities = proposedIdentities
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -1167,10 +1162,15 @@ class StationCatalog internal constructor(
             sources.map { contents[it.url].orEmpty() }
         )
 
+        val previousSourceStations = replacingId
+            ?.let { id -> previous.sources.firstOrNull { it.id == id } }
+            ?.let { previous.contents[it.url].orEmpty() }
+            ?: previous.contents[source.url].orEmpty()
         val identities = LinkedHashMap(previous.identities)
         contents[source.url] = bindIdentities(
             downloaded.stations,
-            identities
+            identities,
+            previousSourceStations
         )
 
         publishLocked(
@@ -1213,7 +1213,13 @@ class StationCatalog internal constructor(
     private suspend fun download(address: String): Download =
         withContext(Dispatchers.IO) {
             currentCoroutineContext().ensureActive()
-            val body = fetcher(address)
+            val body = customFetcher?.invoke(address) ?: SafeHttp.getTextWithCookies(
+                url = address,
+                maxBytes = CatalogLimits.MAX_BYTES,
+                userAgent = HTTP_AGENT,
+                cookieHeaderProvider = cookieStore::cookieHeaderFor,
+                onSetCookies = cookieStore::storeFromHeaders
+            )
             currentCoroutineContext().ensureActive()
             val stations = parseBody(body, address)
             currentCoroutineContext().ensureActive()
@@ -1472,38 +1478,159 @@ class StationCatalog internal constructor(
 
     private fun bindIdentities(
         stations: List<RadioStation>,
-        identities: LinkedHashMap<String, String>
+        identities: LinkedHashMap<String, String>,
+        previousSourceStations: List<RadioStation> = emptyList()
     ): List<RadioStation> {
         val reserved = identities.values.toHashSet()
+        val claimedInBatch = HashSet<String>(stations.size)
+        val newBaseCounts = HashMap<String, Int>(stations.size)
+        for (station in stations) {
+            identities[station.streamUri]?.let(claimedInBatch::add)
+            canonicalBaseUrl(station.streamUri)?.let { base ->
+                newBaseCounts[base] = (newBaseCounts[base] ?: 0) + 1
+            }
+        }
+
+        val oldBaseCounts = HashMap<String, Int>(previousSourceStations.size)
+        val oldByBase = HashMap<String, RadioStation>(previousSourceStations.size)
+        for (oldStation in previousSourceStations) {
+            val base = canonicalBaseUrl(oldStation.streamUri) ?: continue
+            val count = (oldBaseCounts[base] ?: 0) + 1
+            oldBaseCounts[base] = count
+            if (count == 1) {
+                oldByBase[base] = oldStation
+            } else {
+                oldByBase.remove(base)
+            }
+        }
+
+        val identitiesByBase = if (previousSourceStations.isEmpty()) {
+            val grouped = HashMap<String, MutableList<Pair<String, String>>>()
+            for ((address, id) in identities) {
+                val base = canonicalBaseUrl(address) ?: continue
+                grouped.getOrPut(base) { mutableListOf() }.add(address to id)
+            }
+            grouped
+        } else {
+            emptyMap()
+        }
+
         val bound = ArrayList<RadioStation>(stations.size)
 
         for (station in stations) {
             val registered = identities[station.streamUri]
             val id = if (registered != null) {
+                claimedInBatch += registered
                 registered
             } else {
-                var candidate = station.channelId
-                if (candidate.isBlank() || candidate in reserved) {
-                    candidate = "stream_${PlaylistM3uCodec.stableKey(station.streamUri)}"
-                    var suffix = 1L
-                    while (candidate in reserved) {
-                        candidate = "stream_${
-                            PlaylistM3uCodec.stableKey(
-                                "${station.streamUri}:$suffix"
-                            )
-                        }"
-                        suffix += 1L
+                val matchedId = reuseTokenRotatedIdentity(
+                    station = station,
+                    identities = identities,
+                    newBaseCounts = newBaseCounts,
+                    oldByBase = oldByBase,
+                    identitiesByBase = identitiesByBase,
+                    claimedInBatch = claimedInBatch,
+                    reserved = reserved
+                )
+                if (matchedId != null) {
+                    matchedId
+                } else {
+                    var candidate = station.channelId
+                    if (candidate.isBlank() || candidate in reserved) {
+                        candidate = "stream_${PlaylistM3uCodec.stableKey(station.streamUri)}"
+                        var suffix = 1L
+                        while (candidate in reserved) {
+                            candidate = "stream_${
+                                PlaylistM3uCodec.stableKey(
+                                    "${station.streamUri}:$suffix"
+                                )
+                            }"
+                            suffix += 1L
+                        }
                     }
+                    identities[station.streamUri] = candidate
+                    reserved += candidate
+                    claimedInBatch += candidate
+                    candidate
                 }
-                identities[station.streamUri] = candidate
-                reserved += candidate
-                candidate
             }
 
             bound += freezeStation(station.copy(channelId = id))
         }
 
         return immutableList(bound)
+    }
+
+    private fun reuseTokenRotatedIdentity(
+        station: RadioStation,
+        identities: LinkedHashMap<String, String>,
+        newBaseCounts: Map<String, Int>,
+        oldByBase: Map<String, RadioStation>,
+        identitiesByBase: Map<String, List<Pair<String, String>>>,
+        claimedInBatch: MutableSet<String>,
+        reserved: MutableSet<String>
+    ): String? {
+        val base = canonicalBaseUrl(station.streamUri) ?: return null
+        if (newBaseCounts[base] != 1) return null
+
+        val oldStation = oldByBase[base]
+        val reusedId: String? = when {
+            oldStation != null &&
+                oldStation.streamUri != station.streamUri &&
+                (oldStation.streamUri.contains('?') || station.streamUri.contains('?')) &&
+                oldStation.channelId !in claimedInBatch -> oldStation.channelId
+            oldStation == null && identitiesByBase.isNotEmpty() -> {
+                val matches = identitiesByBase[base].orEmpty()
+                val distinctIds = matches.map { it.second }.distinct()
+                val candidateId = distinctIds.singleOrNull()
+                if (
+                    candidateId != null &&
+                    candidateId !in claimedInBatch &&
+                    matches.any { (addr, _) ->
+                        addr != station.streamUri &&
+                            (addr.contains('?') || station.streamUri.contains('?'))
+                    }
+                ) {
+                    candidateId
+                } else {
+                    null
+                }
+            }
+            else -> null
+        }
+        if (reusedId == null || reusedId.isBlank()) return null
+
+        // Keep identities a 1-to-1 bijection so decodeIdentities() preserves every entry across restarts.
+        val iterator = identities.entries.iterator()
+        while (iterator.hasNext()) {
+            if (iterator.next().value == reusedId) {
+                iterator.remove()
+            }
+        }
+        identities[station.streamUri] = reusedId
+        reserved += reusedId
+        claimedInBatch += reusedId
+        return reusedId
+    }
+
+    private fun canonicalBaseUrl(streamUri: String): String? {
+        val parsed = try {
+            java.net.URI(streamUri)
+        } catch (_: Exception) {
+            return null
+        }
+        val scheme = parsed.scheme?.lowercase(Locale.ROOT) ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        val host = parsed.host?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() } ?: return null
+        val port = parsed.port
+        val effectivePort = when {
+            port == -1 -> ""
+            scheme == "https" && port == 443 -> ""
+            scheme == "http" && port == 80 -> ""
+            else -> ":$port"
+        }
+        val path = parsed.rawPath.orEmpty()
+        return "$scheme://$host$effectivePort$path"
     }
 
     private fun supplementIdentities(
@@ -2173,6 +2300,9 @@ class StationCatalog internal constructor(
         for (address in obsolete) {
             cacheFile(address).delete()
         }
+        cookieStore.pruneUnusedOrigins(
+            PlaylistLibrary.remoteSources(current).map { it.url }
+        )
     }
 
     private fun freezeStation(station: RadioStation): RadioStation =

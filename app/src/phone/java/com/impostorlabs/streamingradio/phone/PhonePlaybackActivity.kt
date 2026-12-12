@@ -625,7 +625,19 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
             ?: return null
         val c = controller ?: return null
         if (c.currentMediaItem != null && !needsCastStationSelection()) {
-            val index = if (step < 0) c.nextMediaItemIndex else c.previousMediaItemIndex
+            val rawIndex = if (step < 0) c.nextMediaItemIndex else c.previousMediaItemIndex
+            val index = if (rawIndex in 0 until c.mediaItemCount) {
+                rawIndex
+            } else if (!prefs.randomStationOrder && c.mediaItemCount > 1) {
+                val currentIndex = c.currentMediaItemIndex
+                if (currentIndex in 0 until c.mediaItemCount) {
+                    Math.floorMod(currentIndex - step, c.mediaItemCount)
+                } else {
+                    -1
+                }
+            } else {
+                -1
+            }
             if (index !in 0 until c.mediaItemCount) return null
             return repo.findByMediaId(c.getMediaItemAt(index).mediaId)
                 ?.takeUnless { it.channelId == current.channelId }

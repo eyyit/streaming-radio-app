@@ -138,6 +138,59 @@ class PhoneExpandedPlayerTest {
         assertEquals("https://open.spotify.com/search/M83%20-%20Midnight%20City", spotifyIntents[1].dataString)
     }
 
+    @Test fun adjacentStationWrapsAtOrderedQueueBoundariesForBigPlayerCoverSwipe() {
+        val repo = StationCatalog.get(context)
+        repo.saveLocalPlaylist(
+            "Ordered",
+            """
+                #EXTM3U
+                #EXTINF:-1,First Station
+                https://radio.example/first
+                #EXTINF:-1,Middle Station
+                https://radio.example/middle
+                #EXTINF:-1,Last Station
+                https://radio.example/last
+            """.trimIndent()
+        )
+        val stations = repo.all()
+        val items = stations.map {
+            androidx.media3.common.MediaItem.Builder().setMediaId(it.sessionItemId).build()
+        }
+        val controller = org.mockito.Mockito.mock(androidx.media3.session.MediaController::class.java)
+        org.mockito.Mockito.`when`(controller.mediaItemCount).thenReturn(items.size)
+        items.forEachIndexed { i, item ->
+            org.mockito.Mockito.`when`(controller.getMediaItemAt(i)).thenReturn(item)
+        }
+        // At index 0 with REPEAT_MODE_OFF, previousMediaItemIndex is INDEX_UNSET (-1).
+        org.mockito.Mockito.`when`(controller.currentMediaItem).thenReturn(items[0])
+        org.mockito.Mockito.`when`(controller.currentMediaItemIndex).thenReturn(0)
+        org.mockito.Mockito.`when`(controller.nextMediaItemIndex).thenReturn(1)
+        org.mockito.Mockito.`when`(controller.previousMediaItemIndex).thenReturn(androidx.media3.common.C.INDEX_UNSET)
+
+        withPlayer { activity ->
+            PhonePlaybackActivity::class.java.getDeclaredField("controller")
+                .apply { isAccessible = true }.set(activity, controller)
+            val adjacentMethod = PhonePlaybackActivity::class.java
+                .getDeclaredMethod("adjacentStation", Int::class.javaPrimitiveType)
+                .apply { isAccessible = true }
+
+            LivePlaybackHub.dispatch(PlaybackSignal.ChannelSelected(stations[0].channelId))
+            val prevAtStart = adjacentMethod.invoke(activity, 1) as? com.impostorlabs.streamingradio.data.RadioStation
+            val nextAtStart = adjacentMethod.invoke(activity, -1) as? com.impostorlabs.streamingradio.data.RadioStation
+            assertEquals(stations[2].channelId, prevAtStart?.channelId)
+            assertEquals(stations[1].channelId, nextAtStart?.channelId)
+
+            // At last index with REPEAT_MODE_OFF, nextMediaItemIndex is INDEX_UNSET (-1).
+            LivePlaybackHub.dispatch(PlaybackSignal.ChannelSelected(stations[2].channelId))
+            org.mockito.Mockito.`when`(controller.currentMediaItem).thenReturn(items[2])
+            org.mockito.Mockito.`when`(controller.currentMediaItemIndex).thenReturn(2)
+            org.mockito.Mockito.`when`(controller.nextMediaItemIndex).thenReturn(androidx.media3.common.C.INDEX_UNSET)
+            org.mockito.Mockito.`when`(controller.previousMediaItemIndex).thenReturn(1)
+            val nextAtEnd = adjacentMethod.invoke(activity, -1) as? com.impostorlabs.streamingradio.data.RadioStation
+            assertEquals(stations[0].channelId, nextAtEnd?.channelId)
+        }
+    }
+
     private fun withPlayer(check: (PhonePlayerActivity) -> Unit) {
         val host = Robolectric.buildActivity(PhonePlayerActivity::class.java)
         host.get().setTheme(R.style.Theme_StreamingRadioPhone)

@@ -167,7 +167,10 @@ internal object PhoneDiagnosticLog {
         runCatching {
             val prefs = AppPreferences(app)
             val repo = StationCatalog.get(app)
-            sb.appendLine("OnlineArtworkEnabled: ${prefs.onlineArtworkEnabled}, Stations: ${repo.all().size}")
+            sb.appendLine(
+                "OnlineArtworkEnabled: ${prefs.onlineArtworkEnabled}, Stations: ${repo.all().size}, " +
+                    "PlayMode: ${prefs.playMode.storageKey}, ActiveCollection: ${prefs.activeBrowseParent.ifBlank { "default" }}"
+            )
         }
 
         val capturedEvents = snapshotEvents()

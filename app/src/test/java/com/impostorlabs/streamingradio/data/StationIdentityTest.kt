@@ -475,6 +475,83 @@ class StationIdentityTest {
         assertTrue(replacement.revisions.value > revision)
     }
 
+    @Test
+    fun rotatingSessionQueryTokenPreservesChannelIdsFavoritesAndBijectionAcrossRestarts() = runBlocking {
+        var token = "aaaa1111bbbb2222"
+        val catalog = StationCatalog(context) {
+            """
+                #EXTM3U
+                #EXTINF:-1,Station One
+                https://radio.example/one?s=$token
+                #EXTINF:-1,Station Two
+                https://radio.example/two?s=$token
+                #EXTINF:-1,Station Three
+                https://radio.example/three?s=$token
+            """.trimIndent()
+        }
+        val source = catalog.savePlaylist("Live", "https://radio.example/playlist.m3u")
+        val initial = catalog.all()
+        assertEquals(3, initial.size)
+
+        val prefs = AppPreferences(context)
+        prefs.starredIds = setOf(initial[1].channelId)
+        LivePlaybackHub.dispatch(PlaybackSignal.ChannelSelected(initial[0].channelId))
+        settlePreferenceChanges(catalog)
+
+        // Simulate a 5-minute refresh where the server returns a rotated ?s= token on every URL.
+        token = "cccc3333dddd4444"
+        val refreshedCount = catalog.refreshPlaylists(force = true)
+        assertEquals(1, refreshedCount)
+
+        val afterRefresh = catalog.all()
+        assertEquals(initial.map { it.channelId }, afterRefresh.map { it.channelId })
+        assertEquals(
+            listOf(
+                "https://radio.example/one?s=cccc3333dddd4444",
+                "https://radio.example/two?s=cccc3333dddd4444",
+                "https://radio.example/three?s=cccc3333dddd4444"
+            ),
+            afterRefresh.map { it.streamUri }
+        )
+        assertEquals(listOf(afterRefresh[1]), catalog.starred())
+        assertFalse(catalog.isDetachedStarred(initial[1].channelId))
+
+        // Restarting the catalog must preserve every identity 1-to-1.
+        StationCatalog.resetForTest()
+        val restarted = StationCatalog(context) { error("Unexpected fetch") }
+        assertEquals(initial.map { it.channelId }, restarted.all().map { it.channelId })
+        assertEquals(listOf(afterRefresh[1]), restarted.starred())
+    }
+
+    @Test
+    fun distinctQueryDisambiguatedStreamsOnSameBasePathNeverCollide() = runBlocking {
+        var body = """
+            #EXTM3U
+            #EXTINF:-1,Channel 1
+            https://radio.example/live?channel=1
+            #EXTINF:-1,Channel 2
+            https://radio.example/live?channel=2
+        """.trimIndent()
+        val catalog = StationCatalog(context) { body }
+        catalog.savePlaylist("Multi", "https://radio.example/multi.m3u")
+        val initial = catalog.all()
+        assertEquals(2, initial.size)
+        assertNotEquals(initial[0].channelId, initial[1].channelId)
+
+        body = """
+            #EXTM3U
+            #EXTINF:-1,Channel 1
+            https://radio.example/live?channel=1
+            #EXTINF:-1,Channel 3
+            https://radio.example/live?channel=3
+        """.trimIndent()
+        catalog.refreshPlaylists(force = true)
+        val updated = catalog.all()
+        assertEquals(initial[0].channelId, updated[0].channelId)
+        assertNotEquals(initial[1].channelId, updated[1].channelId)
+        assertNotEquals(updated[0].channelId, updated[1].channelId)
+    }
+
     private suspend fun settlePreferenceChanges(catalog: StationCatalog) {
         // SharedPreferences may post callbacks to Main, and the catalog then
         // submits each observer transaction to its own serial worker.

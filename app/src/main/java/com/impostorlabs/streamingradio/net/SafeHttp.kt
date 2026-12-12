@@ -223,17 +223,38 @@ object SafeHttp {
         timeoutMs: Int = 8000,
         allowHttp: Boolean = false,
         allowedHosts: Set<String>? = null
+    ): ByteArray = getBytesInternal(
+        url = url,
+        maxBytes = maxBytes,
+        userAgent = userAgent,
+        timeoutMs = timeoutMs,
+        allowHttp = allowHttp,
+        allowedHosts = allowedHosts
+    )
+
+    @Throws(IOException::class)
+    internal fun getBytesInternal(
+        url: String,
+        maxBytes: Int,
+        userAgent: String,
+        timeoutMs: Int = 8000,
+        allowHttp: Boolean = false,
+        allowedHosts: Set<String>? = null,
+        cookieHeaderProvider: ((URL) -> String?)? = null,
+        onSetCookies: ((URL, List<String>) -> Unit)? = null
     ): ByteArray {
         if (maxBytes <= 0 || timeoutMs <= 0) {
             throw IOException("Invalid request bounds")
         }
         return exchange(
-            url,
-            userAgent,
-            timeoutMs,
-            allowHttp,
-            "GET",
-            allowedHosts
+            address = url,
+            agent = userAgent,
+            durationMillis = timeoutMs,
+            cleartextAllowed = allowHttp,
+            method = "GET",
+            permittedHosts = allowedHosts,
+            cookieHeaderProvider = cookieHeaderProvider,
+            onSetCookies = onSetCookies
         ) { channel, window ->
             readLimitedBody(channel, maxBytes, window)
         }
@@ -302,8 +323,33 @@ object SafeHttp {
         userAgent: String,
         timeoutMs: Int = 8000,
         allowHttp: Boolean = false
+    ): String = getTextWithCookies(
+        url = url,
+        maxBytes = maxBytes,
+        userAgent = userAgent,
+        timeoutMs = timeoutMs,
+        allowHttp = allowHttp
+    )
+
+    @Throws(IOException::class)
+    internal fun getTextWithCookies(
+        url: String,
+        maxBytes: Int,
+        userAgent: String,
+        timeoutMs: Int = 8000,
+        allowHttp: Boolean = false,
+        cookieHeaderProvider: ((URL) -> String?)? = null,
+        onSetCookies: ((URL, List<String>) -> Unit)? = null
     ): String {
-        val bytes = getBytes(url, maxBytes, userAgent, timeoutMs, allowHttp)
+        val bytes = getBytesInternal(
+            url = url,
+            maxBytes = maxBytes,
+            userAgent = userAgent,
+            timeoutMs = timeoutMs,
+            allowHttp = allowHttp,
+            cookieHeaderProvider = cookieHeaderProvider,
+            onSetCookies = onSetCookies
+        )
         return Charsets.UTF_8.newDecoder()
             .onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT)
@@ -436,6 +482,8 @@ object SafeHttp {
         method: String,
         permittedHosts: Set<String>? = null,
         extraHeaders: Map<String, String> = emptyMap(),
+        cookieHeaderProvider: ((URL) -> String?)? = null,
+        onSetCookies: ((URL, List<String>) -> Unit)? = null,
         receive: (HttpURLConnection, RequestWindow) -> T
     ): T {
         if (durationMillis <= 0) throw IOException("Invalid timeout")
@@ -455,9 +503,21 @@ object SafeHttp {
                     for ((headerName, headerValue) in extraHeaders) {
                         channel.setRequestProperty(headerName, headerValue)
                     }
+                    cookieHeaderProvider?.invoke(destination)?.takeIf { it.isNotBlank() }?.let { cookieHeader ->
+                        channel.setRequestProperty("Cookie", cookieHeader)
+                    }
 
                     val response = channel.responseCode
                     window.checkActive()
+                    if (onSetCookies != null && (response in 200..299 || response in redirectCodes)) {
+                        val setCookies = channel.headerFields.entries
+                            .filter { it.key.equals("Set-Cookie", ignoreCase = true) }
+                            .flatMap { it.value.orEmpty() }
+                            .filter { it.isNotBlank() }
+                        if (setCookies.isNotEmpty()) {
+                            onSetCookies(destination, setCookies)
+                        }
+                    }
                     if (response !in redirectCodes) {
                         if (response !in 200..299) {
                             throw HttpStatusException(

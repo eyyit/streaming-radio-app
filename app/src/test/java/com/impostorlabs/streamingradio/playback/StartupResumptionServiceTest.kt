@@ -2018,6 +2018,91 @@ class StartupResumptionServiceTest {
         }
     }
 
+    @Test
+    fun orderedSkipStaysInPlaylistOrderAfterRemoteRefreshRotatesSessionTokens() {
+        var token = "aaaa1111bbbb2222"
+        context.getSharedPreferences("playlist_library", Context.MODE_PRIVATE)
+            .edit().clear().putString("sources", "[]").commit()
+        StationCatalog.resetForTest()
+        val tokenizedCatalog = StationCatalog(context) {
+            """
+                #EXTM3U
+                #EXTINF:-1,Rap & Hip-Hop
+                https://radio.example/rap-hip-hop?s=$token
+                #EXTINF:-1,Radio Nova
+                https://radio.example/radio-nova?s=$token
+                #EXTINF:-1,Nova Soul
+                https://radio.example/nova-soul?s=$token
+            """.trimIndent()
+        }
+        kotlinx.coroutines.runBlocking {
+            tokenizedCatalog.savePlaylist("Hosted", "https://radio.example/playlist.m3u")
+        }
+        catalog = tokenizedCatalog
+        val initial = catalog.all()
+        assertEquals(3, initial.size)
+
+        withService { service, player, _, session ->
+            val listener = service.createTestPlayerListener()
+            player.addListener(listener)
+            try {
+                // Start playing station #1 (Rap & Hip-Hop) at index 0.
+                player.setMediaItems(
+                    initial.map {
+                        MediaItem.Builder()
+                            .setMediaId(it.sessionItemId)
+                            .setUri(it.streamUri)
+                            .build()
+                    },
+                    0,
+                    0L
+                )
+                player.prepare()
+                player.playWhenReady = true
+                shadowOf(Looper.getMainLooper()).idle()
+
+                // Simulate a background refresh rotating ?s= tokens mid-playback.
+                token = "cccc3333dddd4444"
+                kotlinx.coroutines.runBlocking {
+                    assertEquals(1, catalog.refreshPlaylists(force = true))
+                }
+                service.refreshQueueAroundCurrent()
+                shadowOf(Looper.getMainLooper()).idle()
+
+                // Queue must keep 3 unique items in exact playlist order (no prepended duplicate).
+                assertEquals(3, player.mediaItemCount)
+                assertEquals(0, player.currentMediaItemIndex)
+                assertEquals(
+                    initial.map { it.channelId },
+                    (0 until player.mediaItemCount).map {
+                        RadioStation.parseChannelId(player.getMediaItemAt(it).mediaId)
+                    }
+                )
+                assertEquals(
+                    "https://radio.example/radio-nova?s=cccc3333dddd4444",
+                    player.getMediaItemAt(1).localConfiguration?.uri?.toString()
+                )
+
+                // Next must advance to Radio Nova (index 1), then Nova Soul (index 2).
+                session.player.seekToNextMediaItem()
+                shadowOf(Looper.getMainLooper()).idle()
+                assertEquals(
+                    initial[1].channelId,
+                    RadioStation.parseChannelId(player.currentMediaItem?.mediaId)
+                )
+                session.player.seekToNextMediaItem()
+                shadowOf(Looper.getMainLooper()).idle()
+                assertEquals(
+                    initial[2].channelId,
+                    RadioStation.parseChannelId(player.currentMediaItem?.mediaId)
+                )
+            } finally {
+                player.removeListener(listener)
+                tokenizedCatalog.close()
+            }
+        }
+    }
+
     private fun pumpUntil(condition: () -> Boolean) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
         while (!condition() && System.nanoTime() < deadline) {
