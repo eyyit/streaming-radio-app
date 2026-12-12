@@ -2103,6 +2103,39 @@ class StartupResumptionServiceTest {
         }
     }
 
+    @Test
+    fun taskRemovedStopsPhonePlaybackAndPreservesAutomotivePlayback() {
+        val station = catalog.all().first()
+        withService { service, player, _, _ ->
+            player.setMediaItem(
+                MediaItem.Builder()
+                    .setMediaId(station.sessionItemId)
+                    .setUri(station.streamUri)
+                    .build()
+            )
+            player.prepare()
+            player.playWhenReady = true
+            pumpUntil { player.playbackState == Player.STATE_READY }
+
+            service.onTaskRemoved(Intent())
+            shadowOf(Looper.getMainLooper()).idle()
+
+            if (BuildConfig.IS_AUTOMOTIVE) {
+                assertTrue(player.playWhenReady)
+                assertEquals(Player.STATE_READY, player.playbackState)
+                assertFalse(shadowOf(service).isStoppedBySelf)
+
+                player.playWhenReady = false
+                service.onTaskRemoved(Intent())
+                assertTrue(shadowOf(service).isStoppedBySelf)
+            } else {
+                assertFalse(player.playWhenReady)
+                assertEquals(Player.STATE_IDLE, player.playbackState)
+                assertTrue(shadowOf(service).isStoppedBySelf)
+            }
+        }
+    }
+
     private fun pumpUntil(condition: () -> Boolean) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
         while (!condition() && System.nanoTime() < deadline) {

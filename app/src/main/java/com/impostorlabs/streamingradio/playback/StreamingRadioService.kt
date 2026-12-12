@@ -251,14 +251,20 @@ class StreamingRadioService : MediaLibraryService() {
     @androidx.annotation.OptIn(UnstableApi::class)
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = engine
-        if (
-            player == null ||
-            !player.playWhenReady ||
-            player.mediaItemCount == 0 ||
-            player.playbackState == Player.STATE_ENDED
-        ) {
-            stopSelf()
+        if (BuildConfig.IS_AUTOMOTIVE) {
+            if (
+                player == null ||
+                !player.playWhenReady ||
+                player.mediaItemCount == 0 ||
+                player.playbackState == Player.STATE_ENDED
+            ) {
+                stopSelf()
+            }
+            return
         }
+        player?.playWhenReady = false
+        player?.stop()
+        stopSelf()
     }
 
     @androidx.annotation.OptIn(UnstableApi::class)
