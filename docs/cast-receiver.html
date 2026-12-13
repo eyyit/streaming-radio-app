@@ -334,14 +334,14 @@
       // attempts bound automatic work to 109 seconds of waiting per failure run.
       // Fifteen uninterrupted seconds of playback earns a fresh retry budget.
       // A ten-second suspension is old enough to reconnect to current radio.
-      // Buffering stalls (25s) and silent playhead stalls (2 x 10s checks)
+      // Buffering stalls (12s) and silent playhead stalls (2 x 10s checks)
       // trigger automatic reconnect even when CAF emits no ERROR/MEDIA_FINISHED.
       // These are transport policies, independent of track-information timing.
       const timing = Object.freeze({
         retryWaits: Object.freeze([2000, 4000, 8000, 15000, 20000, 30000, 30000]),
         healthyWindow: 15000,
         freshAudioAfter: 10000,
-        bufferingStallMs: 25000,
+        bufferingStallMs: 12000,
         playheadCheckIntervalMs: 10000,
         playheadStallChecks: 2,
         senderDisconnectGraceMs: 15000
@@ -366,6 +366,8 @@
         station: "",
         stationName: "",
         wantsPlay: false,
+        explicitPause: false,
+        stalledBeforeSuspend: false,
         endpoints: [],
         endpoint: 0,
         attempts: 0,
@@ -670,10 +672,15 @@
         session[slot] = handle;
       }
 
-      function suspend(stopped) {
+      function suspend(stopped, explicit = false) {
         const alreadySuspended = isSuspended();
+        const transportState = player.getPlayerState && player.getPlayerState();
+        const wasStalled = !alreadySuspended &&
+          (session.phase === phase.filling || isRecovering() || transportState === "BUFFERING");
         retireWork();
         session.wantsPlay = false;
+        if (explicit) session.explicitPause = true;
+        session.stalledBeforeSuspend = alreadySuspended ? session.stalledBeforeSuspend : wasStalled;
         if (session.request) session.request.autoplay = false;
         if (!alreadySuspended) session.suspendedSince = Date.now();
         session.phase = stopped ? phase.stopped : phase.suspended;
@@ -734,14 +741,20 @@
         if (!hasMedia()) return true;
         if (session.phase === phase.exhausted) session.attempts = 0;
         session.wantsPlay = true;
+        session.explicitPause = false;
         const elapsed = session.suspendedSince === null ? 0 : Date.now() - session.suspendedSince;
         const transportState = player.getPlayerState && player.getPlayerState();
+        const needsFresh = session.stalledBeforeSuspend ||
+          elapsed >= timing.freshAudioAfter ||
+          transportState === "IDLE" ||
+          transportState === "BUFFERING";
+        session.stalledBeforeSuspend = false;
         retireWork();
         session.phase = phase.opening;
         session.suspendedSince = null;
         if (session.request) session.request.autoplay = true;
         showStatus("buffering", "Connecting");
-        if (elapsed < timing.freshAudioAfter && transportState !== "IDLE") {
+        if (!needsFresh) {
           armBufferingWatchdog();
           return false;
         }
@@ -770,6 +783,8 @@
           session.suspendedSince = null;
           session.phase = phase.opening;
           session.wantsPlay = request.autoplay !== false;
+          session.explicitPause = false;
+          session.stalledBeforeSuspend = false;
           // CAF's new LOAD establishes ownership; internal reloads retain it.
           session.ownerSenderId = typeof request.senderId === "string" && request.senderId.trim()
             ? request.senderId : "";
@@ -840,7 +855,7 @@
           artworkUrl: Array.isArray(images) && images.length ? images[0].url : ""
         });
         if (request.autoplay === false) {
-          suspend(false);
+          suspend(false, true);
         } else {
           showStatus("buffering", internal ? "Reconnecting..." : "Connecting");
           armBufferingWatchdog();
@@ -849,9 +864,15 @@
       }
 
       function heardAudio() {
-        // CAF notifications describe transport; only a command can revoke a
-        // listener's suspension. Late notifications must not restart recovery.
-        if (!hasMedia() || !session.wantsPlay || isSuspended()) return;
+        // CAF notifications describe transport; only a command can revoke an
+        // explicit listener suspension. If CAF internally paused then resumed
+        // without a user PAUSE command, revive playback tracking and watchdogs.
+        if (!hasMedia()) return;
+        if (!session.wantsPlay || isSuspended()) {
+          if (session.explicitPause || session.phase === phase.stopped) return;
+          session.wantsPlay = true;
+        }
+        session.stalledBeforeSuspend = false;
         session.phase = phase.audible;
         session.suspendedSince = null;
         if (session.request) session.request.autoplay = true;
@@ -938,6 +959,8 @@
         session.station = "";
         session.stationName = "";
         session.wantsPlay = false;
+        session.explicitPause = false;
+        session.stalledBeforeSuspend = false;
         session.endpoints = [];
         session.endpoint = 0;
         session.attempts = 0;
@@ -1062,7 +1085,7 @@
 
       player.setMessageInterceptor(messages.MessageType.LOAD, receiveLoad);
       for (const [name, handler] of [
-        ["PAUSE", data => { suspend(false); return data; }],
+        ["PAUSE", data => { suspend(false, true); return data; }],
         ["STOP", data => { resetSession(); return data; }],
         ["PLAY", data => resume() ? null : data]
       ]) {
@@ -1072,7 +1095,7 @@
         elements.toggleBtn.addEventListener("click", () => {
           if (!hasMedia()) return;
           if (wantsPause()) {
-            suspend(false);
+            suspend(false, true);
             player.pause();
           } else if (!resume()) {
             player.play();
@@ -1087,15 +1110,22 @@
           BUFFERING: () => {
             disarm("probation");
             disarmPlayhead();
-            if (!hasMedia() || !session.wantsPlay || isSuspended()) return;
+            if (!hasMedia()) return;
+            if (!session.wantsPlay || isSuspended()) {
+              if (session.explicitPause || session.phase === phase.stopped) return;
+              session.wantsPlay = true;
+              session.suspendedSince = null;
+              if (session.request) session.request.autoplay = true;
+            }
             if (session.wakeup === null) session.phase = phase.filling;
             showStatus("buffering", "Buffering");
             armBufferingWatchdog();
           },
           PAUSE: event => {
             if (!hasMedia() || (event && event.ended) ||
-                session.phase === phase.waiting || session.phase === phase.reconnecting) return;
-            suspend(session.phase === phase.stopped);
+                session.phase === phase.waiting || session.phase === phase.reconnecting ||
+                session.phase === phase.filling) return;
+            suspend(session.phase === phase.stopped, false);
           },
           MEDIA_FINISHED: event => {
             disarm("bufferingWatchdog");

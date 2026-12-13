@@ -247,15 +247,15 @@ function sampleLoadRequest(overrides = {}) {
   };
 }
 
-test('buffering stall watchdog reconnects after 25s when stuck connecting or buffering', () => {
+test('buffering stall watchdog reconnects after 12s when stuck connecting or buffering', () => {
   const r = bootReceiver();
   r.setPlayerState('BUFFERING');
   r.sendLoad(sampleLoadRequest());
 
-  r.clock.advance(24999);
+  r.clock.advance(11999);
   assert.equal(r.loads.length, 0);
 
-  // 25s stall fires recover(), then first backoff wait is 2s -> reload fires at +27s.
+  // 12s stall fires recover(), then first backoff wait is 2s -> reload fires at +14s.
   r.clock.advance(1);
   assert.equal(r.elements.get('statusText').textContent, 'Reconnecting...');
   r.clock.advance(2000);
@@ -267,6 +267,68 @@ test('buffering stall watchdog reconnects after 25s when stuck connecting or buf
   r.emit('PLAYING');
   r.clock.advance(9000);
   assert.equal(r.loads.length, 1);
+});
+
+test('unsolicited CAF PAUSE followed by BUFFERING revives buffering watchdog, while explicit PAUSE stays suspended', () => {
+  const r = bootReceiver();
+  r.sendLoad(sampleLoadRequest());
+  r.setPlayerState('PLAYING');
+  r.setCurrentTimeSec(12);
+  r.emit('PLAYING');
+
+  // Spurious CAF EventType.PAUSE (no MessageType.PAUSE) followed by BUFFERING.
+  r.setPlayerState('PAUSED');
+  r.emit('PAUSE', { ended: false });
+  assert.equal(r.elements.get('statusText').textContent, 'Paused');
+
+  r.setPlayerState('BUFFERING');
+  r.emit('BUFFERING');
+  assert.equal(r.elements.get('statusText').textContent, 'Buffering');
+
+  // Watchdog must be alive: 12s stall + 2s backoff triggers reconnect.
+  r.clock.advance(11999);
+  assert.equal(r.loads.length, 0);
+  r.clock.advance(1);
+  assert.equal(r.elements.get('statusText').textContent, 'Reconnecting...');
+  r.clock.advance(2000);
+  assert.equal(r.loads.length, 1);
+
+  // Explicit MessageType.PAUSE must NOT be undone by a late BUFFERING event.
+  r.setPlayerState('PLAYING');
+  r.emit('PLAYING');
+  r.sendMessage('PAUSE', {});
+  r.setPlayerState('BUFFERING');
+  r.emit('BUFFERING');
+  r.clock.advance(60000);
+  assert.equal(r.loads.length, 1, 'Explicit PAUSE must ignore late BUFFERING and not reconnect');
+  assert.equal(r.elements.get('statusText').textContent, 'Paused');
+});
+
+test('quick Pause-to-Play under 10s forces fresh reload if paused while buffering, but resumes directly after healthy playback', () => {
+  const r = bootReceiver();
+  r.sendLoad(sampleLoadRequest());
+  r.setPlayerState('PLAYING');
+  r.setCurrentTimeSec(20);
+  r.emit('PLAYING');
+
+  // Healthy playback: Pause -> 2s -> Play passes PLAY through to CAF without reload.
+  r.sendMessage('PAUSE', {});
+  r.setPlayerState('PAUSED');
+  r.clock.advance(2000);
+  const healthyResume = r.sendMessage('PLAY', { type: 'PLAY' });
+  assert.ok(healthyResume !== null, 'Healthy short pause should pass PLAY through to CAF');
+  assert.equal(r.loads.length, 0);
+
+  // Stalled playback: BUFFERING -> Pause -> 2s -> Play forces fresh reconnect load.
+  r.setPlayerState('BUFFERING');
+  r.emit('BUFFERING');
+  r.sendMessage('PAUSE', {});
+  r.setPlayerState('PAUSED');
+  r.clock.advance(2000);
+  const stalledResume = r.sendMessage('PLAY', { type: 'PLAY' });
+  assert.equal(stalledResume, null, 'Short pause after buffering should consume PLAY and issue fresh load');
+  assert.equal(r.loads.length, 1);
+  assert.equal(r.loads[0].autoplay, true);
 });
 
 test('playhead stall watchdog reconnects after 2 consecutive stagnant 10s checks while PLAYING', () => {
