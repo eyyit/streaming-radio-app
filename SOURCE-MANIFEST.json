@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "project": "Streaming Radio independent source candidate",
-  "gitHead": "4c3e8d8cd33371dbcf646b6a1bc7ffca057cefec",
+  "gitHead": "c60e39c053ffd4e6a389299919cea90326e47bbf",
   "workingTree": "clean",
   "hashAlgorithm": "SHA-256",
   "selfHashExcluded": true,
@@ -1497,8 +1497,8 @@
     },
     {
       "path": "docs/cast-receiver.html",
-      "size": 42812,
-      "sha256": "25f9f702f92caf7d5d6cfc8a9015f534a34acff2d1342c295f75d6fc791c2db5"
+      "size": 44280,
+      "sha256": "5dcd1270396a72aa509223b110f24a20c34ec5e2d0279aa9f3fe916ce560e35f"
     },
     {
       "path": "docs/DESIGN-SYSTEM.md",
@@ -1607,8 +1607,8 @@
     },
     {
       "path": "tools/cast-receiver.test.cjs",
-      "size": 22326,
-      "sha256": "ffd0a03974591696e911a746accc619037c839a479b83f21219c954cd8e2082f"
+      "size": 24771,
+      "sha256": "52e6a5ba780f59fe0edfae26f87153a5f3a4aec267f30d51fa1b73ac90e818d6"
     },
     {
       "path": "tools/check-dependencies.cjs",
