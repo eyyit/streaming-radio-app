@@ -171,6 +171,7 @@ class BluetoothSessionMetadataTest {
             assertEquals("Harbor Radio", initial.metaTitle)
             assertEquals("Harbor Radio", initial.metaArtist)
             if (!BuildConfig.IS_AUTOMOTIVE) {
+                assertEquals("Harbor Radio", initial.metaAlbum)
                 assertEquals(initial.metaTitle, initial.queueTitle)
                 assertEquals(initial.metaArtist, initial.queueSubtitle)
                 assertEquals(initial.metaAlbum, initial.queueDescription)
@@ -186,6 +187,7 @@ class BluetoothSessionMetadataTest {
             assertEquals("Pink Floyd", track1.metaArtist)
             assertEquals(station.channelId, RadioStation.parseChannelId(track1.metaMediaId))
             if (!BuildConfig.IS_AUTOMOTIVE) {
+                assertEquals("Harbor Radio", track1.metaAlbum)
                 assertEquals(track1.metaTitle, track1.queueTitle)
                 assertEquals(track1.metaArtist, track1.queueSubtitle)
                 assertEquals(track1.metaAlbum, track1.queueDescription)
@@ -202,6 +204,7 @@ class BluetoothSessionMetadataTest {
             assertEquals("Daft Punk", track2.metaArtist)
             assertEquals(station.channelId, RadioStation.parseChannelId(track2.metaMediaId))
             if (!BuildConfig.IS_AUTOMOTIVE) {
+                assertEquals("Harbor Radio", track2.metaAlbum)
                 assertEquals(track2.metaTitle, track2.queueTitle)
                 assertEquals(track2.metaArtist, track2.queueSubtitle)
                 assertEquals(track2.metaAlbum, track2.queueDescription)

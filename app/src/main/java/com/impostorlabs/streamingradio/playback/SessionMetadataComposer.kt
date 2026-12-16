@@ -223,12 +223,16 @@ class SessionMetadataComposer(
     ): MediaMetadata {
         val category = normalizeText(station.category)
         val collection = normalizeText(collectionName)
-        val album = collection.ifBlank { station.title }
+        val album = if (BuildConfig.IS_AUTOMOTIVE) {
+            collection.takeIf { it.isNotEmpty() }
+        } else {
+            normalizeText(station.title).ifBlank { collection }
+        }
         val subtitle = if (BuildConfig.IS_AUTOMOTIVE) category else station.title
         val description = if (BuildConfig.IS_AUTOMOTIVE) {
             joinDescription(category, collection)
         } else {
-            album
+            album.orEmpty()
         }
 
         return radioStationBuilder(
@@ -240,7 +244,7 @@ class SessionMetadataComposer(
             .setArtist(station.title)
             .setStation(station.title)
             .setSubtitle(subtitle)
-            .setAlbumTitle(if (BuildConfig.IS_AUTOMOTIVE) collection.takeIf { it.isNotEmpty() } else album)
+            .setAlbumTitle(album)
             .setGenre(category)
             .setDescription(description)
             .setReleaseYear(null)
@@ -268,9 +272,17 @@ class SessionMetadataComposer(
 
         val collection = normalizeText(collectionName)
         val compactQuality = normalizeText(audioSpecs?.summaryLine())
-        val album = normalizeText(eligibleMeta?.releaseTitle)
-            .ifBlank { collection }
-            .ifBlank { station.title }
+        val releaseTitle = normalizeText(eligibleMeta?.releaseTitle)
+        val album = if (BuildConfig.IS_AUTOMOTIVE) {
+            releaseTitle
+                .ifBlank { collection }
+                .ifBlank { station.title }
+        } else {
+            // Bluetooth AVRCP only carries title/artist/album (not station), so
+            // put the station name first in album instead of the collection label.
+            joinDescription(normalizeText(station.title), releaseTitle)
+                .ifBlank { collection }
+        }
         val artist = if (musicAnnouncement != null) {
             selectedTrackPerformer(musicAnnouncement, eligibleMeta)
         } else {

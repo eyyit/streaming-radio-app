@@ -324,12 +324,15 @@ class NowPlayingMetadataTest {
             else "Catalog Artist",
             metadata.subtitle.toString()
         )
-        assertEquals("Night Signals", metadata.albumTitle.toString())
+        assertEquals(
+            if (BuildConfig.IS_AUTOMOTIVE) "Night Signals" else "Harbor Radio · Night Signals",
+            metadata.albumTitle.toString()
+        )
         assertEquals("Alternative", metadata.genre.toString())
         assertEquals(1987, metadata.releaseYear)
         assertEquals(
             if (BuildConfig.IS_AUTOMOTIVE) "Harbor Radio · Evening Mix"
-            else "Night Signals",
+            else "Harbor Radio · Night Signals",
             metadata.description.toString()
         )
         assertEquals(
@@ -364,7 +367,10 @@ class NowPlayingMetadataTest {
         )
         assertEquals("Catalog Title", metadata.title.toString())
         assertEquals("Catalog Artist", metadata.artist.toString())
-        assertEquals("Night Signals", metadata.albumTitle.toString())
+        assertEquals(
+            if (BuildConfig.IS_AUTOMOTIVE) "Night Signals" else "Harbor Radio · Night Signals",
+            metadata.albumTitle.toString()
+        )
         assertFalse(AppPreferences(context).showReleaseYear)
     }
 
@@ -404,7 +410,7 @@ class NowPlayingMetadataTest {
         val expectedDescription = if (BuildConfig.IS_AUTOMOTIVE) {
             "Harbor Radio · Evening Mix"
         } else {
-            "Night Signals"
+            "Harbor Radio · Night Signals"
         }
 
         assertEquals(expectedDescription, metadata.description.toString())
@@ -421,7 +427,10 @@ class NowPlayingMetadataTest {
 
         assertEquals("Afterglow", metadata.title.toString())
         assertEquals("Northbound", metadata.artist.toString())
-        assertEquals("Evening Mix", metadata.albumTitle.toString())
+        assertEquals(
+            if (BuildConfig.IS_AUTOMOTIVE) "Evening Mix" else "Harbor Radio",
+            metadata.albumTitle.toString()
+        )
 
         val withoutCollection = compose(meta = null, collection = " ")
         assertEquals("Afterglow", withoutCollection.title.toString())
@@ -436,7 +445,10 @@ class NowPlayingMetadataTest {
 
         assertEquals("Commercial break: Sponsor", metadata.title.toString())
         assertEquals("Harbor Radio", metadata.artist.toString())
-        assertEquals("Evening Mix", metadata.albumTitle.toString())
+        assertEquals(
+            if (BuildConfig.IS_AUTOMOTIVE) "Evening Mix" else "Harbor Radio",
+            metadata.albumTitle.toString()
+        )
         assertNull(metadata.releaseYear)
     }
 
