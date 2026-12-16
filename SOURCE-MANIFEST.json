@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "project": "Streaming Radio independent source candidate",
-  "gitHead": "c60e39c053ffd4e6a389299919cea90326e47bbf",
+  "gitHead": "08eaaa5d6e2cda43ee3184e16e17a282b8df8192",
   "workingTree": "clean",
   "hashAlgorithm": "SHA-256",
   "selfHashExcluded": true,
@@ -447,8 +447,8 @@
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/SessionMetadataComposer.kt",
-      "size": 15030,
-      "sha256": "16bc03bbccab49d4cc6c103a28aebff2f2f085884cafd9b66745f2703c2b30ac"
+      "size": 15500,
+      "sha256": "3314389da35a7cfdd155ca4a6c7d4f2a5e019d05498d0b964657a52b8afce246"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/StationArtworkPageCoordinator.kt",
@@ -1132,8 +1132,8 @@
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/BluetoothSessionMetadataTest.kt",
-      "size": 11630,
-      "sha256": "c7d735531a15a35c7f4661938de1c1bd111778ad8f9665399e31974b21560724"
+      "size": 11820,
+      "sha256": "bd3da51052a747f79c372c275ff29941ea89c64f5dfecc9694ee4d10ccf33199"
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/BrowsePageTest.kt",
@@ -1207,8 +1207,8 @@
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/NowPlayingMetadataTest.kt",
-      "size": 18762,
-      "sha256": "e9bec65fd003205b4dc7a7235668b7e3978ff7b116cba3563837b99d9bba4157"
+      "size": 19168,
+      "sha256": "0aae7625878f3a41d60f7aee2427dade82bd8e2135e18b15ecb14516b0e8cab6"
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/PackedMp3Id3ExtractorTest.kt",
@@ -1548,7 +1548,7 @@
     {
       "path": "gradle.properties",
       "size": 286,
-      "sha256": "00903c3044ebbdb1d6b68c07fb4019fb1965b9ecca8364a4e437522dadb321f1"
+      "sha256": "48da93f75de28ccf914e8882732b75b73b667a9b9978699e39ded8c21b79662f"
     },
     {
       "path": "gradle/wrapper/gradle-wrapper.jar",
