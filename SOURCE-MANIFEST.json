@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "project": "Streaming Radio independent source candidate",
-  "gitHead": "08eaaa5d6e2cda43ee3184e16e17a282b8df8192",
+  "gitHead": "b124eb4e33d5f1b7035f6bdf9cac03732d5c69dd",
   "workingTree": "clean",
   "hashAlgorithm": "SHA-256",
   "selfHashExcluded": true,
@@ -331,6 +331,11 @@
       "sha256": "a654e168846c10e7b5ac75d18c0fdd905af891800c9d504dd6a276709780dd86"
     },
     {
+      "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/AndroidAutoHost.kt",
+      "size": 1306,
+      "sha256": "79c3728fe9296b00ea8cba18bb3dcad11ba2cad12b9b733b4b60cb17a4204e77"
+    },
+    {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/ArtworkAccessPolicy.kt",
       "size": 9963,
       "sha256": "696d27ae58231ba653b6034e117bc28d1e29e7762f9e9880715b9395346be812"
@@ -372,8 +377,8 @@
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/BrowseTreeResolver.kt",
-      "size": 14897,
-      "sha256": "624fe084c69ecd30fadfbf1b1c5bade5a989a500a0dd7c0dee7223334b572f81"
+      "size": 15832,
+      "sha256": "ddb5dcf8df80d6c4526c0fcfe29083eeddc4a28beb3a435b4c6bc3da55e6b6dc"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/CatalogSearchTerms.kt",
@@ -432,8 +437,8 @@
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/NativeSessionControls.kt",
-      "size": 2214,
-      "sha256": "81ed7ae6cad66e6e3d09791036e1e9f412856c064b4c22e835d210678cb35d6e"
+      "size": 2766,
+      "sha256": "caab433ba59f2c0d5f5b7d4c4f0d8c5cac4dfd3efecdd39c0a8f0ecbd1ba6f79"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/PlayerConnectionLabel.kt",
@@ -447,8 +452,8 @@
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/SessionMetadataComposer.kt",
-      "size": 15500,
-      "sha256": "3314389da35a7cfdd155ca4a6c7d4f2a5e019d05498d0b964657a52b8afce246"
+      "size": 16716,
+      "sha256": "86f295da433bf8bc94b1a55709fa3a517887dfb7ed7d4c1af8562a023dd909a9"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/StationArtworkPageCoordinator.kt",
@@ -482,18 +487,18 @@
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/StreamingRadioLibraryCallback.kt",
-      "size": 16404,
-      "sha256": "fe75a5826667240c7c5ad10bc417af65e269eca8dddc42861c0ca6fcb69c10e1"
+      "size": 17023,
+      "sha256": "ac8a21d72c5e8d4d13737d2fe68d108712fedd8a3abe349aa714784be986ea3c"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/StreamingRadioService.kt",
-      "size": 99962,
-      "sha256": "923aa5d9340627585ba5ed26ca3f1f098e2fa44cde517922b86cf84a1b30b497"
+      "size": 107118,
+      "sha256": "6b81fb94344a716967e983bd45dbe82447f1483fdffb2c91e8dc44f36ce64d31"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/StreamMetadataCoordinator.kt",
-      "size": 25456,
-      "sha256": "3f8c141ecfef2a1098135d4f23d74acf88756bb7e00e5e01cd36928a3c85dd46"
+      "size": 25809,
+      "sha256": "75bb72b224adbe9f19c97596b4ba2d1b11473a80bd9d5ace089abe6427dd95e4"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/StreamRecoveryCoordinator.kt",
@@ -682,8 +687,8 @@
     },
     {
       "path": "app/src/main/res/values/session_icons.xml",
-      "size": 205,
-      "sha256": "9bbaad6b72f13b7eedb80e5024bf2955149b51d14c43bb8a024478841377fbaf"
+      "size": 310,
+      "sha256": "1ad35fd8dce7caa45df678e4b5637e2e331867a96cc659f4dea9af62b8e0db8a"
     },
     {
       "path": "app/src/main/res/values/strings.xml",
@@ -987,8 +992,8 @@
     },
     {
       "path": "app/src/phone/res/values/session_icons.xml",
-      "size": 224,
-      "sha256": "550e8ddddf8a0105546e1c81ee1004f635c7b2349c0803566907cdbf27ae1ed2"
+      "size": 332,
+      "sha256": "6a3613f779959d400ca3e6d7b4b9c12b09b2de7d4592fffcd71f3ee1f1b0bccb"
     },
     {
       "path": "app/src/phone/res/values/strings.xml",
@@ -1104,6 +1109,11 @@
       "path": "app/src/test/java/com/impostorlabs/streamingradio/ParkedUxPolicyTest.kt",
       "size": 12600,
       "sha256": "68c69484518e2d26b036e3490b094a591d0dea628ff3b5799f349ee09acf0dcc"
+    },
+    {
+      "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/AndroidAutoModeTest.kt",
+      "size": 14852,
+      "sha256": "8993f83a6651ff72f51062d68e6237b03378e4292391ebb8d4a37e21ff31af61"
     },
     {
       "path": "app/src/test/java/com/impostorlabs/streamingradio/playback/ArtworkAccessPolicyTest.kt",
@@ -1548,7 +1558,7 @@
     {
       "path": "gradle.properties",
       "size": 286,
-      "sha256": "48da93f75de28ccf914e8882732b75b73b667a9b9978699e39ded8c21b79662f"
+      "sha256": "ba5e9b817415c6fe9e6008b8e431899387e9980d6f294720db48e1e32ab694f2"
     },
     {
       "path": "gradle/wrapper/gradle-wrapper.jar",
