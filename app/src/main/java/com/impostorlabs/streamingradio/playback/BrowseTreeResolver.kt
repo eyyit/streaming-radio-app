@@ -31,7 +31,8 @@ internal class BrowseTreeResolver(
     private val settings: AppPreferences,
     private val composer: SessionMetadataComposer,
     private val isAutomotive: Boolean,
-    private val discoverStations: () -> List<RadioStation> = { emptyList() }
+    private val discoverStations: () -> List<RadioStation> = { emptyList() },
+    private val isAndroidAuto: Boolean = false
 ) {
     private class CollectionDescriptor(
         val title: () -> String,
@@ -226,10 +227,10 @@ internal class BrowseTreeResolver(
     }
 
     private fun childAddresses(address: String): List<String>? = when (address) {
-        ROUTE_HOME -> if (isAutomotive) {
-            if (catalog.all().isEmpty()) AUTOMOTIVE_EMPTY_ROOT else AUTOMOTIVE_ROOT
-        } else {
-            PHONE_ROOT
+        ROUTE_HOME -> when {
+            isAutomotive -> if (catalog.all().isEmpty()) AUTOMOTIVE_EMPTY_ROOT else AUTOMOTIVE_ROOT
+            isAndroidAuto -> ANDROID_AUTO_ROOT
+            else -> PHONE_ROOT
         }
         ROUTE_LISTS -> {
             val base = if (isAutomotive) AUTOMOTIVE_COLLECTION_FOLDERS else COLLECTION_FOLDERS
@@ -256,10 +257,14 @@ internal class BrowseTreeResolver(
         scope: String?,
         starredIds: Set<String>
     ): MediaMetadata {
-        val composed = composer.composeStationItemMetadata(station, scope?.let(::label))
+        val composed = composer.composeStationItemMetadata(
+            station,
+            scope?.let(::label),
+            androidAuto = isAndroidAuto
+        )
         val isStarred = station.channelId in starredIds
         val mergedExtras = Bundle(composed.extras ?: Bundle.EMPTY).apply {
-            if (isAutomotive) {
+            if (isAutomotive || isAndroidAuto) {
                 putInt("android.media.browse.CONTENT_STYLE_SINGLE_ITEM_HINT", 1)
             }
             putStringArrayList(
@@ -303,14 +308,21 @@ internal class BrowseTreeResolver(
 
     private fun node(address: String): MediaItem {
         val title = label(address)
-        val metadata = MediaMetadata.Builder()
+        val metadataBuilder = MediaMetadata.Builder()
             .setTitle(title)
             .setDisplayTitle(title)
             .setIsBrowsable(true)
             .setIsPlayable(isCollection(address))
             .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
             .setExtras(if (address == ROUTE_HOME) rootExtras() else Bundle())
-            .build()
+        if (isAndroidAuto) {
+            ANDROID_AUTO_FOLDER_ICONS[address]?.let { iconName ->
+                metadataBuilder.setArtworkUri(
+                    ArtworkContentProvider.drawableContentUri(context, iconName)
+                )
+            }
+        }
+        val metadata = metadataBuilder.build()
 
         return MediaItem.Builder()
             .setMediaId(address)
@@ -359,11 +371,24 @@ internal class BrowseTreeResolver(
 
         val AUTOMOTIVE_EMPTY_ROOT = listOf(ROUTE_DISCOVER)
         val AUTOMOTIVE_ROOT = listOf(ROUTE_CURRENT, ROUTE_LISTS, ROUTE_DISCOVER)
+        val ANDROID_AUTO_ROOT = listOf(
+            ROUTE_STARRED,
+            ROUTE_CATALOG,
+            ROUTE_LISTS,
+            ROUTE_HISTORY
+        )
         val PHONE_ROOT = listOf(
             ROUTE_STARRED,
             ROUTE_CATALOG,
             ROUTE_HISTORY,
             ROUTE_CATEGORIES
+        )
+        val ANDROID_AUTO_FOLDER_ICONS = mapOf(
+            ROUTE_STARRED to "ic_star_filled_aa",
+            ROUTE_CATALOG to "ic_radio",
+            ROUTE_LISTS to "ic_control_list",
+            ROUTE_HISTORY to "ic_session_most_listened",
+            ROUTE_CATEGORIES to "ic_control_grid"
         )
         val AUTOMOTIVE_COLLECTION_FOLDERS = listOf(
             ROUTE_CATALOG,

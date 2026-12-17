@@ -32,6 +32,16 @@ internal object NativeSessionControls {
         offersArtworkRefresh = true
     )
 
+    private val androidAutoHost = HostPresentation(
+        roots = listOf(
+            StreamingRadioService.ROUTE_STARRED,
+            StreamingRadioService.ROUTE_CATALOG,
+            StreamingRadioService.ROUTE_LISTS,
+            StreamingRadioService.ROUTE_HISTORY
+        ),
+        offersArtworkRefresh = true
+    )
+
     private val phoneHost = HostPresentation(
         roots = listOf(
             StreamingRadioService.ROUTE_STARRED,
@@ -43,14 +53,19 @@ internal object NativeSessionControls {
     )
 
     @Suppress("UNUSED_PARAMETER")
-    fun rootIds(automotive: Boolean, hasFavorites: Boolean): List<String> =
-        presentationFor(automotive).roots.toList()
+    fun rootIds(
+        automotive: Boolean,
+        hasFavorites: Boolean,
+        androidAuto: Boolean = false
+    ): List<String> =
+        presentationFor(automotive, androidAuto).roots.toList()
 
     fun playerActions(
         automotive: Boolean,
-        artworkEnabled: Boolean
+        artworkEnabled: Boolean,
+        androidAuto: Boolean = false
     ): List<PlayerAction> {
-        val host = presentationFor(automotive)
+        val host = presentationFor(automotive, androidAuto)
         val capabilities = buildSet {
             add(Capability.EDIT_FAVORITES)
             add(Capability.CHANGE_PLAY_MODE)
@@ -64,6 +79,12 @@ internal object NativeSessionControls {
             .map { it.action }
     }
 
-    private fun presentationFor(automotive: Boolean): HostPresentation =
-        if (automotive) automotiveHost else phoneHost
+    private fun presentationFor(
+        automotive: Boolean,
+        androidAuto: Boolean
+    ): HostPresentation = when {
+        automotive -> automotiveHost
+        androidAuto -> androidAutoHost
+        else -> phoneHost
+    }
 }

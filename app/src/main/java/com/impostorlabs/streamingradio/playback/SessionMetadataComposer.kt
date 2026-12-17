@@ -219,7 +219,8 @@ class SessionMetadataComposer(
 
     fun composeStationItemMetadata(
         station: RadioStation,
-        collectionName: String? = null
+        collectionName: String? = null,
+        androidAuto: Boolean = false
     ): MediaMetadata {
         val category = normalizeText(station.category)
         val collection = normalizeText(collectionName)
@@ -228,11 +229,14 @@ class SessionMetadataComposer(
         } else {
             normalizeText(station.title).ifBlank { collection }
         }
-        val subtitle = if (BuildConfig.IS_AUTOMOTIVE) category else station.title
-        val description = if (BuildConfig.IS_AUTOMOTIVE) {
-            joinDescription(category, collection)
-        } else {
-            album.orEmpty()
+        val subtitle = when {
+            BuildConfig.IS_AUTOMOTIVE -> category
+            androidAuto -> category
+            else -> station.title
+        }
+        val description = when {
+            BuildConfig.IS_AUTOMOTIVE || androidAuto -> joinDescription(category, collection)
+            else -> album.orEmpty()
         }
 
         return radioStationBuilder(
@@ -259,7 +263,8 @@ class SessionMetadataComposer(
         trackArtworkUri: Uri?,
         collectionName: String?,
         diagnosticMode: Boolean,
-        artworkLoading: Boolean = false
+        artworkLoading: Boolean = false,
+        androidAuto: Boolean = false
     ): MediaMetadata {
         val musicAnnouncement = announcement?.takeIf { it.isMusicTrack }
         val eligibleMeta = recordingMeta.takeIf { musicAnnouncement != null }
@@ -272,7 +277,9 @@ class SessionMetadataComposer(
 
         val collection = normalizeText(collectionName)
         val compactQuality = normalizeText(audioSpecs?.summaryLine())
+        val visibleQuality = if (prefs.showAudioQuality) compactQuality else ""
         val releaseTitle = normalizeText(eligibleMeta?.releaseTitle)
+        val normalizedStation = normalizeText(station.title)
         val album = if (BuildConfig.IS_AUTOMOTIVE) {
             releaseTitle
                 .ifBlank { collection }
@@ -280,7 +287,7 @@ class SessionMetadataComposer(
         } else {
             // Bluetooth AVRCP only carries title/artist/album (not station), so
             // put the station name first in album instead of the collection label.
-            joinDescription(normalizeText(station.title), releaseTitle)
+            joinDescription(normalizedStation, releaseTitle)
                 .ifBlank { collection }
         }
         val artist = if (musicAnnouncement != null) {
@@ -291,7 +298,8 @@ class SessionMetadataComposer(
 
         val effectivePlayMode = prefs.playMode.effective(prefs.mostListenedModeEnabled)
         val playModeLabel = if (
-            BuildConfig.IS_AUTOMOTIVE && effectivePlayMode != QueuePlayMode.SAVED_ORDER
+            (BuildConfig.IS_AUTOMOTIVE || androidAuto) &&
+            effectivePlayMode != QueuePlayMode.SAVED_ORDER
         ) {
             effectivePlayMode.label
         } else {
@@ -311,14 +319,31 @@ class SessionMetadataComposer(
             compactAutomotiveLayout = BuildConfig.IS_AUTOMOTIVE
         )
 
-        // On Phone, keep QueueItem description (title/subtitle/description) aligned with
-        // MediaMetadata (title/artist/album) so AOSP Bluetooth AVRCP MediaPlayerWrapper
+        val resolvedTitle = trackLines.headline.ifBlank { station.title }
+        // On Phone without Android Auto, keep QueueItem description (title/subtitle/description)
+        // aligned with MediaMetadata (title/artist/album) so AOSP Bluetooth AVRCP MediaPlayerWrapper
         // passes isMetadataSynced() and immediately dispatches track updates.
-        val subtitle = if (BuildConfig.IS_AUTOMOTIVE) hostLines.subtitle else artist
+        // On projected Android Auto, Coolwalk only renders title + subtitle, so surface the
+        // station name (and context when no music track is active) in subtitle.
+        val subtitle = when {
+            BuildConfig.IS_AUTOMOTIVE -> hostLines.subtitle
+            androidAuto && musicAnnouncement != null ->
+                joinDescription(trackLines.detail.ifBlank { artist }, normalizedStation)
+            androidAuto -> {
+                if (!resolvedTitle.equals(station.title, ignoreCase = true)) {
+                    joinDescription(normalizedStation, visibleQuality)
+                } else {
+                    joinDescription(collection, visibleQuality, playModeLabel)
+                        .ifBlank { normalizedStation }
+                }
+            }
+            else -> artist
+        }
         val description = when {
-            !BuildConfig.IS_AUTOMOTIVE -> album
-            artworkLoading -> hostLines.description
-            else -> hostLines.description
+            BuildConfig.IS_AUTOMOTIVE -> hostLines.description
+            androidAuto -> joinDescription(collection, visibleQuality, playModeLabel)
+                .ifBlank { album }
+            else -> album
         }
 
         val extras = stationExtras(station).apply {

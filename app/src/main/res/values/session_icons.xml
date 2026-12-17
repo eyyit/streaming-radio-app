@@ -1,4 +1,5 @@
 <resources>
     <item name="ic_session_shuffle_on" type="drawable">@drawable/ic_shuffle_on_aa</item>
     <item name="ic_session_shuffle_off" type="drawable">@drawable/ic_shuffle_off_aa</item>
+    <item name="ic_session_most_listened" type="drawable">@drawable/ic_play_mode_most_listened_aa</item>
 </resources>

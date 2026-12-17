@@ -57,18 +57,22 @@ internal class StreamingRadioLibraryCallback(
         val subscriptions: MutableMap<MediaSession.ControllerInfo, MutableSet<String>>
 
         fun controllerAccess(controller: MediaSession.ControllerInfo): MediaControllerAccessPolicy.Access
+        fun onControllerConnected(controller: MediaSession.ControllerInfo) {}
+        fun onControllerDisconnected(controller: MediaSession.ControllerInfo) {}
         fun sessionCommands(
             access: MediaControllerAccessPolicy.Access,
-            isNotification: Boolean
+            isNotification: Boolean,
+            isAndroidAuto: Boolean = false
         ): SessionCommands
         fun playerCommands(
             access: MediaControllerAccessPolicy.Access,
-            isNotification: Boolean
+            isNotification: Boolean,
+            isAndroidAuto: Boolean = false
         ): Player.Commands
         fun transportButtons(): List<CommandButton>
         fun customCommandAllowed(access: MediaControllerAccessPolicy.Access, action: String): Boolean
         fun dispatchCustomAction(action: String, args: Bundle): SessionResult
-        fun resolver(): BrowseTreeResolver
+        fun resolver(controller: MediaSession.ControllerInfo? = null): BrowseTreeResolver
         fun stationForMediaId(mediaId: String?): RadioStation?
         fun searchStations(query: String): List<RadioStation>
         fun ensureDiscoverLoaded()
@@ -90,7 +94,8 @@ internal class StreamingRadioLibraryCallback(
         fun resolveSelection(
             mediaItems: List<MediaItem>,
             startIndex: Int,
-            startPositionMs: Long
+            startPositionMs: Long,
+            controller: MediaSession.ControllerInfo? = null
         ): MediaSession.MediaItemsWithStartPosition
     }
 
@@ -107,9 +112,11 @@ internal class StreamingRadioLibraryCallback(
             return MediaSession.ConnectionResult.reject()
         }
         val isNotification = session.isMediaNotificationController(controller)
+        val isAndroidAuto = AndroidAutoHost.isAndroidAutoController(controller)
+        host.onControllerConnected(controller)
         return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-            .setAvailableSessionCommands(host.sessionCommands(access, isNotification))
-            .setAvailablePlayerCommands(host.playerCommands(access, isNotification))
+            .setAvailableSessionCommands(host.sessionCommands(access, isNotification, isAndroidAuto))
+            .setAvailablePlayerCommands(host.playerCommands(access, isNotification, isAndroidAuto))
             .setCustomLayout(
                 if (access.controlPlayback) host.transportButtons() else emptyList()
             )
@@ -122,6 +129,7 @@ internal class StreamingRadioLibraryCallback(
     ) {
         host.subscriptions.remove(controller)
         host.forgetArtworkPage(controller, null)
+        host.onControllerDisconnected(controller)
     }
 
     override fun onMediaButtonEvent(
@@ -192,7 +200,7 @@ internal class StreamingRadioLibraryCallback(
         if (host.isStopped || !host.controllerAccess(browser).controlPlayback) {
             return libraryError(SessionError.ERROR_PERMISSION_DENIED)
         }
-        val tree = host.resolver()
+        val tree = host.resolver(browser)
         if (params?.isRecent == true) {
             val recentParams = LibraryParams.Builder()
                 .setRecent(true)
@@ -232,7 +240,7 @@ internal class StreamingRadioLibraryCallback(
         if (page < 0 || pageSize <= 0) {
             return libraryError(SessionError.ERROR_BAD_VALUE)
         }
-        val tree = host.resolver()
+        val tree = host.resolver(browser)
         val matches = host.searchStations(query)
         val items = BrowsePage.map(matches, page, pageSize) { station ->
             val scope = if (host.catalog?.findById(station.channelId) != null) {
@@ -253,7 +261,7 @@ internal class StreamingRadioLibraryCallback(
         if (host.isStopped || !host.controllerAccess(browser).controlPlayback) {
             return libraryError(SessionError.ERROR_PERMISSION_DENIED)
         }
-        val item = host.resolver().item(mediaId)
+        val item = host.resolver(browser).item(mediaId)
             ?: return libraryError(SessionError.ERROR_BAD_VALUE)
         return Futures.immediateFuture(LibraryResult.ofItem(item, null))
     }
@@ -272,7 +280,7 @@ internal class StreamingRadioLibraryCallback(
         if (page < 0 || pageSize <= 0) {
             return libraryError(SessionError.ERROR_BAD_VALUE)
         }
-        val tree = host.resolver()
+        val tree = host.resolver(browser)
         val canonicalParent = tree.canonicalParent(parentId)
         if (canonicalParent == StreamingRadioService.ROUTE_DISCOVER) {
             return host.loadDiscoverChildren(browser, page, pageSize, params)
@@ -292,7 +300,7 @@ internal class StreamingRadioLibraryCallback(
         if (host.isStopped || !host.controllerAccess(browser).controlPlayback) {
             return libraryError(SessionError.ERROR_PERMISSION_DENIED)
         }
-        val tree = host.resolver()
+        val tree = host.resolver(browser)
         val canonicalParent = tree.canonicalParent(parentId)
         val items = tree.children(parentId, 0, Int.MAX_VALUE)
             ?: return libraryError(SessionError.ERROR_BAD_VALUE)
@@ -349,7 +357,7 @@ internal class StreamingRadioLibraryCallback(
             return deniedPlayback()
         }
         return selectionFuture {
-            host.resolveSelection(mediaItems, startIndex, startPositionMs)
+            host.resolveSelection(mediaItems, startIndex, startPositionMs, controller)
         }
     }
 
@@ -362,7 +370,7 @@ internal class StreamingRadioLibraryCallback(
             return deniedPlayback()
         }
         return try {
-            val tree = host.resolver()
+            val tree = host.resolver(controller)
             val parent = tree.activeParent()
             val resolved = mediaItems.map { request ->
                 val station = host.stationForMediaId(tree.canonicalParent(request.mediaId))

@@ -41,7 +41,8 @@ internal class StreamMetadataCoordinator(
     private val collectionLabel: () -> String,
     private val hideTrackArtwork: () -> Boolean,
     private val readArtworkUri: () -> String?,
-    private val writeArtworkUri: (String?) -> Unit
+    private val writeArtworkUri: (String?) -> Unit,
+    private val isAndroidAuto: () -> Boolean = { false }
 ) {
     private data class ArtworkOwner(
         val generation: Long,
@@ -189,7 +190,8 @@ internal class StreamMetadataCoordinator(
             collectionName = collectionLabel(),
             diagnosticMode = BuildConfig.DEBUG,
             artworkLoading = matchesAnnouncement &&
-                snapshot.artworkBusy && artworkIsEnabled()
+                snapshot.artworkBusy && artworkIsEnabled(),
+            androidAuto = isAndroidAuto()
         )
         val flash = subtitleFlashText
         val metadata = if (flash != null) {
@@ -658,6 +660,10 @@ internal class StreamMetadataCoordinator(
     ): String {
         val fingerprintSource = if (BuildConfig.IS_AUTOMOTIVE) {
             artwork?.toString() ?: return station.sessionItemId
+        } else if (isAndroidAuto()) {
+            "${metadata.title ?: ""}\u0000${metadata.subtitle ?: ""}\u0000" +
+                "${metadata.artist ?: ""}\u0000${metadata.albumTitle ?: ""}\u0000" +
+                "${artwork?.toString().orEmpty()}"
         } else {
             if (announcement == null && artwork == null) return station.sessionItemId
             "${metadata.title ?: ""}\u0000${metadata.artist ?: ""}\u0000" +
