@@ -1,10 +1,10 @@
 # Streaming Radio project instructions
 
-Read `README.md`, `docs/WORKSTREAMS.md`, and `docs/DESIGN-SYSTEM.md` first, then relevant source/docs only. Keep docs, manifests, and legal notices synchronized whenever code/tools/configuration/behavior/validation changes. Preserve quota using the personal quota-routing skill and bounded cheaper workers when useful.
+Read `README.md`, `docs/WORKSTREAMS.md`, and `docs/DESIGN-SYSTEM.md` first, then relevant source/docs only. Keep docs, manifests, and legal notices synchronized whenever code/tools/configuration/behavior/validation changes.
 
 ## Authorization
 
-Local prototype/release preparation and emulator testing only. No commits, pushes, Play uploads, physical Volvo actions or broadcaster correspondence without explicit new authorization. Verify the named virtual target and Driver user10 before mutation: primary emulator-5580/StreamingRadio_AAOS_API33; separate audio diagnostic emulator-5582/StreamingRadio_AAOS_API35. Never address a physical device. Preserve user data and unrelated changes. The private53 library was removed by explicit instruction. A hosted test playlist may now be present; verify current state and preserve user imports. Never restore the private53 backup, import fixtures, or add a starter without approval.
+Build, test, emulator verification, and configured test-device (ADB/Cast) verification are pre-approved when requested. Do not push to GitHub, upload to Google Play, take physical Volvo vehicle actions, or send broadcaster correspondence unless a release or that specific action was explicitly requested. Preserve user data and unrelated changes. The private53 library was removed by explicit instruction. A hosted test playlist may be present; verify current state and preserve user imports. Never restore the private53 backup, import fixtures, or add a starter without approval.
 
 ## Phone and AAOS parity
 
@@ -49,12 +49,12 @@ Streaming Radio by Impostor Labs. Debug com.impostorlabs.streamingradio.debug; p
 
 Streaming Radio is an independent Impostor Labs codebase licensed under Apache License 2.0 (`LICENSE`). Do not copy or incorporate code from external copyleft or third-party repositories without explicit license review and notice updates in `THIRD-PARTY-NOTICES.md`.
 
-## Mandatory UI change discipline
-The Preserve approved design / consistency section of docs/DESIGN-SYSTEM.md applies to EVERY view. Requested sizing fixes must not alter fonts, icons, labels, controls or layout elsewhere. Equivalent rows use shared typography and dimensions. Verify installed rendering against approved references before reporting completion. Approved native full-area Settings (S8 revision 2) uses36sp labels, equal minimum112dp rows scaled for font size, a36sp/80dp header, themed28sp/72dp Done, and a108x54dp switch with a44dp white thumb. Other existing settings layouts retain22sp labels/56dp rows and18sp action text. Approved P8 revision 3 keeps128dp station rows and112dp logos, with80dp action targets/56dp glyphs centered vertically on the right; reserve caption space to prevent overlaps. These are standing requirements, not optional per-task suggestions.
+## UI change discipline
+The Preserve approved design / consistency section of `docs/DESIGN-SYSTEM.md` applies to every view. Requested sizing fixes must not alter fonts, icons, labels, controls or layout elsewhere. Equivalent rows use shared typography and dimensions. Verify installed rendering against approved references before reporting completion. Approved native full-area Settings (S8 revision 2) uses 36sp labels, equal minimum 112dp rows scaled for font size, a 36sp/80dp header, themed 28sp/72dp Done, and a 108x54dp switch with a 44dp white thumb. Other existing settings layouts retain 22sp labels/56dp rows and 18sp action text. Approved P8 revision 3 keeps 128dp station rows and 112dp logos, with 80dp action targets/56dp glyphs centered vertically on the right; reserve caption space to prevent overlaps. These are standing requirements, not optional per-task suggestions.
 
-Public-source preparation must reconcile app/src deletions as well as additions. Do not overlay an export onto upstream while retaining obsolete source/tests. CI tools/check-source-tree.cjs checks the Git app/src inventory before compilation. Preserve executable mode for gradlew. All Done buttons use the active theme accent/onAccent; Back/Cancel stay neutral.
+Public-source preparation must reconcile app/src deletions as well as additions. Do not overlay an export onto upstream while retaining obsolete source/tests. CI `tools/check-source-tree.cjs` checks the Git `app/src` inventory before compilation. Preserve executable mode for `gradlew`. All Done buttons use the active theme accent/onAccent; Back/Cancel stay neutral.
 
-Before publishing a candidate, run tools/verify-automotive.cjs from a fresh checkout of that exact commit. GitHub runs the same driver. Report commit/working-tree identity and full versus preflight scope; a developer debug build is not publication verification. Do not operate the emulator unless explicitly authorized for the current task.
+Before publishing a candidate, run `tools/verify-automotive.cjs` from a fresh checkout of that exact commit. GitHub runs the same driver. Report commit/working-tree identity and full versus preflight scope; a developer debug build is not publication verification.
 
 
 ## Approved collection and artwork contract (5 November 2026)
