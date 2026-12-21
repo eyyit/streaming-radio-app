@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "project": "Streaming Radio independent source candidate",
-  "gitHead": "b124eb4e33d5f1b7035f6bdf9cac03732d5c69dd",
+  "gitHead": "e03d0712ea0575e3f34f8377568ddc3fd3bbcaff",
   "workingTree": "clean",
   "hashAlgorithm": "SHA-256",
   "selfHashExcluded": true,
@@ -42,8 +42,8 @@
     },
     {
       "path": "AGENTS.md",
-      "size": 6244,
-      "sha256": "5d91b9dae2777a0dd4c75fd4c55232f57a0b6fd7964e76ee54b7ce78ec60b3de"
+      "size": 7168,
+      "sha256": "ac3f06c8db63ebb85de1f73674d8c08ab0da42152b8a9fa7bf89f22a5f971368"
     },
     {
       "path": "app/build.gradle.kts",
@@ -737,8 +737,8 @@
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneCastController.kt",
-      "size": 121482,
-      "sha256": "f64e9560887d5e5c225075b45ce6e9d677c305a74ad41ffed88fee63af8fc454"
+      "size": 124030,
+      "sha256": "debf38760eb129c5ac3703b1dc135b903061eb16838ae895697edc025c2a5c77"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneCastHandoffLease.kt",
@@ -757,8 +757,8 @@
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneCastNativeSession.kt",
-      "size": 24049,
-      "sha256": "4b2ed9d8136a42e84ada2adeb412fb31d2112a3d8d2d43c5d70dbc4b487d9018"
+      "size": 25316,
+      "sha256": "44d55f32f7a315dafc1e9c6c7ad3a283272cffc6095e9c2b027eb28bd08c6742"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneCastOptionsProvider.kt",
@@ -777,8 +777,8 @@
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneCastRouting.kt",
-      "size": 64704,
-      "sha256": "9f029ba3bae6ec63eebd96a6aff005833955c85310aced5cd302d6c96e0ae35f"
+      "size": 64831,
+      "sha256": "64f9310f71ef3141bc5f3dab6ace760b6735f161ca2953e2e95e31863483f6eb"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneCastSpeakerCoordinator.kt",
@@ -1402,8 +1402,8 @@
     },
     {
       "path": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastNotificationTest.kt",
-      "size": 10086,
-      "sha256": "2440e0db5eb5e54205859cc8baa573a10fb5d6bbe76e0e86146abb771141a6d9"
+      "size": 13343,
+      "sha256": "6a3d19550484d9da31bd3c4e9397e1cea5eef4828714d74389b288ce3d996762"
     },
     {
       "path": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastOptionsProviderTest.kt",
@@ -1417,8 +1417,8 @@
     },
     {
       "path": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastResilienceTest.kt",
-      "size": 102677,
-      "sha256": "e3c26df38f44bc50374fbafd2ff567c2768036a2a7a09b16af99ebd375645ff1"
+      "size": 110848,
+      "sha256": "e2142db140265f29ffddc370aca6ffadc8304f4fb8ebbf03a081e885ee0c15f2"
     },
     {
       "path": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastSpeakerCoordinatorTest.kt",
@@ -1507,8 +1507,8 @@
     },
     {
       "path": "docs/cast-receiver.html",
-      "size": 44280,
-      "sha256": "5dcd1270396a72aa509223b110f24a20c34ec5e2d0279aa9f3fe916ce560e35f"
+      "size": 44533,
+      "sha256": "90c1747e23e45a3762d6dde16f28abcedb1124ae3542e4473daba5fbff05c51d"
     },
     {
       "path": "docs/DESIGN-SYSTEM.md",
@@ -1551,6 +1551,16 @@
       "sha256": "e04e5485f1c34360bde331b2ce2c8a4f5f3386bc3cd0b45a93f3ae308b137c3d"
     },
     {
+      "path": "docs/REGRESSION-LOCKS.json",
+      "size": 21951,
+      "sha256": "c803d8377b991922ad0f071c285dd693d49faf4ad42d4ccd612f5cefd97631f1"
+    },
+    {
+      "path": "docs/REGRESSION-LOCKS.md",
+      "size": 2628,
+      "sha256": "875a66ce0259da4bfbe44d36e00171a32d423c113dee6556c3596bbff59fcf05"
+    },
+    {
       "path": "docs/WORKSTREAMS.md",
       "size": 8522,
       "sha256": "dd951d1e6ce9071bd216b5e339d883782dc6f5ca55bba2ba124c3650980070c9"
@@ -1558,7 +1568,7 @@
     {
       "path": "gradle.properties",
       "size": 286,
-      "sha256": "ba5e9b817415c6fe9e6008b8e431899387e9980d6f294720db48e1e32ab694f2"
+      "sha256": "0634da379ff50fb8e0d8641e2e5f82283bca578a0fc558138264012a38a13ebd"
     },
     {
       "path": "gradle/wrapper/gradle-wrapper.jar",
@@ -1617,8 +1627,8 @@
     },
     {
       "path": "tools/cast-receiver.test.cjs",
-      "size": 24771,
-      "sha256": "52e6a5ba780f59fe0edfae26f87153a5f3a4aec267f30d51fa1b73ac90e818d6"
+      "size": 26180,
+      "sha256": "77ba6ac2af53ed11fdf3133bcecfdaf676c6cf5a7c1819b63f7363b151086ca3"
     },
     {
       "path": "tools/check-dependencies.cjs",
@@ -1629,6 +1639,16 @@
       "path": "tools/check-dependencies.test.cjs",
       "size": 5189,
       "sha256": "45d1c78899b74f4e2f176a5b484152aa98b759260ae4e0255eead2787499c213"
+    },
+    {
+      "path": "tools/check-regression-locks.cjs",
+      "size": 6071,
+      "sha256": "0725c7cc112446b0ab3fed54480cac5ddc65fcd849f9d75b7cf1927d711118d2"
+    },
+    {
+      "path": "tools/check-regression-locks.test.cjs",
+      "size": 4162,
+      "sha256": "5dc6fcdac6d51b44a1c1abfa3ddd7f255cd3d99253ac22ef220a789b412c87aa"
     },
     {
       "path": "tools/check-source-tree.cjs",
@@ -1662,8 +1682,8 @@
     },
     {
       "path": "tools/export-public-source.cjs",
-      "size": 13345,
-      "sha256": "767a24e3ecb30b7ea2d05ba3d87728c2001b93f474e514e4ffa769b31d3625c2"
+      "size": 13500,
+      "sha256": "1fabf56ef70cef43e8d04b8639fb9c5249cd429bf86858bf6b7b1706b09ef463"
     },
     {
       "path": "tools/export-public-source.test.cjs",
@@ -1672,13 +1692,13 @@
     },
     {
       "path": "tools/verify-automotive.cjs",
-      "size": 11803,
-      "sha256": "9fde713c10def20fc179705ae1b3e052667879ffd44db164cd3de378b14af803"
+      "size": 11868,
+      "sha256": "0fa9d66914857171dee81015f62c2ca62425a2737665a8af51bf5f15ee1e19bf"
     },
     {
       "path": "tools/verify-automotive.test.cjs",
-      "size": 22957,
-      "sha256": "e3450ffd98be5d3eae02316c33d57b9c376fb4a9a7f7494e94dbdfdeef2167e0"
+      "size": 23038,
+      "sha256": "d0108780ccab88dc320dbdad26262197ec4b3fb9156f5afef48411e9ec3a835b"
     }
   ],
   "warnings": [
