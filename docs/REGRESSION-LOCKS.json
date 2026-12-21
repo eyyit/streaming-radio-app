@@ -1,0 +1,516 @@
+{
+  "formatVersion": 1,
+  "description": "Append-only CI-enforced regression lock registry for Streaming Radio. Never remove, skip, or weaken a locked check without explicit owner authorization.",
+  "locks": [
+    {
+      "id": "LOCK-001",
+      "domain": "Cast Playback",
+      "introducedIn": "56.3",
+      "summary": "Station switches while casting must never reuse stale local.currentTracks MIME from the previous station.",
+      "checks": [
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastResilienceTest.kt",
+          "test": "stationSwitchWithStalePreviousTracksNeverSendsPreviousCodecForExplicitUrl"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastResilienceTest.kt",
+          "test": "extensionlessStationSwitchWithStalePreviousTracksWaitsForFreshProbeInsteadOfSendingPreviousCodec"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastResilienceTest.kt",
+          "test": "queueNavigationWithStalePreviousTracksWaitsForFreshProbe"
+        }
+      ]
+    },
+    {
+      "id": "LOCK-002",
+      "domain": "Cast Receiver",
+      "introducedIn": "56.3",
+      "summary": "Sender LOAD(autoplay=false) followed by immediate PLAY must resume directly without issuing a second player.load().",
+      "checks": [
+        {
+          "kind": "node-test",
+          "file": "tools/cast-receiver.test.cjs",
+          "test": "sender autoplay=false load followed by immediate PLAY resumes without double-loading"
+        }
+      ]
+    },
+    {
+      "id": "LOCK-003",
+      "domain": "Cast Receiver",
+      "introducedIn": "56.3",
+      "summary": "Cast receiver buffering stall watchdog must preserve >= 25s runway for multi-speaker group sync.",
+      "checks": [
+        {
+          "kind": "numeric-min",
+          "file": "docs/cast-receiver.html",
+          "pattern": "bufferingStallMs:\\s*(\\d+)",
+          "min": 25000
+        },
+        {
+          "kind": "node-test",
+          "file": "tools/cast-receiver.test.cjs",
+          "test": "buffering stall watchdog reconnects after 25s when stuck connecting or buffering"
+        }
+      ]
+    },
+    {
+      "id": "LOCK-004",
+      "domain": "Cast Receiver",
+      "introducedIn": "56.0",
+      "summary": "Explicit Pause during real buffering forces fresh live-edge reload on quick Play; unsolicited CAF PAUSE does not kill watchdogs.",
+      "checks": [
+        {
+          "kind": "node-test",
+          "file": "tools/cast-receiver.test.cjs",
+          "test": "quick Pause-to-Play under 10s forces fresh reload if paused while buffering, but resumes directly after healthy playback"
+        },
+        {
+          "kind": "node-test",
+          "file": "tools/cast-receiver.test.cjs",
+          "test": "unsolicited CAF PAUSE followed by BUFFERING revives buffering watchdog, while explicit PAUSE stays suspended"
+        },
+        {
+          "kind": "node-test",
+          "file": "tools/cast-receiver.test.cjs",
+          "test": "teardown EventType.PAUSE during recovery does not cancel reconnect, explicit MessageType.PAUSE does"
+        }
+      ]
+    },
+    {
+      "id": "LOCK-005",
+      "domain": "Cast Notification",
+      "introducedIn": "56.3",
+      "summary": "PhoneCastNativeSession.sync() must deduplicate identical notifications to prevent Android NotificationManager shedding.",
+      "checks": [
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastNotificationTest.kt",
+          "test": "identicalSyncUpdatesDeduplicateNotificationManagerNotifyCalls"
+        }
+      ]
+    },
+    {
+      "id": "LOCK-006",
+      "domain": "Cast Multi-Speaker & Receiver Ownership",
+      "introducedIn": "54.5",
+      "summary": "Keep Cast sheet open on first speaker select (R8-safe) and This Phone switch, preserve zero-jump layout, 4-7 speaker bounce commit reselect, and receiver ownerToken + CAST-01 sticky clear.",
+      "checks": [
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastLegacyRouteVolumeTest.kt",
+          "test": "initialCastChooserBlocksNonExplicitDismissOnFirstSpeakerSelectEvenUnderR8Merging"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastLegacyRouteVolumeTest.kt",
+          "test": "switchingFromSpeakersToThisPhoneKeepsDialogOpenInIdleStateUntilExplicitClose"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastLegacyRouteVolumeTest.kt",
+          "test": "unifiedCastSheetKeepsExactLayoutAndScrollPositionWhenSelectingSpeakerFromIdle"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastSpeakerCoordinatorTest.kt",
+          "test": "addingBounceSchedulesFastCommitReselectWithoutBurningRetryAndCapsAtMax"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastSpeakerCoordinatorTest.kt",
+          "test": "postSettleRollbackAutoRecoversOnceQuietlyAndReportsDisconnectIfRecoveryFails"
+        },
+        {
+          "kind": "node-test",
+          "file": "tools/cast-receiver.test.cjs",
+          "test": "ownerToken allows owner reconnect with new senderId after 15s grace without leaking token or lifting CAST-01"
+        },
+        {
+          "kind": "node-test",
+          "file": "tools/cast-receiver.test.cjs",
+          "test": "CAST-01 sticky clear survives reconnect and distinguishes empty track art from explicit clear"
+        }
+      ]
+    },
+    {
+      "id": "LOCK-007",
+      "domain": "Cast R8 & Release Hygiene",
+      "introducedIn": "54.3",
+      "summary": "R8 keep rules must preserve PhoneCastOptionsProvider and PhoneCastVerboseLog must stay disabled in release.",
+      "checks": [
+        {
+          "kind": "file-regex",
+          "file": "app/proguard-rules.pro",
+          "pattern": "-keep\\s+class\\s+com\\.impostorlabs\\.streamingradio\\.phone\\.PhoneCastOptionsProvider"
+        },
+        {
+          "kind": "file-regex",
+          "file": "app/proguard-rules.pro",
+          "pattern": "-keep\\s+class\\s+\\*\\s+implements\\s+com\\.google\\.android\\.gms\\.cast\\.framework\\.OptionsProvider"
+        },
+        {
+          "kind": "file-regex",
+          "file": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneCastVerboseLog.kt",
+          "pattern": "\\bconst\\s+val\\s+ENABLED\\s*=\\s*false\\b"
+        }
+      ]
+    },
+    {
+      "id": "LOCK-008",
+      "domain": "AAOS Hardware Controls",
+      "introducedIn": "54.2",
+      "summary": "AAOS steering-wheel and console Next/Previous hardware buttons and verified legacy/Media3 system controller trust must never regress.",
+      "checks": [
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/playback/StartupResumptionServiceTest.kt",
+          "test": "automotivePhysicalNextPreviousButtonsAdvanceAndRewindStations"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/playback/StartupResumptionServiceTest.kt",
+          "test": "onConnectAndCustomCommandsHonorVerifiedLegacyMediaController"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/playback/StartupResumptionServiceTest.kt",
+          "test": "media3SystemControllerIsTrustedOnAutomotiveWhileThirdPartyRemainsDenied"
+        }
+      ]
+    },
+    {
+      "id": "LOCK-009",
+      "domain": "AAOS Cold-Boot Resumption",
+      "introducedIn": "55.2",
+      "summary": "Cold-boot AAOS media session must prime the preferred station idle without autoplay and start immediately on physical Play/Pause dial press.",
+      "checks": [
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/playback/StartupResumptionServiceTest.kt",
+          "test": "coldServiceStartPrimesPreferredStationIdleWithoutAutoplayOrVisit"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/playback/StartupResumptionServiceTest.kt",
+          "test": "playOnColdPrimedIdlePlayerPreparesAndStartsPlayback"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/playback/StartupResumptionServiceTest.kt",
+          "test": "coldServiceStartAcceptsPhysicalPlayPauseDialAndStartsPlayback"
+        }
+      ]
+    },
+    {
+      "id": "LOCK-010",
+      "domain": "AAOS Native Playback & Discover",
+      "introducedIn": "55.4",
+      "summary": "AAOS preserves repeat-off lock, codec/bitrate metadata toggle, universal transport buttons, and live/offline Discover tab fallback.",
+      "checks": [
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/playback/StartupResumptionServiceTest.kt",
+          "test": "automotiveRemovesNativeShuffleCommandAndPreparesIdleOrderedSkips"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/playback/StartupResumptionServiceTest.kt",
+          "test": "automotiveModeCycleUpdatesDescriptionAndFlashesSubtitleWhenPaused"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/playback/StartupResumptionServiceTest.kt",
+          "test": "emptyAutomotiveCatalogPutsDiscoverFirstAndProvidesBrowseDirectoryFallback"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/playback/StartupResumptionServiceTest.kt",
+          "test": "offlineEmptyAutomotiveDiscoverReturnsBrowseDirectoryResolutionError"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/playback/NowPlayingMetadataTest.kt",
+          "test": "automotiveShowAudioQualityToggleSwitchesBetweenStationAndCodecLayouts"
+        }
+      ]
+    },
+    {
+      "id": "LOCK-011",
+      "domain": "Phone Bluetooth AVRCP",
+      "introducedIn": "56.1",
+      "summary": "Phone Bluetooth AVRCP legacy session must stay in sync across ICY track changes, show station name in album metadata, and reject spoofed controllers.",
+      "checks": [
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/playback/BluetoothSessionMetadataTest.kt",
+          "test": "phoneLegacySessionKeepsQueueAndMetadataInSyncAcrossIcyTrackChanges"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/playback/BluetoothSessionMetadataTest.kt",
+          "test": "trustedBluetoothLegacyControllersAreAcceptedAndSpoofedControllersRejected"
+        }
+      ]
+    },
+    {
+      "id": "LOCK-012",
+      "domain": "Android Auto Play Mode",
+      "introducedIn": "56.2",
+      "summary": "Android Auto Coolwalk profile keeps tabs/icons, Artist · Station subtitle, full active-collection queue, voice search, and swipe-away survival.",
+      "checks": [
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/playback/AndroidAutoModeTest.kt",
+          "test": "nativeSessionControlsExposeAndroidAutoProfile"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/playback/AndroidAutoModeTest.kt",
+          "test": "composerSurfacesStationNameInSubtitleAndRemovesDuplicateBrowseSubtitlesForAndroidAuto"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/playback/AndroidAutoModeTest.kt",
+          "test": "browseTreeForAndroidAutoIncludesPlaylistsAndTabIcons"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/playback/AndroidAutoModeTest.kt",
+          "test": "serviceEnablesFullQueueFeedbackVoiceSearchAndSwipeSurvivalForAndroidAuto"
+        }
+      ]
+    },
+    {
+      "id": "LOCK-013",
+      "domain": "Phone Lifecycle",
+      "introducedIn": "56.0",
+      "summary": "Swiping phone app away from recents stops local phone playback while preserving AAOS and Android Auto playback.",
+      "checks": [
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/playback/StartupResumptionServiceTest.kt",
+          "test": "taskRemovedStopsPhonePlaybackAndPreservesAutomotivePlayback"
+        }
+      ]
+    },
+    {
+      "id": "LOCK-014",
+      "domain": "Playlist Identity & Order",
+      "introducedIn": "55.9",
+      "summary": "Rotating tokenized remote playlist URLs must preserve station IDs, favorites, and ordered skip sequence across refreshes and restarts.",
+      "checks": [
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/data/StationIdentityTest.kt",
+          "test": "rotatingSessionQueryTokenPreservesChannelIdsFavoritesAndBijectionAcrossRestarts"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/data/StationIdentityTest.kt",
+          "test": "distinctQueryDisambiguatedStreamsOnSameBasePathNeverCollide"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/playback/StartupResumptionServiceTest.kt",
+          "test": "orderedSkipStaysInPlaylistOrderAfterRemoteRefreshRotatesSessionTokens"
+        }
+      ]
+    },
+    {
+      "id": "LOCK-015",
+      "domain": "Upgrade Migration",
+      "introducedIn": "51.0",
+      "summary": "v49 upgrade migration must preserve preferences, catalog identities, custom art, and detached favorites idempotently.",
+      "checks": [
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/data/LegacyUpgradeMigrationTest.kt",
+          "test": "migratesV49PreferencesAndCatalogIdentitiesIdempotently"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/data/LegacyUpgradeMigrationTest.kt",
+          "test": "migratesLegacyCustomArtFilesPlaylistRouteSortFlagAndDetachedFavoritesSchema"
+        }
+      ]
+    },
+    {
+      "id": "LOCK-016",
+      "domain": "Mobile Library Scroll Stability",
+      "introducedIn": "55.8",
+      "summary": "Mobile library and playlists must stay at top on open and never jump on same-station refresh.",
+      "checks": [
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneFlowUiTest.kt",
+          "test": "libraryLaunchStaysAtTopWhenLastPlayedStationIsDownTheList"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneFlowUiTest.kt",
+          "test": "initialNonScrollingRevealDoesNotJumpOnSameStationRefreshOrShrink"
+        }
+      ]
+    },
+    {
+      "id": "LOCK-017",
+      "domain": "Public Directory & Stream Probe",
+      "introducedIn": "55.1",
+      "summary": "Radio directory filters, quality sort, custom playlist persistence, ICY probe, and SafeHttp deadline enforcement must never regress.",
+      "checks": [
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/data/DirectoryBrowseTest.kt",
+          "test": "filterAndSortByCodecBitrateAndOrder"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/data/DirectoryBrowseTest.kt",
+          "test": "qualitySortRanksCodecEfficiencyAboveRawBitrate"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/data/DirectoryBrowseTest.kt",
+          "test": "reorderLocalPlaylistPersistsAcrossReload"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/data/StreamProbeTest.kt",
+          "test": "safeHttpTotalDeadlineExpiresWhileResponseHeadersKeepArriving"
+        }
+      ]
+    },
+    {
+      "id": "LOCK-018",
+      "domain": "Artwork Matching & Normalization",
+      "introducedIn": "54.8",
+      "summary": "TrackArtworkResolver keeps fuzzy/Deezer hip-hop matches and multi-artist lookup behavior intact.",
+      "checks": [
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/playback/TrackArtworkResolverTest.kt",
+          "test": "acceptLookupCandidateKeepsHipHopFuzzyMatchesThatStrictFilterRejects"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/playback/TrackArtworkResolverTest.kt",
+          "test": "featuredArtistMatchingRequiresAllCredits"
+        }
+      ]
+    },
+    {
+      "id": "LOCK-019",
+      "domain": "Station Logos & Cover Carousel",
+      "introducedIn": "54.0",
+      "summary": "Cold-restart station logos render on first frame without phantom blink, and 3D cover carousel faces stay connected in both drag directions.",
+      "checks": [
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneStationAdapterUpdateTest.kt",
+          "test": "coldRestartPersistentLogoIsReadyInTheBoundStationRow"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneStationAdapterUpdateTest.kt",
+          "test": "unchangedCachedStationThumbnailsDoNotEmitPhantomOnLoadedCallbacks"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneFlowUiTest.kt",
+          "test": "expandedArtworkFacesStayConnectedAcrossBothDragDirections"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneFlowUiTest.kt",
+          "test": "coverWheelHoldsStationDetailsUntilTheFaceSettles"
+        }
+      ]
+    },
+    {
+      "id": "LOCK-020",
+      "domain": "Artwork Trust Boundary & Privacy",
+      "introducedIn": "50.0",
+      "summary": "StreamArtwork HTTPS exact-host allowlist and redirect boundaries must stay fail-closed.",
+      "checks": [
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/net/StreamArtworkPolicyTest.kt",
+          "test": "acceptsExactHttpsHostsAndDefaultPort"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/net/StreamArtworkPolicyTest.kt",
+          "test": "rejectsUntrustedInitialTargetsEvenInDebugHttpMode"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/test/java/com/impostorlabs/streamingradio/net/StreamArtworkPolicyTest.kt",
+          "test": "redirectsKeepTheSameBoundary"
+        }
+      ]
+    },
+    {
+      "id": "LOCK-021",
+      "domain": "Play Billing Tip Jar",
+      "introducedIn": "55.7",
+      "summary": "Play Billing 9 Tip Jar reads oneTimePurchaseOfferDetailsList and passes offerToken with legacy fallback.",
+      "checks": [
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneTipJarTest.kt",
+          "test": "selectTipOfferPrefersPurchaseOptionsListWithOfferTokenAndFallsBackToLegacy"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneTipJarTest.kt",
+          "test": "tipJarDialogDisplaysAllTiersIncludingOpenTierAndHandlesPurchase"
+        }
+      ]
+    },
+    {
+      "id": "LOCK-022",
+      "domain": "Phone Play-Mode & Brand Identity",
+      "introducedIn": "55.6",
+      "summary": "Phone play-mode vectors, visible captions, and waveform launcher foreground must stay intact.",
+      "checks": [
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneFlowUiTest.kt",
+          "test": "phonePlayModeAndSessionShuffleDrawablesResolveToVectorAssets"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneFlowUiTest.kt",
+          "test": "phoneDockPlayModeCaptionReflectsActiveMode"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneFlowUiTest.kt",
+          "test": "phoneLauncherForegroundUsesWaveform"
+        }
+      ]
+    },
+    {
+      "id": "LOCK-023",
+      "domain": "CI Lock & Receiver Verification",
+      "introducedIn": "56.3",
+      "summary": "verify-automotive.cjs (and GitHub Actions CI) must always run cast-receiver.test.cjs and check-regression-locks.test.cjs.",
+      "checks": [
+        {
+          "kind": "file-regex",
+          "file": "tools/verify-automotive.cjs",
+          "pattern": "'cast-receiver\\.test\\.cjs'"
+        },
+        {
+          "kind": "file-regex",
+          "file": "tools/verify-automotive.cjs",
+          "pattern": "'check-regression-locks\\.test\\.cjs'"
+        }
+      ]
+    }
+  ]
+}

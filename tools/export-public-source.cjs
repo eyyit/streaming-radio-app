@@ -146,6 +146,8 @@ for (const sourceFile of [
 }
 addFile('docs/WORKSTREAMS.md');
 addFile('docs/FEATURE-ACCEPTANCE.md');
+addFile('docs/REGRESSION-LOCKS.json');
+addFile('docs/REGRESSION-LOCKS.md');
 addFile('docs/DESIGN-SYSTEM.md');
 addFile('docs/privacy.html');
 addFile('docs/cast-receiver.html');
@@ -161,6 +163,7 @@ addFile('.cursor/rules/streaming-radio-parity.mdc');
 addFile('.cursor/rules/streaming-radio-feature-preservation.mdc');
 for (const sourceFile of [
   'tools/check-dependencies.cjs', 'tools/check-dependencies.test.cjs',
+  'tools/check-regression-locks.cjs', 'tools/check-regression-locks.test.cjs',
   'tools/cast-receiver.test.cjs',
   '.github/workflows/android-ci.yml', '.github/dependabot.yml'
 ]) {

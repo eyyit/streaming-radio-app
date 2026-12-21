@@ -136,6 +136,7 @@ function sourceCheck(root, env) {
 function toolTests(root, env) {
   const verificationTests = [
     'check-dependencies.test.cjs', 'check-source-tree.test.cjs',
+    'check-regression-locks.test.cjs', 'cast-receiver.test.cjs',
     'verify-automotive.test.cjs', 'export-public-source.test.cjs', 'docker-build.test.cjs'
   ].map(testFile => path.join(root, 'tools', testFile));
   run(process.execPath, [

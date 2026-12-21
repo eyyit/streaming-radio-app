@@ -105,7 +105,18 @@ class PhoneCastNativeSession(
     private var nextArtworkAttemptMs = 0L
     private var observingPreferences = false
     private var publishedMetadata: MediaMetadata? = null
+    private var lastNotificationSignature: NotificationSignature? = null
     private var foregroundStartDenied = false
+
+    private data class NotificationSignature(
+        val title: String,
+        val receiverName: String,
+        val detail: String?,
+        val playing: Boolean,
+        val onlineArtworkEnabled: Boolean,
+        val artworkBitmapIdentity: Int,
+        val sessionToken: MediaSession.Token?
+    )
     private val artworkCache = object : LruCache<String, Bitmap>(1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
     }
@@ -262,6 +273,7 @@ class PhoneCastNativeSession(
             runCatching { publicationClient?.unregisterCallback(mediaCallback) }
             clearArtwork()
             publishedMetadata = null
+            lastNotificationSignature = null
             if (observingPreferences) {
                 prefs.stopObservingChanges(artworkPreferenceListener)
                 observingPreferences = false
@@ -357,21 +369,37 @@ class PhoneCastNativeSession(
         publishedMetadata = metadata
         media.setMetadata(metadata)
         media.setSessionActivity(playerActivityPendingIntent())
+        val isPlaying = playing()
         val state = PlaybackState.Builder().setActions(
             PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_STOP)
-            .setState(if (playing()) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
+            .setState(if (isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
                 PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1f).build()
         media.setPlaybackState(state)
         media.isActive = true
+        val detail = listOfNotNull(artist, station, album).distinct().joinToString(" • ").ifBlank { null }
+        val notificationSignature = NotificationSignature(
+            title = title,
+            receiverName = receiverName,
+            detail = detail,
+            playing = isPlaying,
+            onlineArtworkEnabled = prefs.onlineArtworkEnabled,
+            artworkBitmapIdentity = if (prefs.onlineArtworkEnabled) System.identityHashCode(artworkBitmap) else 0,
+            sessionToken = media.sessionToken
+        )
         if (PhoneCastPlaybackService.isForegroundActive) {
             foregroundStartDenied = false
-            runCatching {
-                context.getSystemService(NotificationManager::class.java)
-                    ?.notify(PhoneCastPlaybackService.NOTIFICATION_ID, notification())
+            if (notificationSignature != lastNotificationSignature) {
+                lastNotificationSignature = notificationSignature
+                runCatching {
+                    context.getSystemService(NotificationManager::class.java)
+                        ?.notify(PhoneCastPlaybackService.NOTIFICATION_ID, notification())
+                }
             }
         } else if (!foregroundStartDenied || isProcessForeground()) {
             try {
+                lastNotificationSignature = null
                 ContextCompat.startForegroundService(context, Intent(context, PhoneCastPlaybackService::class.java))
+                lastNotificationSignature = notificationSignature
                 foregroundStartDenied = false
             } catch (error: IllegalStateException) {
                 // Includes ForegroundServiceStartNotAllowedException on API 31+.

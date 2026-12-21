@@ -247,15 +247,16 @@ function sampleLoadRequest(overrides = {}) {
   };
 }
 
-test('buffering stall watchdog reconnects after 12s when stuck connecting or buffering', () => {
+// REGRESSION LOCK: LOCK-003 (Cast 4-speaker buffering runway >= 25s)
+test('buffering stall watchdog reconnects after 25s when stuck connecting or buffering', () => {
   const r = bootReceiver();
   r.setPlayerState('BUFFERING');
   r.sendLoad(sampleLoadRequest());
 
-  r.clock.advance(11999);
+  r.clock.advance(24999);
   assert.equal(r.loads.length, 0);
 
-  // 12s stall fires recover(), then first backoff wait is 2s -> reload fires at +14s.
+  // 25s stall fires recover(), then first backoff wait is 2s -> reload fires at +27s.
   r.clock.advance(1);
   assert.equal(r.elements.get('statusText').textContent, 'Reconnecting...');
   r.clock.advance(2000);
@@ -269,6 +270,34 @@ test('buffering stall watchdog reconnects after 12s when stuck connecting or buf
   assert.equal(r.loads.length, 1);
 });
 
+// REGRESSION LOCK: LOCK-002 (Sender LOAD(autoplay=false) -> immediate PLAY must not double-load)
+test('sender autoplay=false load followed by immediate PLAY resumes without double-loading', () => {
+  const r = bootReceiver();
+  r.setPlayerState('BUFFERING');
+  r.sendLoad(sampleLoadRequest({ autoplay: false }));
+  r.setPlayerState('PAUSED');
+
+  // Android PhoneCastController sends PLAY ~35ms after loadResult ok=true.
+  r.clock.advance(35);
+  const immediatePlay = r.sendMessage('PLAY', { type: 'PLAY' });
+  assert.ok(
+    immediatePlay !== null,
+    'Immediate PLAY after LOAD(autoplay=false) must pass through to CAF without reloading'
+  );
+  assert.equal(r.loads.length, 0, 'Must never issue a second player.load() on normal station switch');
+
+  // If the user instead leaves LOAD(autoplay=false) paused >= 10s, PLAY still refreshes live edge.
+  const r2 = bootReceiver();
+  r2.sendLoad(sampleLoadRequest({ autoplay: false }));
+  r2.setPlayerState('PAUSED');
+  r2.clock.advance(10000);
+  const latePlay = r2.sendMessage('PLAY', { type: 'PLAY' });
+  assert.equal(latePlay, null, 'PLAY after >= 10s pause must consume PLAY and refresh live edge');
+  assert.equal(r2.loads.length, 1);
+  assert.equal(r2.loads[0].autoplay, true);
+});
+
+// REGRESSION LOCK: LOCK-004 (Unsolicited CAF PAUSE revives watchdog; explicit PAUSE stays suspended)
 test('unsolicited CAF PAUSE followed by BUFFERING revives buffering watchdog, while explicit PAUSE stays suspended', () => {
   const r = bootReceiver();
   r.sendLoad(sampleLoadRequest());
@@ -285,8 +314,8 @@ test('unsolicited CAF PAUSE followed by BUFFERING revives buffering watchdog, wh
   r.emit('BUFFERING');
   assert.equal(r.elements.get('statusText').textContent, 'Buffering');
 
-  // Watchdog must be alive: 12s stall + 2s backoff triggers reconnect.
-  r.clock.advance(11999);
+  // Watchdog must be alive: 25s stall + 2s backoff triggers reconnect.
+  r.clock.advance(24999);
   assert.equal(r.loads.length, 0);
   r.clock.advance(1);
   assert.equal(r.elements.get('statusText').textContent, 'Reconnecting...');

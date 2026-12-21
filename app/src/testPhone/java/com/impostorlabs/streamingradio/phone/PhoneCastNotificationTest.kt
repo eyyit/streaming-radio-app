@@ -16,6 +16,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.ArgumentCaptor
+import org.mockito.Mockito
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.mockConstruction
 import org.mockito.Mockito.verify
@@ -260,6 +261,78 @@ class PhoneCastNotificationTest {
                 PhoneCastPlaybackService.isForegroundActive = true
                 native.sync()
                 assertEquals(2, startAttempts)
+            }
+        } finally {
+            PhoneCastPlaybackService.isForegroundActive = false
+        }
+    }
+
+    // REGRESSION LOCK: LOCK-005 (Deduplicate identical Cast NotificationManager.notify updates)
+    @Test
+    fun identicalSyncUpdatesDeduplicateNotificationManagerNotifyCalls() {
+        PhoneCastPlaybackService.isForegroundActive = true
+        try {
+            var isPlaying = true
+            var title = "Radio Nova"
+            val context = RuntimeEnvironment.getApplication()
+            val nm = context.getSystemService(android.app.NotificationManager::class.java)
+            nm.cancelAll()
+            val cast = mock(CastSession::class.java)
+            val device = mock(CastDevice::class.java)
+            val remote = mock(RemoteMediaClient::class.java)
+            val info = mock(MediaInfo::class.java)
+            `when`(cast.isConnected).thenReturn(true)
+            `when`(device.friendlyName).thenReturn("Living Room Speakers")
+            `when`(cast.castDevice).thenReturn(device)
+            `when`(cast.remoteMediaClient).thenReturn(remote)
+            `when`(remote.mediaInfo).thenReturn(info)
+            `when`(info.customData).thenAnswer {
+                JSONObject().put("app", PhoneCastPolicy.OWNER_MARKER).put("stationId", "nova")
+            }
+            `when`(info.metadata).thenAnswer {
+                com.google.android.gms.cast.MediaMetadata(
+                    com.google.android.gms.cast.MediaMetadata.MEDIA_TYPE_MUSIC_TRACK
+                ).apply {
+                    putString(com.google.android.gms.cast.MediaMetadata.KEY_TITLE, title)
+                }
+            }
+            var notifyCalls = 0
+            val wrapped = object : android.content.ContextWrapper(context) {
+                private val spyNm = Mockito.spy(nm)
+                init {
+                    Mockito.doAnswer {
+                        notifyCalls += 1
+                        it.callRealMethod()
+                    }.`when`(spyNm).notify(Mockito.anyInt(), Mockito.any(Notification::class.java))
+                }
+                override fun getSystemService(name: String): Any? =
+                    if (name == android.content.Context.NOTIFICATION_SERVICE) spyNm
+                    else super.getSystemService(name)
+            }
+            mockConstruction(MediaSession::class.java).use {
+                val native = PhoneCastNativeSession(
+                    context = wrapped,
+                    ownsMedia = { true },
+                    playing = { isPlaying },
+                    toggle = {},
+                    current = { cast },
+                    routingId = { null }
+                )
+                // Five identical syncs must emit only one NotificationManager.notify().
+                repeat(5) { native.sync() }
+                assertEquals(1, notifyCalls)
+
+                // Changing play state emits one new update.
+                isPlaying = false
+                native.sync()
+                native.sync()
+                assertEquals(2, notifyCalls)
+
+                // Changing track title emits one new update.
+                title = "FIP"
+                native.sync()
+                native.sync()
+                assertEquals(3, notifyCalls)
             }
         } finally {
             PhoneCastPlaybackService.isForegroundActive = false

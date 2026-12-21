@@ -173,6 +173,9 @@ class PhoneCastController(
     private var receiverPlayPending = false
     private var pendingStop = false
     private var receiverLoadAwaitingFormat: PlaybackTarget? = null
+    private var lastObservedLocalTarget: PlaybackTarget? = null
+    private var lastObservedLocalTracks: androidx.media3.common.Tracks? = null
+    private var staleLocalTracks: androidx.media3.common.Tracks? = null
     private var unconfirmedStop = false
     private var requestGeneration = 0
     private var attachmentGeneration = 0
@@ -802,6 +805,7 @@ class PhoneCastController(
 
     /** Called when the existing StreamingRadioService queue advances or its active item changes. */
     fun onLocalPlaybackChanged() {
+        syncObservedLocalTracks()
         if (!mayLoadForSession) return
         if (currentStatusAttempt?.attachmentGeneration == attachmentGeneration ||
             statusResolvedGeneration != attachmentGeneration
@@ -841,6 +845,10 @@ class PhoneCastController(
     }
 
     fun onExplicitStationSelection(stationId: String, wantPlay: Boolean = false) {
+        val currentLocalStationId = localController()?.currentMediaItem?.mediaId?.let(RadioStation::parseChannelId)
+        if (currentLocalStationId != stationId) {
+            markCurrentLocalTracksStale()
+        }
         cancelPlaybackCommand()
         intentEpoch += 1
         correlatedTransition = null
@@ -860,6 +868,7 @@ class PhoneCastController(
     }
 
     fun onExplicitQueueNavigation() {
+        markCurrentLocalTracksStale()
         cancelPlaybackCommand()
         intentEpoch += 1
         correlatedTransition = null
@@ -873,6 +882,52 @@ class PhoneCastController(
         explicitQueueTarget = playbackTarget()
         ensureStatusAttemptForExplicitAction(requestedPlayState = null)
         onPlaybackChanged()
+    }
+
+    internal fun isAwaitingFormat(): Boolean = receiverLoadAwaitingFormat != null
+
+    private fun selectedAudioFormat(tracks: androidx.media3.common.Tracks?): androidx.media3.common.Format? =
+        tracks?.groups.orEmpty().firstNotNullOfOrNull { group ->
+            (0 until group.length).firstNotNullOfOrNull { index ->
+                group.getTrackFormat(index)
+                    .takeIf { group.isTrackSelected(index) && it.sampleMimeType?.startsWith("audio/") == true }
+            }
+        }
+
+    private fun markCurrentLocalTracksStale() {
+        val currentTracks = localController()?.currentTracks
+        if (selectedAudioFormat(currentTracks) != null) {
+            staleLocalTracks = currentTracks
+        }
+    }
+
+    private fun syncObservedLocalTracks() {
+        val local = localController() ?: return
+        val currentTarget = playbackTarget()
+        val currentTracks: androidx.media3.common.Tracks? = local.currentTracks
+        val previousTarget = lastObservedLocalTarget
+        val previousTracks = lastObservedLocalTracks
+        if (currentTarget != null && previousTarget != null && currentTarget != previousTarget) {
+            if (selectedAudioFormat(previousTracks) != null) {
+                staleLocalTracks = previousTracks
+            }
+        }
+        val stale = staleLocalTracks
+        if (stale != null) {
+            val currentStationId = currentTarget?.mediaId?.let(RadioStation::parseChannelId)
+            val hubSnapshot = com.impostorlabs.streamingradio.playback.LivePlaybackHub.snapshot()
+            val hubConfirmedForTarget = currentStationId != null &&
+                hubSnapshot.activeChannelId == currentStationId &&
+                hubSnapshot.audioSpecs != null
+            val tracksResetOrReplaced = currentTracks == null ||
+                currentTracks.groups.isEmpty() ||
+                currentTracks != stale
+            if (tracksResetOrReplaced || hubConfirmedForTarget) {
+                staleLocalTracks = null
+            }
+        }
+        lastObservedLocalTarget = currentTarget
+        lastObservedLocalTracks = currentTracks
     }
 
     internal fun pendingTargetStationId(): String? {
@@ -1277,6 +1332,7 @@ class PhoneCastController(
         receiverPlayPending = false
         pendingStop = false
         receiverLoadAwaitingFormat = null
+        staleLocalTracks = null
         unconfirmedStop = false
         receiverLoadLease?.close()
         receiverLoadLease = null
@@ -1897,13 +1953,10 @@ class PhoneCastController(
         }
 
         val variantLabel = station.availableFeeds().firstOrNull { it.endpointUrl == uri }?.descriptor.orEmpty()
-        val selectedAudio = if (localMatchesStation) {
-            local?.currentTracks?.groups.orEmpty().firstNotNullOfOrNull { group ->
-                (0 until group.length).firstNotNullOfOrNull { index ->
-                    group.getTrackFormat(index)
-                        .takeIf { group.isTrackSelected(index) && it.sampleMimeType?.startsWith("audio/") == true }
-                }
-            }
+        syncObservedLocalTracks()
+        val localTracksFresh = localMatchesStation && staleLocalTracks == null
+        val selectedAudio = if (localTracksFresh) {
+            selectedAudioFormat(local?.currentTracks)
         } else null
         val measuredCodec = if (selectedAudio == null && localMatchesStation &&
             (local?.playbackState == Player.STATE_READY || local?.playbackState == Player.STATE_BUFFERING)
@@ -1945,6 +1998,7 @@ class PhoneCastController(
                 onPlaybackChanged()
                 return
             } else if (explicitAction || hasExplicitPlayGrant) {
+                markCurrentLocalTracksStale()
                 val probedMediaId = prepareLocalForFormatProbe(station)
                 if (!probedMediaId.isNullOrBlank()) {
                     if (receiverLoadUri != null) {
@@ -2475,6 +2529,7 @@ class PhoneCastController(
         receiverPlayPending = false
         pendingStop = false
         receiverLoadAwaitingFormat = null
+        staleLocalTracks = null
         unconfirmedStop = false
         receiverLoadLease?.close()
         receiverLoadLease = null

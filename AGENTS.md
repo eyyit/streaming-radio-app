@@ -17,6 +17,22 @@ for every Streaming Radio release, including internal testing and promotions.
 Missing or failing acceptance evidence blocks the affected release. Obtain
 explicit owner approval before changing or removing an accepted behavior.
 
+## Immutable regression locks and single clean workspace
+
+Read `docs/REGRESSION-LOCKS.md` and `docs/REGRESSION-LOCKS.json` before modifying
+any locked subsystem (Cast, AAOS controls, Bluetooth AVRCP, Android Auto,
+playlists, artwork, billing, or CI). Never delete, skip (`@Ignore`/`.skip`),
+rename, or weaken any `LOCK-NNN` test or static invariant without explicit owner
+approval in the current session. Every bug fix must append a new `LOCK-NNN`
+entry with a real regression test reproducing the exact failure mode, and
+`tools/verify-automotive.cjs` must pass including `tools/cast-receiver.test.cjs`
+and `tools/check-regression-locks.test.cjs`.
+
+Work from the single canonical workspace `/home/agy/workspaces/streaming-radio-app`
+synced cleanly to `origin/main`. Refuse to start new work on a stale or dirty
+tree, never spawn orphaned per-release clones, and leave the workspace clean on
+`origin/main` after every ship.
+
 
 ## Official design contract
 

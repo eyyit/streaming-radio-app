@@ -187,6 +187,8 @@ test('the shared test gate runs all repository tool tests', context => {
   const supportingTests = [
     'tools/check-dependencies.test.cjs',
     'tools/check-source-tree.test.cjs',
+    'tools/check-regression-locks.test.cjs',
+    'tools/cast-receiver.test.cjs',
     'tools/verify-automotive.test.cjs',
     'tools/export-public-source.test.cjs',
     'tools/docker-build.test.cjs',

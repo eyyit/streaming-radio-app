@@ -2046,4 +2046,156 @@ class PhoneCastResilienceTest {
         verify(rig.player, never()).play()
         assertFalse(rig.phonePlaying)
     }
+
+    private fun selectedAudioTracks(sampleMimeType: String): androidx.media3.common.Tracks {
+        val format = androidx.media3.common.Format.Builder()
+            .setSampleMimeType(sampleMimeType)
+            .build()
+        val group = androidx.media3.common.Tracks.Group(
+            androidx.media3.common.TrackGroup(format),
+            false,
+            intArrayOf(androidx.media3.common.C.FORMAT_HANDLED),
+            booleanArrayOf(true)
+        )
+        return androidx.media3.common.Tracks(listOf(group))
+    }
+
+    // REGRESSION LOCK: LOCK-001 (Stale local.currentTracks must never override new station MIME)
+    @Test
+    fun stationSwitchWithStalePreviousTracksNeverSendsPreviousCodecForExplicitUrl() {
+        val aacStation = station("nova-aac", "https://radio.test/nova.aac")
+        val mp3Station = station("fip-mp3", "https://radio.test/fip.mp3")
+        val rig = Rig(station = aacStation, localPlaying = false)
+        val client = rig.remoteClient(initiallyPlaying = true)
+        `when`(client.mediaInfo).thenReturn(remoteInfo(aacStation.streamUri, PhoneCastPolicy.OWNER_MARKER, aacStation.channelId))
+        val staleAacTracks = selectedAudioTracks("audio/mp4a-latm")
+        `when`(rig.player.currentTracks).thenReturn(staleAacTracks)
+        `when`(rig.player.playbackState).thenReturn(androidx.media3.common.Player.STATE_READY)
+        rig.start(currentSession = rig.session(client))
+        rig.completeStatus(client, success = true, hasMediaSession = true)
+
+        // Switch from AAC to explicit MP3 URL while MediaController still exposes stale AAC tracks.
+        val loadMp3 = rig.loadResult(client)
+        rig.controller.onExplicitStationSelection(mp3Station.channelId, wantPlay = true)
+        rig.select(mp3Station)
+        rig.controller.onLocalPlaybackChanged()
+
+        val mp3Request = rig.loadRequest(client)
+        assertEquals(mp3Station.streamUri, mp3Request.mediaInfo!!.contentId)
+        assertEquals(
+            "Stale previous AAC tracks must not override explicit MP3 URL",
+            "audio/mpeg",
+            mp3Request.mediaInfo!!.contentType
+        )
+        rig.completeLoad(loadMp3, success = true)
+
+        // Now switch from MP3 to explicit AAC URL while MediaController still exposes stale MP3 tracks.
+        val staleMp3Tracks = selectedAudioTracks("audio/mpeg")
+        `when`(rig.player.currentTracks).thenReturn(staleMp3Tracks)
+        rig.controller.onLocalPlaybackChanged()
+        val loadAac = rig.loadResult(client)
+        rig.controller.onExplicitStationSelection(aacStation.channelId, wantPlay = true)
+        rig.select(aacStation)
+        rig.controller.onLocalPlaybackChanged()
+
+        val aacRequest = rig.loadRequest(client)
+        assertEquals(aacStation.streamUri, aacRequest.mediaInfo!!.contentId)
+        assertEquals(
+            "Stale previous MP3 tracks must not override explicit AAC URL",
+            "audio/aac",
+            aacRequest.mediaInfo!!.contentType
+        )
+        rig.completeLoad(loadAac, success = true)
+    }
+
+    // REGRESSION LOCK: LOCK-001 (Extensionless switch with stale tracks waits for fresh probe)
+    @Test
+    fun extensionlessStationSwitchWithStalePreviousTracksWaitsForFreshProbeInsteadOfSendingPreviousCodec() {
+        val mp3Station = station("station-mp3", "https://radio.test/live/one")
+        val aacStation = station("station-aac", "https://radio.test/live/two")
+        val rig = Rig(station = mp3Station, localPlaying = false)
+        val client = rig.remoteClient(initiallyPlaying = true)
+        `when`(client.mediaInfo).thenReturn(remoteInfo(mp3Station.streamUri, PhoneCastPolicy.OWNER_MARKER, mp3Station.channelId))
+        val staleMp3Tracks = selectedAudioTracks("audio/mpeg")
+        `when`(rig.player.currentTracks).thenReturn(staleMp3Tracks)
+        `when`(rig.player.playbackState).thenReturn(androidx.media3.common.Player.STATE_READY)
+        com.impostorlabs.streamingradio.playback.LivePlaybackHub.dispatch(
+            com.impostorlabs.streamingradio.playback.PlaybackSignal.ClearAll
+        )
+        try {
+            rig.start(currentSession = rig.session(client))
+            rig.completeStatus(client, success = true, hasMediaSession = true)
+
+            // Switch to extensionless AAC station while local.currentTracks still holds previous MP3 track.
+            val load = rig.loadResult(client)
+            rig.controller.onExplicitStationSelection(aacStation.channelId, wantPlay = true)
+            rig.select(aacStation)
+            `when`(rig.player.playbackState).thenReturn(androidx.media3.common.Player.STATE_BUFFERING)
+            rig.controller.onLocalPlaybackChanged()
+
+            // Must wait in loadWaitFormat instead of sending previous station's audio/mpeg!
+            verify(client, never()).load(Mockito.any(MediaLoadRequestData::class.java))
+            assertTrue(rig.controller.isAwaitingFormat())
+
+            // ExoPlayer resets tracks then extracts real AAC format for the new station.
+            `when`(rig.player.currentTracks).thenReturn(androidx.media3.common.Tracks.EMPTY)
+            rig.controller.onLocalPlaybackChanged()
+            verify(client, never()).load(Mockito.any(MediaLoadRequestData::class.java))
+
+            `when`(rig.player.currentTracks).thenReturn(selectedAudioTracks("audio/mp4a-latm"))
+            `when`(rig.player.playbackState).thenReturn(androidx.media3.common.Player.STATE_READY)
+            rig.controller.onLocalPlaybackChanged()
+
+            val request = rig.loadRequest(client)
+            assertEquals(aacStation.streamUri, request.mediaInfo!!.contentId)
+            assertEquals("audio/aac", request.mediaInfo!!.contentType)
+            rig.completeLoad(load, success = true)
+            assertTrue(rig.controller.isCasting())
+        } finally {
+            com.impostorlabs.streamingradio.playback.LivePlaybackHub.dispatch(
+                com.impostorlabs.streamingradio.playback.PlaybackSignal.ClearAll
+            )
+        }
+    }
+
+    // REGRESSION LOCK: LOCK-001 (Queue Next/Previous with stale tracks waits for fresh probe)
+    @Test
+    fun queueNavigationWithStalePreviousTracksWaitsForFreshProbe() {
+        val first = station("station-one", "https://radio.test/live/one")
+        val second = station("station-two", "https://radio.test/live/two")
+        val rig = Rig(station = first, localPlaying = false)
+        val client = rig.remoteClient(initiallyPlaying = true)
+        `when`(client.mediaInfo).thenReturn(remoteInfo(first.streamUri, PhoneCastPolicy.OWNER_MARKER, first.channelId))
+        `when`(rig.player.currentTracks).thenReturn(selectedAudioTracks("audio/mp4a-latm"))
+        `when`(rig.player.playbackState).thenReturn(androidx.media3.common.Player.STATE_READY)
+        com.impostorlabs.streamingradio.playback.LivePlaybackHub.dispatch(
+            com.impostorlabs.streamingradio.playback.PlaybackSignal.ClearAll
+        )
+        try {
+            rig.start(currentSession = rig.session(client))
+            rig.completeStatus(client, success = true, hasMediaSession = true)
+            val load = rig.loadResult(client)
+
+            rig.controller.onExplicitQueueNavigation()
+            rig.select(second)
+            `when`(rig.player.playbackState).thenReturn(androidx.media3.common.Player.STATE_BUFFERING)
+            rig.controller.onLocalPlaybackChanged()
+
+            verify(client, never()).load(Mockito.any(MediaLoadRequestData::class.java))
+            assertTrue(rig.controller.isAwaitingFormat())
+
+            `when`(rig.player.currentTracks).thenReturn(selectedAudioTracks("audio/mpeg"))
+            `when`(rig.player.playbackState).thenReturn(androidx.media3.common.Player.STATE_READY)
+            rig.controller.onLocalPlaybackChanged()
+
+            val request = rig.loadRequest(client)
+            assertEquals(second.streamUri, request.mediaInfo!!.contentId)
+            assertEquals("audio/mpeg", request.mediaInfo!!.contentType)
+            rig.completeLoad(load, success = true)
+        } finally {
+            com.impostorlabs.streamingradio.playback.LivePlaybackHub.dispatch(
+                com.impostorlabs.streamingradio.playback.PlaybackSignal.ClearAll
+            )
+        }
+    }
 }

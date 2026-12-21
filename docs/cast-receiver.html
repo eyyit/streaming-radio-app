@@ -334,14 +334,14 @@
       // attempts bound automatic work to 109 seconds of waiting per failure run.
       // Fifteen uninterrupted seconds of playback earns a fresh retry budget.
       // A ten-second suspension is old enough to reconnect to current radio.
-      // Buffering stalls (12s) and silent playhead stalls (2 x 10s checks)
+      // Buffering stalls (25s) and silent playhead stalls (2 x 10s checks)
       // trigger automatic reconnect even when CAF emits no ERROR/MEDIA_FINISHED.
       // These are transport policies, independent of track-information timing.
       const timing = Object.freeze({
         retryWaits: Object.freeze([2000, 4000, 8000, 15000, 20000, 30000, 30000]),
         healthyWindow: 15000,
         freshAudioAfter: 10000,
-        bufferingStallMs: 12000,
+        bufferingStallMs: 25000,
         playheadCheckIntervalMs: 10000,
         playheadStallChecks: 2,
         senderDisconnectGraceMs: 15000
@@ -672,15 +672,17 @@
         session[slot] = handle;
       }
 
-      function suspend(stopped, explicit = false) {
+      function suspend(stopped, explicit = false, preserveStalled = true) {
         const alreadySuspended = isSuspended();
         const transportState = player.getPlayerState && player.getPlayerState();
-        const wasStalled = !alreadySuspended &&
+        const wasStalled = preserveStalled && !alreadySuspended &&
           (session.phase === phase.filling || isRecovering() || transportState === "BUFFERING");
         retireWork();
         session.wantsPlay = false;
         if (explicit) session.explicitPause = true;
-        session.stalledBeforeSuspend = alreadySuspended ? session.stalledBeforeSuspend : wasStalled;
+        session.stalledBeforeSuspend = !preserveStalled
+          ? false
+          : (alreadySuspended ? session.stalledBeforeSuspend : wasStalled);
         if (session.request) session.request.autoplay = false;
         if (!alreadySuspended) session.suspendedSince = Date.now();
         session.phase = stopped ? phase.stopped : phase.suspended;
@@ -855,7 +857,9 @@
           artworkUrl: Array.isArray(images) && images.length ? images[0].url : ""
         });
         if (request.autoplay === false) {
-          suspend(false, true);
+          // Initial LOAD(autoplay=false) precedes the sender's immediate PLAY
+          // handshake and must not mark the stream as stalled (LOCK-002).
+          suspend(false, true, false);
         } else {
           showStatus("buffering", internal ? "Reconnecting..." : "Connecting");
           armBufferingWatchdog();

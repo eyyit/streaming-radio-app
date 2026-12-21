@@ -492,6 +492,9 @@ class PhoneCastRouting private constructor(private val context: Context) {
         routingScope.launch {
             LivePlaybackHub.session.collect {
                 syncLocalController()
+                if (controller.isAwaitingFormat()) {
+                    controller.onLocalPlaybackChanged()
+                }
                 if (controller.isCasting()) {
                     controller.sendNowPlayingUpdate(nowPlayingPayload())
                 }
