@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "project": "Streaming Radio independent source candidate",
-  "gitHead": "e03d0712ea0575e3f34f8377568ddc3fd3bbcaff",
+  "gitHead": "2b63b693449258f422bb2cba32d181e14f541c3c",
   "workingTree": "clean",
   "hashAlgorithm": "SHA-256",
   "selfHashExcluded": true,
@@ -42,8 +42,8 @@
     },
     {
       "path": "AGENTS.md",
-      "size": 7168,
-      "sha256": "ac3f06c8db63ebb85de1f73674d8c08ab0da42152b8a9fa7bf89f22a5f971368"
+      "size": 6904,
+      "sha256": "37f3e13050a1d82863bfe6e565d02825bd5fc1efc975565cba5e278a0d597cca"
     },
     {
       "path": "app/build.gradle.kts",
