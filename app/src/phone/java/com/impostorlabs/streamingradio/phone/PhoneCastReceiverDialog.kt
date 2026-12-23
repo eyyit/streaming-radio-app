@@ -3304,8 +3304,10 @@ internal class UnifiedCastSheetController(
     // Initial Cast connect with bounded automatic retries (no jarring dialog swap!)
     private fun startInitialConnect(routeId: String, name: String) {
         if (connectingRouteId != null) return
+        PhoneCastRouting.currentOrNull()?.cancelPendingPostRestartCast("userSelectedCast")
         PhoneCastRouting.currentOrNull()?.speakerCoordinator?.interruptForSupersedingAction()
         PhoneCastVerboseLog.log("Dialog", "TAP initialConnect name='$name' routeId=$routeId scrollY=${scrollView?.scrollY}")
+        if (handleStaleGmsCastModule(routeId, name)) return
         connectingRouteId = routeId
         connectingRouteName = name
         connectRetryAttempt = 0
@@ -3315,6 +3317,34 @@ internal class UnifiedCastSheetController(
         localErrorNotice = null
         refresh()
         issueInitialConnectAttempt(routeId, name)
+    }
+
+    private fun handleStaleGmsCastModule(routeId: String, name: String): Boolean {
+        val health = PhoneCastGmsHealth.checkHealth(context.applicationContext)
+        if (health !is PhoneCastGmsHealth.ProbeResult.Stale) return false
+        val routing = PhoneCastRouting.currentOrNull()
+        val stationId = routing?.currentStationIdForRestart()
+            ?: com.impostorlabs.streamingradio.playback.LivePlaybackHub.snapshot().activeChannelId
+        val wasPlaying = routing?.isLocalPlaying() == true ||
+            routing?.controller?.isRemotePlaying() == true ||
+            com.impostorlabs.streamingradio.playback.LivePlaybackHub.snapshot().playbackRequested
+        val restarted = PhoneCastGmsHealth.tryRecoverStaleCastTap(
+            context = context,
+            routeId = routeId,
+            routeName = name,
+            stationId = stationId,
+            wasPlaying = wasPlaying,
+            beforeRestart = { routing?.stopLocalPlaybackForRestart() }
+        )
+        clearConnectAttempt()
+        pendingPostConnectAdds.clear()
+        if (restarted) {
+            onRequestDismiss()
+        } else {
+            localErrorNotice = context.getString(R.string.cast_chooser_err_gms_updated)
+            refresh()
+        }
+        return true
     }
 
     private fun issueInitialConnectAttempt(routeId: String, name: String) {
@@ -3344,6 +3374,8 @@ internal class UnifiedCastSheetController(
         connectTimeoutRunnable = null
         readyPollRunnable?.let { mainHandler.removeCallbacks(it) }
         readyPollRunnable = null
+
+        if (handleStaleGmsCastModule(routeId, name)) return
 
         val nextRetry = connectRetryAttempt + 1
         if (nextRetry <= MAX_CONNECT_RETRIES && isShowingProvider()) {
@@ -3448,6 +3480,7 @@ internal class UnifiedCastSheetController(
         name: String,
         aliases: Set<String>
     ) {
+        if (handleStaleGmsCastModule(routeId, name)) return
         val routing = PhoneCastRouting.currentOrNull()
         val hasLoadedCastMedia = routing == null ||
             routing.controller.isCasting() ||

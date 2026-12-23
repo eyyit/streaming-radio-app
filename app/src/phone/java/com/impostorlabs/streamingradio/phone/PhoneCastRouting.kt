@@ -47,6 +47,8 @@ class PhoneApp : StreamingRadioApp() {
 
     override fun onCreate() {
         super.onCreate()
+        if (PhoneProcessRestartActivity.isRestartProcess(this)) return
+        PhoneCastGmsHealth.initialize(this)
         PhoneCastRouting.get(this)
     }
 }
@@ -151,6 +153,7 @@ class PhoneCastRouting private constructor(private val context: Context) {
             changed()
         },
         onUserEndedCast = {
+            cancelPendingPostRestartCast("userEndedCast")
             speakerCoordinator.interruptForSupersedingAction()
             controller.onUserEndedCast()
         }
@@ -236,6 +239,17 @@ class PhoneCastRouting private constructor(private val context: Context) {
     private var coordinatorActiveDiscovery = false
     private var activeScanCallbackRegistered = false
     private var mr2Bridge: Any? = null
+    private var pendingPostRestartCast: PhoneCastGmsHealth.PendingPostRestartCast? = null
+    private var pendingPostRestartRouteSelected = false
+    private val pendingPostRestartTimeout = Runnable {
+        val expired = pendingPostRestartCast ?: return@Runnable
+        cancelPendingPostRestartCast("timeout")
+        Toast.makeText(
+            context,
+            context.getString(com.impostorlabs.streamingradio.R.string.cast_chooser_err_connect_failed, expired.routeName),
+            Toast.LENGTH_SHORT
+        ).show()
+    }
 
     private val activeScanCallback = object : MediaRouter.Callback() {
         override fun onRouteAdded(router: MediaRouter, route: MediaRouter.RouteInfo) {
@@ -407,6 +421,7 @@ class PhoneCastRouting private constructor(private val context: Context) {
 
     private fun needsLocalController(): Boolean =
         listeners.isNotEmpty() || dialogObserverCount > 0 || coordinatorActiveDiscovery ||
+            pendingPostRestartCast != null ||
             controller.isCasting() || controller.currentRawCastSession() != null ||
             controller.pendingTargetStationId() != null ||
             controller.hasActivePlannedMigration() || speakerCoordinator.isBusy() ||
@@ -484,7 +499,9 @@ class PhoneCastRouting private constructor(private val context: Context) {
     init {
         prefs.observeChanges(artworkPreferenceListener)
         runCatching {
-            val selector = CastContext.getSharedInstance(context).mergedSelector
+            val castCtx = CastContext.getSharedInstance(context)
+            PhoneCastGmsHealth.markCastContextInitialized()
+            val selector = castCtx.mergedSelector
             if (selector != null) {
                 MediaRouter.getInstance(context).addCallback(selector, routeCallback)
             }
@@ -502,7 +519,98 @@ class PhoneCastRouting private constructor(private val context: Context) {
         }
         controller.onStart()
         syncLocalController()
+        PhoneCastGmsHealth.consumePendingCastRequest(context)?.let { pending ->
+            beginPendingPostRestartCast(pending)
+        }
     }
+
+    internal fun beginPendingPostRestartCast(pending: PhoneCastGmsHealth.PendingPostRestartCast) {
+        cancelPendingPostRestartCast("replaced")
+        pendingPostRestartCast = pending
+        pendingPostRestartRouteSelected = false
+        PhoneDiagnosticLog.record(
+            "CastGms",
+            "resumingPendingCast route=${PhoneDiagnosticLog.redactIdentity(pending.routeId)} " +
+                "station=${pending.stationId} wasPlaying=${pending.wasPlaying}"
+        )
+        syncDiscoveryObservers()
+        mainHandler.postDelayed(pendingPostRestartTimeout, POST_RESTART_CAST_TIMEOUT_MS)
+        advancePendingPostRestartCast()
+    }
+
+    internal fun cancelPendingPostRestartCast(reason: String) {
+        val hadPending = pendingPostRestartCast != null
+        mainHandler.removeCallbacks(pendingPostRestartTimeout)
+        pendingPostRestartCast = null
+        pendingPostRestartRouteSelected = false
+        if (hadPending) {
+            PhoneDiagnosticLog.record("CastGms", "postRestartCleared reason=$reason")
+            syncDiscoveryObservers()
+        }
+    }
+
+    internal fun hasPendingPostRestartCast(): Boolean = pendingPostRestartCast != null
+
+    internal fun currentStationIdForRestart(): String? =
+        controller.activeLoadedStationId()
+            ?: LivePlaybackHub.snapshot().activeChannelId
+            ?: local?.currentMediaItem?.mediaId?.let(RadioStation::parseChannelId)
+
+    internal fun stopLocalPlaybackForRestart() {
+        runCatching {
+            local?.playWhenReady = false
+            local?.stop()
+        }
+        runCatching {
+            context.stopService(Intent(context, StreamingRadioService::class.java))
+        }
+    }
+
+    private fun advancePendingPostRestartCast() {
+        val pending = pendingPostRestartCast ?: return
+        val rawSession = controller.currentRawCastSession()
+        if (rawSession != null && rawSession.isConnected) {
+            mainHandler.removeCallbacks(pendingPostRestartTimeout)
+            pendingPostRestartCast = null
+            pendingPostRestartRouteSelected = false
+            syncDiscoveryObservers()
+            PhoneDiagnosticLog.record(
+                "CastGms",
+                "postRestartConnected station=${pending.stationId} wasPlaying=${pending.wasPlaying}"
+            )
+            if (pending.wasPlaying && !pending.stationId.isNullOrBlank() && !controller.isCasting()) {
+                controller.onExplicitStationSelection(pending.stationId, wantPlay = true)
+            }
+            return
+        }
+        if (pendingPostRestartRouteSelected) return
+        val matched = findPendingPostRestartRoute(pending) ?: return
+        pendingPostRestartRouteSelected = true
+        PhoneDiagnosticLog.record(
+            "CastGms",
+            "postRestartSelectRoute route=${PhoneDiagnosticLog.redactIdentity(matched.id)}"
+        )
+        runCatching { matched.select() }.onFailure {
+            pendingPostRestartRouteSelected = false
+        }
+    }
+
+    private fun findPendingPostRestartRoute(
+        pending: PhoneCastGmsHealth.PendingPostRestartCast
+    ): MediaRouter.RouteInfo? = runCatching {
+        val router = MediaRouter.getInstance(context)
+        val selector = CastContext.getSharedInstance(context).mergedSelector ?: return null
+        val eligible = router.routes.filter {
+            !it.isDefault && it.isEnabled && it.matchesSelector(selector)
+        }
+        eligible.firstOrNull { it.id == pending.routeId }
+            ?: pending.canonicalKey.takeIf { it.isNotBlank() }?.let { key ->
+                eligible.filter { PhoneCastSpeakerState.canonicalKey(it.id) == key }.singleOrNull()
+            }
+            ?: pending.routeName.trim().takeIf { it.isNotBlank() }?.let { name ->
+                eligible.filter { it.name.trim().equals(name, ignoreCase = true) }.singleOrNull()
+            }
+    }.getOrNull()
 
     internal fun registerSpeakerDialogObserver() {
         dialogObserverCount += 1
@@ -533,7 +641,7 @@ class PhoneCastRouting private constructor(private val context: Context) {
 
     private fun syncDiscoveryObservers() {
         syncLocalController()
-        val needDiscovery = dialogObserverCount > 0 || coordinatorActiveDiscovery
+        val needDiscovery = dialogObserverCount > 0 || coordinatorActiveDiscovery || pendingPostRestartCast != null
         if (needDiscovery) {
             if (!activeScanCallbackRegistered) {
                 runCatching {
@@ -566,6 +674,7 @@ class PhoneCastRouting private constructor(private val context: Context) {
     }
 
     private fun onSpeakerEnvironmentUpdated() {
+        advancePendingPostRestartCast()
         speakerCoordinator.onEnvironmentChanged()
         listeners.toList().forEach { it() }
     }
@@ -906,6 +1015,7 @@ class PhoneCastRouting private constructor(private val context: Context) {
         if (hasSettledMedia) {
             controller.sendNowPlayingUpdate(nowPlayingPayload())
         }
+        advancePendingPostRestartCast()
         speakerCoordinator.onEnvironmentChanged()
         listeners.toList().forEach { it() }
     }
@@ -1311,6 +1421,8 @@ class PhoneCastRouting private constructor(private val context: Context) {
                 true
             }.getOrDefault(false)
         }
+
+        private const val POST_RESTART_CAST_TIMEOUT_MS = 15_000L
 
         internal fun handoffToLocalPlayer(
             targetStation: RadioStation?,

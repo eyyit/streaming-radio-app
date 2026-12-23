@@ -1,5 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
+    <!-- Inspect Play services version/split drift to recover stale Cast Dynamite sessions. -->
+    <queries>
+        <package android:name="com.google.android.gms" />
+    </queries>
+
     <application android:name=".phone.PhoneApp" android:appCategory="audio" android:theme="@style/Theme.StreamingRadioPhone"
         tools:replace="android:name,android:theme">
         <service android:name=".phone.PhoneCastPlaybackService" android:exported="false"
@@ -32,5 +37,11 @@
         <activity android:name=".phone.PhoneDirectoryActivity" android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".phone.PhoneProcessRestartActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:process=":restart"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
     </application>
 </manifest>

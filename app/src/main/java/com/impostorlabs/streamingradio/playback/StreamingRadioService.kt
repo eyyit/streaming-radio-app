@@ -303,6 +303,7 @@ class StreamingRadioService : MediaLibraryService() {
         serviceScope.cancel()
         subscriptions.clear()
         androidAutoControllers.clear()
+        hasActiveAndroidAutoSession = false
 
         val player = engine
         registeredPlayerListener?.let { listener ->
@@ -534,6 +535,7 @@ class StreamingRadioService : MediaLibraryService() {
         if (!AndroidAutoHost.isAndroidAutoController(controller)) return
         val wasConnected = androidAutoControllers.isNotEmpty()
         androidAutoControllers.add(controller)
+        hasActiveAndroidAutoSession = isAndroidAutoConnected()
         if (!wasConnected) {
             refreshForAndroidAutoStateChange()
         }
@@ -542,7 +544,9 @@ class StreamingRadioService : MediaLibraryService() {
     @androidx.annotation.OptIn(UnstableApi::class)
     private fun onControllerDisconnected(controller: MediaSession.ControllerInfo) {
         if (!androidAutoControllers.remove(controller)) return
-        if (!isAndroidAutoConnected()) {
+        val stillConnected = isAndroidAutoConnected()
+        hasActiveAndroidAutoSession = stillConnected
+        if (!stillConnected) {
             refreshForAndroidAutoStateChange()
         }
     }
@@ -2578,6 +2582,9 @@ class StreamingRadioService : MediaLibraryService() {
 
     @androidx.annotation.OptIn(UnstableApi::class)
     companion object {
+        @Volatile
+        internal var hasActiveAndroidAutoSession: Boolean = false
+
         const val ROUTE_HOME: String = "root"
         const val ROUTE_CURRENT: String = "browse/current"
         const val ROUTE_STARRED: String = "browse/starred"

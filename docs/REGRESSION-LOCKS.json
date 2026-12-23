@@ -511,6 +511,39 @@
           "pattern": "'check-regression-locks\\.test\\.cjs'"
         }
       ]
+    },
+    {
+      "id": "LOCK-024",
+      "domain": "Cast GMS Dynamite Self-Heal",
+      "introducedIn": "56.4",
+      "summary": "Silent Play services updates invalidating DynamiteModulesC_installtime must trigger idle self-exit or bounded :restart trampoline + pending Cast handoff instead of spinning 10s retries.",
+      "checks": [
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastGmsHealthTest.kt",
+          "test": "gmsUpdateWithModifiedDynamiteSplitIsDetectedAsStaleWhileNoGmsStaysUnavailable"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastGmsHealthTest.kt",
+          "test": "idleBackgroundProcessExitsSilentlyOnGmsPackageReplacedAndPreservesActivePlaybackOrAndroidAuto"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastGmsHealthTest.kt",
+          "test": "foregroundResumeOnStaleIdleProcessLaunchesRestartTrampolineOnceWithCooldown"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastGmsHealthTest.kt",
+          "test": "staleCastTapPersistsPendingSpeakerAndLaunchesRestartWithoutRetryingAndFallsBackUnderCooldown"
+        },
+        {
+          "kind": "kotlin-test",
+          "file": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastGmsHealthTest.kt",
+          "test": "restartTrampolineKillsOldMainPidAndRelaunchesValidSamePackageIntentOnly"
+        }
+      ]
     }
   ]
 }

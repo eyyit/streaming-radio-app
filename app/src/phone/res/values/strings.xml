@@ -83,6 +83,7 @@
     <string name="cast_chooser_connecting_status">Connecting to %1$s…</string>
     <string name="cast_chooser_searching">Searching for Cast devices…</string>
     <string name="cast_chooser_err_connect_failed">Couldn\'t connect to %1$s</string>
+    <string name="cast_chooser_err_gms_updated">Google Play services updated — reopen Streaming Radio to Cast</string>
     <string name="cast_speakers_title">Speakers</string>
     <string name="cast_speakers_close">Close speaker manager</string>
     <plurals name="cast_speakers_connected_count">

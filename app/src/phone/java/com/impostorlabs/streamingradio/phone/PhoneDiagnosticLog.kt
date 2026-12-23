@@ -130,6 +130,9 @@ internal object PhoneDiagnosticLog {
         }.onFailure {
             sb.appendLine("Controller error: ${DiagnosticUrls.failure(it)}")
         }
+        runCatching {
+            sb.appendLine(PhoneCastGmsHealth.diagnosticSummary(context))
+        }
         return CastSnapshot(sanitize(sb.toString().trimEnd()), receiverName, receiverId)
     }
 

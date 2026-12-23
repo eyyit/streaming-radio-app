@@ -218,7 +218,9 @@ abstract class PhonePlaybackActivity : AppCompatActivity() {
     }
 
     override fun onStart() {
-        super.onStart(); artLoading?.resumeForActivity(); prefs.observeChanges(preferenceListener)
+        super.onStart()
+        if (PhoneCastGmsHealth.maybeRestartIdleOnForeground(this)) return
+        artLoading?.resumeForActivity(); prefs.observeChanges(preferenceListener)
         PhoneCastRouting.get(applicationContext).listeners.add(::refreshPlaybackUi)
         sessionConnectionFailed = false
         val pending = MediaController.Builder(this,

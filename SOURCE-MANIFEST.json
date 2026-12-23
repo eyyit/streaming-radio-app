@@ -1,8 +1,8 @@
 {
   "formatVersion": 1,
   "project": "Streaming Radio independent source candidate",
-  "gitHead": "2b63b693449258f422bb2cba32d181e14f541c3c",
-  "workingTree": "clean",
+  "gitHead": "23493631c4bdb1083772f616d46d7123690f799e",
+  "workingTree": "dirty",
   "hashAlgorithm": "SHA-256",
   "selfHashExcluded": true,
   "manifestFilesExcludedFromIncludedFiles": [
@@ -492,8 +492,8 @@
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/StreamingRadioService.kt",
-      "size": 107118,
-      "sha256": "6b81fb94344a716967e983bd45dbe82447f1483fdffb2c91e8dc44f36ce64d31"
+      "size": 107407,
+      "sha256": "a97d3da7a48ed6133790be7266166561f12353e21631825b6edef29490721bb3"
     },
     {
       "path": "app/src/main/java/com/impostorlabs/streamingradio/playback/StreamMetadataCoordinator.kt",
@@ -722,8 +722,8 @@
     },
     {
       "path": "app/src/phone/AndroidManifest.xml",
-      "size": 2385,
-      "sha256": "ca900d65eb4ae03c7b89c08a9cb6881dcb7f9f93748660c441bc9473add40475"
+      "size": 2871,
+      "sha256": "78be8e9b434bcd96cf8bee12a182877548c25811db1bb9df48a630c020659d3a"
     },
     {
       "path": "app/src/phone/assets/stations.json",
@@ -739,6 +739,11 @@
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneCastController.kt",
       "size": 124030,
       "sha256": "debf38760eb129c5ac3703b1dc135b903061eb16838ae895697edc025c2a5c77"
+    },
+    {
+      "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneCastGmsHealth.kt",
+      "size": 21337,
+      "sha256": "ecb6c955ae7031652b4c7aaba1e5e4e3c9f57db2a6fa9c912d445ad58c8576cc"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneCastHandoffLease.kt",
@@ -772,13 +777,13 @@
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneCastReceiverDialog.kt",
-      "size": 205936,
-      "sha256": "217347b08ce593e3be4417e969e3705d4fcd96777d730632c24894013b6cd86a"
+      "size": 207484,
+      "sha256": "626f66167eb1b2221e0d478613bb9b5fbaedb6e1935524265dbebbec8f16bc9e"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneCastRouting.kt",
-      "size": 64831,
-      "sha256": "64f9310f71ef3141bc5f3dab6ace760b6735f161ca2953e2e95e31863483f6eb"
+      "size": 69864,
+      "sha256": "4dacd19a154c3070ad7cbcd9542ada94998e4efc2dd473eeaff872677cae4491"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneCastSpeakerCoordinator.kt",
@@ -802,8 +807,8 @@
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneDiagnosticLog.kt",
-      "size": 11067,
-      "sha256": "668287d00351ac6a93911085a0ad1b8f735f28f341845b1fceefe14cfa7e0d38"
+      "size": 11172,
+      "sha256": "ebc8ee61c5b171523f522e3036f90a53e9a521122e7bc207e64b096d19079818"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneDirectoryActivity.kt",
@@ -837,8 +842,8 @@
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhonePlaybackActivity.kt",
-      "size": 58472,
-      "sha256": "da0d5805dc718b281eb9ff29e84d935cb9e8879f7e6dd9318d6f94330b29d679"
+      "size": 58553,
+      "sha256": "b56a159233630626078b20c943ee169f4a2ece4dedd7b139f41211c3b7379552"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhonePlayerActivity.kt",
@@ -859,6 +864,11 @@
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhonePlaylistCatalogActivity.kt",
       "size": 14600,
       "sha256": "105b62fcec70ff1f028484b9e71044936cb9ffced70b8c05ca370f78f2aa0947"
+    },
+    {
+      "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneProcessRestartActivity.kt",
+      "size": 6041,
+      "sha256": "e6118317b127476bd7ea6241135daa9f6704f80950561143156fd35485a60586"
     },
     {
       "path": "app/src/phone/java/com/impostorlabs/streamingradio/phone/PhoneSettingsActivity.kt",
@@ -997,8 +1007,8 @@
     },
     {
       "path": "app/src/phone/res/values/strings.xml",
-      "size": 12479,
-      "sha256": "688dd7c026ce59dfbaf0073ae093211e593790b5dcb5fdbcc5aee0a6b6b424b0"
+      "size": 12600,
+      "sha256": "6a627f7b1684c802cbd24423ae3fa5e3e7932cb1867608d61a4ed5d56c09715d"
     },
     {
       "path": "app/src/phone/res/values/styles.xml",
@@ -1381,6 +1391,11 @@
       "sha256": "fe8afd562a4f5da01c94c55f3376fc691091c490261ed6a5c546c1fc3ddf6f02"
     },
     {
+      "path": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastGmsHealthTest.kt",
+      "size": 14636,
+      "sha256": "ac28bde76a97c05e7e64a15461cd8c0ac0874671383a245e8e4795599e9c1110"
+    },
+    {
       "path": "app/src/testPhone/java/com/impostorlabs/streamingradio/phone/PhoneCastHandoffLeaseTest.kt",
       "size": 2762,
       "sha256": "8ab9dc07e9ff0c513bff5e849150f4e867326bbf586bbdb76f84ce46320ffc10"
@@ -1552,13 +1567,13 @@
     },
     {
       "path": "docs/REGRESSION-LOCKS.json",
-      "size": 21951,
-      "sha256": "c803d8377b991922ad0f071c285dd693d49faf4ad42d4ccd612f5cefd97631f1"
+      "size": 23619,
+      "sha256": "d1923a358dfff5d24206d209166bb2880e61b26a60138da9ee77b51b0ec4a11b"
     },
     {
       "path": "docs/REGRESSION-LOCKS.md",
-      "size": 2628,
-      "sha256": "875a66ce0259da4bfbe44d36e00171a32d423c113dee6556c3596bbff59fcf05"
+      "size": 2733,
+      "sha256": "7b41eddd7581f1dcaf2fffed8f835fc9fc2d03a096bc1446fda74fe8f1526a31"
     },
     {
       "path": "docs/WORKSTREAMS.md",
@@ -1702,6 +1717,7 @@
     }
   ],
   "warnings": [
+    "Working tree is dirty; Git HEAD does not identify the exported file contents.",
     "Local or emulator endpoint appears in tools/aaos-fixture-server.cjs.",
     "Local or emulator endpoint appears in app/src/test/java/com/impostorlabs/streamingradio/data/PlaylistCookieStoreTest.kt.",
     "Reviewed reserved-domain rejection fixture in app/src/test/java/com/impostorlabs/streamingradio/data/PlaylistLibraryTest.kt:84",
