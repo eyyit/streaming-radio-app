@@ -1,8 +1,8 @@
 {
   "formatVersion": 1,
   "project": "Streaming Radio independent source candidate",
-  "gitHead": "23493631c4bdb1083772f616d46d7123690f799e",
-  "workingTree": "dirty",
+  "gitHead": "9f9010f8399ced9cdc4909d7abd4553891f6b6f5",
+  "workingTree": "clean",
   "hashAlgorithm": "SHA-256",
   "selfHashExcluded": true,
   "manifestFilesExcludedFromIncludedFiles": [
@@ -1583,7 +1583,7 @@
     {
       "path": "gradle.properties",
       "size": 286,
-      "sha256": "0634da379ff50fb8e0d8641e2e5f82283bca578a0fc558138264012a38a13ebd"
+      "sha256": "62325e42aab68a99ae1f9a8b59fced990b8fb4473c18de4b73a430c38242f56b"
     },
     {
       "path": "gradle/wrapper/gradle-wrapper.jar",
@@ -1717,7 +1717,6 @@
     }
   ],
   "warnings": [
-    "Working tree is dirty; Git HEAD does not identify the exported file contents.",
     "Local or emulator endpoint appears in tools/aaos-fixture-server.cjs.",
     "Local or emulator endpoint appears in app/src/test/java/com/impostorlabs/streamingradio/data/PlaylistCookieStoreTest.kt.",
     "Reviewed reserved-domain rejection fixture in app/src/test/java/com/impostorlabs/streamingradio/data/PlaylistLibraryTest.kt:84",
